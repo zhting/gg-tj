@@ -1,0 +1,1414 @@
+/* ==========================================================
+   逛逛運動 移動端購物原型
+   流程：首頁 → 商品詳情 → 選擇規格 → 加入購物車 → 購物車/結算
+   數據：window.GG_DATA (js/mock-data.js)
+   ========================================================== */
+(function () {
+  'use strict';
+
+  var D = window.GG_DATA;
+  var IMG_MAP = window.GG_IMG || null; // 內聯版(artifact)使用 base64 映射
+  var root = document.getElementById('app-root');
+
+  function img(p) { return (IMG_MAP && IMG_MAP[p]) || p; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function money(n) { return Number(n).toLocaleString('en-US'); }
+
+  var PM = {};
+  D.products.forEach(function (p) { PM[p.id] = p; });
+
+  /* ---------- 持久化 (sandbox 中 localStorage 可能不可用) ---------- */
+  var mem = {};
+  function load(k, d) { try { var v = localStorage.getItem('gg_' + k); return v ? JSON.parse(v) : d; } catch (e) { return k in mem ? mem[k] : d; } }
+  function save(k, v) { mem[k] = v; try { localStorage.setItem('gg_' + k, JSON.stringify(v)); } catch (e) {} }
+
+  var S = {
+    cat: 2509,
+    sub: null,
+    cart: load('cart', []),
+    address: load('address', null),
+    pay: 'cod',
+    note: '',
+    footprints: load('fp', []),
+    favs: load('favs', []),
+    coupon: load('coupon', false),
+    addOnPage: 0,
+    addOnMore: false,
+    cartScroll: 0,
+    bundles: load('bundles', []),
+    lastOrder: load('order', null),
+    homeScroll: 0,
+    demo: load('demo', 'basic'),
+    manySub: load('manySub', 'full'),
+    targetKey: null,
+    demoSnaps: load('demoSnaps', {})
+  };
+  function persist() { save('cart', S.cart); save('address', S.address); save('fp', S.footprints); save('favs', S.favs); save('coupon', S.coupon); save('bundles', S.bundles); save('order', S.lastOrder); save('demo', S.demo); save('manySub', S.manySub); save('demoSnaps', S.demoSnaps); }
+
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  function presetFor(mode, sub) {
+    var d = (window.GG_BUNDLE && window.GG_BUNDLE.demos) || {};
+    if (mode === 'apparel') return clone(d.apparel || []);
+    if (mode === 'many') return clone((sub === 'lack1' ? d.many_lack1 : d.many_full) || []);
+    return clone(d.basic || []);
+  }
+  function switchDemo(mode, sub, forceReset) {
+    var snapKey = S.demo === 'many' ? 'many_' + S.manySub : S.demo;
+    S.demoSnaps[snapKey] = { cart: clone(S.cart), bundles: clone(S.bundles) };
+    S.demo = mode;
+    if (sub) S.manySub = sub;
+    var nextKey = mode === 'many' ? 'many_' + S.manySub : mode;
+    var saved = !forceReset && S.demoSnaps[nextKey];
+    if (saved && (saved.cart.length || saved.bundles.length)) {
+      S.cart = clone(saved.cart);
+      S.bundles = clone(saved.bundles);
+    } else {
+      S.cart = presetFor(mode, S.manySub);
+      S.bundles = [];
+    }
+    S.bundleClosed = false;
+    S.targetKey = null;
+    BC = null; BC_KEY = null;
+    persist();
+  }
+
+  /* ---------- 商品工具 ---------- */
+  function seed(id, n) { return (id * 9301 + 49297) % n; }
+  function soldOf(p) { return 300 + seed(p.id, 4700); }
+  function leftOf(p) { return 3 + seed(p.id, 20); }
+  function cover(p) { return p.productImageUrl || (p.carouselImages || [])[0]; }
+  function findSku(p, v1, v2) {
+    return p.productSkus.filter(function (s) {
+      return s.productAttributeValueId1 === v1 && (p.productAttributes.length < 2 || s.productAttributeValueId2 === v2);
+    })[0] || null;
+  }
+  function skuPrice(p, sku, ship) {
+    if (!sku) return ship === 'air' ? p.maxPrice : p.minPrice;
+    return ship === 'air' ? (sku.price || p.maxPrice) : (sku.depletionPrice || p.minPrice);
+  }
+  function skuText(p, sku) {
+    if (!sku) return '';
+    var names = [];
+    p.productAttributes.forEach(function (a, i) {
+      var vid = i === 0 ? sku.productAttributeValueId1 : sku.productAttributeValueId2;
+      a.productAttributeValues.forEach(function (v) { if (v.id === vid) names.push(v.value); });
+    });
+    return names.join(' / ');
+  }
+  function cartCount() {
+    return S.cart.reduce(function (a, c) { return a + c.qty; }, 0) +
+      S.bundles.reduce(function (a, b) { return a + b.items.length * b.qty; }, 0);
+  }
+  function freightOf(total) {
+    var rules = (D.freightConfig && D.freightConfig.freightRules) || [];
+    for (var i = 0; i < rules.length; i++) {
+      var r = rules[i];
+      if (total >= r.minPrice && (r.maxPrice == null || total < r.maxPrice)) return r.freight;
+    }
+    return 0;
+  }
+  function addFootprint(id) {
+    S.footprints = [id].concat(S.footprints.filter(function (x) { return x !== id; })).slice(0, 12);
+    persist();
+  }
+
+  /* ---------- 路由 ---------- */
+  function route() {
+    var h = location.hash.replace(/^#/, '') || '/';
+    var m;
+    closeLayers();
+    if ((m = h.match(/^\/p\/(\d+)/)) && PM[m[1]]) return renderDetail(PM[m[1]]);
+    if (h.indexOf('/cart') === 0 || h.indexOf('cart') === 0) {
+      var dm = h.match(/[?&]demo=(basic|apparel|many)/);
+      var sm = h.match(/[?&]sub=(full|lack1)/);
+      if (dm && (dm[1] !== S.demo || (sm && sm[1] !== S.manySub) || (!S.cart.length && !S.bundles.length))) {
+        switchDemo(dm[1], sm ? sm[1] : S.manySub, false);
+      }
+      return renderCart();
+    }
+    if (h.indexOf('/order') === 0) return renderOrder();
+    return renderHome();
+  }
+  function go(h) { if (location.hash === '#' + h) route(); else location.hash = h; }
+  window.addEventListener('hashchange', route);
+
+  /* ---------- 共用片段 ---------- */
+  function tabbar(active) {
+    var items = [
+      ['home', '首頁', 'home'], ['clear', '出清', 'clearance'], ['cart', '購物車', 'cart'], ['user', '個人中心', 'user']
+    ];
+    var n = cartCount();
+    return '<nav class="tabbar fixed-bottom">' + items.map(function (it) {
+      var on = it[0] === active;
+      var icon = '../image/tabbar/' + it[2] + (on && it[0] !== 'cart' ? '-c' : '') + '.png';
+      return '<a class="' + (on ? 'active' : '') + '" data-act="tab" data-v="' + it[0] + '"><img src="' + img(icon) + '"><span>' + it[1] + '</span>' +
+        (it[0] === 'cart' && n ? '<i class="badge-num">' + n + '</i>' : '') + '</a>';
+    }).join('') + '</nav>';
+  }
+  function goodsCard(p) {
+    return '<div class="g-card" data-act="product" data-id="' + p.id + '">' +
+      '<div class="media"><img loading="lazy" src="' + img(cover(p)) + '" alt="">' +
+      (p.campaignFlag ? '<span class="badge">限時活動</span>' : '') +
+      '<div class="sold">已售 ' + soldOf(p) + ' 件</div></div>' +
+      '<div class="content">' +
+      '<div class="title">' + (p.isNew ? '<img src="' + img('../image/new/tag-new.png') + '">' : '') + '<span>' + esc(p.title) + '</span></div>' +
+      '<div class="price"><span class="now nt">' + money(p.minPrice) + '</span><span class="ori">' + money(p.originalPrice) + '</span></div>' +
+      '<div class="btn-row"><button type="button">限量下殺</button><span>倒數<em>' + leftOf(p) + '</em>組</span></div>' +
+      '</div></div>';
+  }
+  function recCard(p) {
+    return '<div class="rec-card" data-act="product" data-id="' + p.id + '"><img loading="lazy" src="' + img(cover(p)) + '">' +
+      '<div class="t ellipsis">' + esc(p.title) + '</div><div class="p nt">' + money(p.minPrice) + '</div></div>';
+  }
+
+  /* ==========================================================
+     1. 首頁
+     ========================================================== */
+  function renderHome() {
+    var nav = D.nav.filter(function (n) { return n.isTopNavigation !== false; });
+    var cur = nav.filter(function (n) { return n.id === S.cat; })[0] || nav[0];
+    var subs = (cur.childrens || []).filter(function (c) { return c.isShow !== false; });
+    var ids = (D.categoryProductIds && D.categoryProductIds[cur.id]) || D.products.map(function (p) { return p.id; });
+    if (S.sub) { // 子分類：用確定性的子集模擬篩選
+      var idx = subs.map(function (s) { return s.id; }).indexOf(S.sub);
+      if (idx > 0) ids = ids.filter(function (id, i) { return (i + idx) % 2 === 0 || i % (idx + 2) === 0; });
+    }
+    var list = ids.map(function (id) { return PM[id]; }).filter(Boolean);
+
+    var html =
+      '<div class="page home-page" style="padding-bottom:64px">' +
+      '<header class="home-header fixed-top">' +
+        '<div class="brand-bar"><div class="brand"><img src="' + img('../image/logo-72.png') + '"><div style="min-width:0">' +
+          '<div class="brand-t1 ellipsis">逛逛海淘 · 逛逛運動</div><div class="brand-t2 ellipsis">好生活 慢慢逛 · 單筆滿NT$900免運費</div></div></div>' +
+          '<a class="fp-btn" data-act="footprints"><img src="' + img('../image/footprints.png') + '">歷史足跡</a></div>' +
+        '<div class="cat-tabs"><div class="tabs hide-scroll" id="catTabs">' +
+          nav.map(function (n) { return '<a class="tab' + (n.id === cur.id ? ' active' : '') + '" data-act="cat" data-id="' + n.id + '">' + esc(n.name) + '</a>'; }).join('') +
+        '</div><div class="search" data-act="search"><img src="' + img('../image/news/20.png') + '"><span>搜索</span></div></div>' +
+      '</header>' +
+      '<div style="height:95px"></div>' +
+      '<div class="home-demo-entry"><span class="lbl">演示入口：</span>' +
+        '<a class="' + (S.demo === 'basic' ? 'on' : '') + '" data-act="demo-entry" data-v="basic">① 默認基礎</a>' +
+        '<a class="' + (S.demo === 'apparel' ? 'on' : '') + '" data-act="demo-entry" data-v="apparel">② 多商品僅服裝</a>' +
+        '<a class="' + (S.demo === 'many' ? 'on' : '') + '" data-act="demo-entry" data-v="many">③ 多商品滿載車</a>' +
+      '</div>' +
+      (subs.length ? '<div class="sub-cats hide-scroll">' + subs.map(function (s, i) {
+        var on = S.sub ? S.sub === s.id : i === 0;
+        return '<a class="sub-cat' + (on ? ' active' : '') + '" data-act="sub" data-id="' + s.id + '"><img src="' + img(s.thumb) + '"><span>' + esc(s.name) + '</span></a>';
+      }).join('') + '</div>' : '') +
+      (cur.id === 2509 ? '<div class="home-banner"><img src="' + img('../image/banners/top_freight_banner.jpg') + '"></div>' : '') +
+      '<div class="notice-bar"><span class="tag">公告</span><span class="ellipsis">全館 <b>單筆滿NT$900免運</b> · 支持7-11取貨付款 / 宅配到府</span></div>' +
+      '<div class="goods-grid">' + list.map(goodsCard).join('') + '</div>' +
+      '<div class="list-end">— 已經到底啦 —</div>' +
+      tabbar('home') +
+      '</div>';
+    root.innerHTML = html;
+    var act = document.querySelector('#catTabs .tab.active');
+    if (act) act.scrollIntoView({ inline: 'center', block: 'nearest' });
+    window.scrollTo(0, S.homeScroll || 0);
+  }
+
+  /* ==========================================================
+     2. 商品詳情
+     ========================================================== */
+  var DS = null; // 詳情頁當前狀態
+  function renderDetail(p) {
+    addFootprint(p.id);
+    if (!DS || DS.pid !== p.id) {
+      DS = { pid: p.id, v1: null, v2: null, ship: 'sea', qty: 1 };
+    }
+    var sku = DS.v1 != null ? findSku(p, DS.v1, DS.v2) : null;
+    var imgs = (p.carouselImages && p.carouselImages.length ? p.carouselImages : [cover(p)]);
+    var details = p.detailImages && p.detailImages.length ? p.detailImages : imgs;
+    var recs = D.products.filter(function (x) { return x.id !== p.id; }).slice(0, 9);
+    var off = Math.round((p.minPrice / p.originalPrice) * 100) / 10;
+    var fav = S.favs.indexOf(p.id) > -1;
+
+    var html =
+      '<div class="page detail-page">' +
+      '<header class="sub-header transparent fixed-top" id="dHeader">' +
+        '<a class="hd-btn" data-act="back"><img src="' + img('../image/new/back.png') + '"></a>' +
+        '<div class="hd-title">商品詳情</div>' +
+        '<a class="hd-btn" data-act="tab" data-v="home"><img src="' + img('../image/news/home-44.png') + '"></a>' +
+      '</header>' +
+      '<div class="swiper"><div class="track hide-scroll" id="swTrack">' +
+        imgs.map(function (u) { return '<div class="slide"><img src="' + img(u) + '"></div>'; }).join('') +
+      '</div><div class="pid">商品編號：' + p.id + '</div><div class="dots" id="swInd">' +
+        imgs.map(function (u, i) { return '<i' + (i === 0 ? ' class="on"' : '') + '></i>'; }).join('') + '</div></div>' +
+
+      '<div class="d-price"><div class="dp-row"><div><span class="now nt">' + money(p.minPrice) + '</span><s>NT$' + money(p.originalPrice) + '</s></div>' +
+        '<span class="buyers">' + soldOf(p) + '人已訂購</span></div>' +
+        '<div class="low">全網低價NT$' + money(p.maxPrice) + '</div>' +
+        '<div class="coupon"><span class="hb"></span><span class="ct">您的新人專屬 <em>8折券</em> ' + (S.coupon ? '已領取' : '待領取') + '</span>' +
+        '<button data-act="coupon"' + (S.coupon ? ' disabled' : '') + '>' + (S.coupon ? '已領取' : '領取') + '</button></div></div>' +
+
+      '<div class="blk"><div class="d-title">' + (p.isNew ? '<img class="tag-new" src="' + img('../image/new/tag-new.png') + '">' : '') + esc(p.title) + '</div>' +
+        '<div class="d-sub"><span>' + (off < 10 ? off + '折' : '特價') + '</span><span>7天鑑賞期</span><span>貨到付款</span>' + (p.campaignFlag ? '<span>限時活動</span>' : '') + '</div>' +
+        '<div class="d-sold"><span>已售 ' + soldOf(p) + ' 件</span><span>僅剩 ' + leftOf(p) + ' 組</span></div></div>' +
+
+      '<div class="blk">' +
+        '<div class="cell" data-act="sku" data-mode="both"><div class="cl">已選</div><div class="cc">' + (sku ? esc(skuText(p, sku)) + '，' + DS.qty + '件，' + (DS.ship === 'air' ? '空運' : '海運') : '請選擇 ' + p.productAttributes.map(function (a) { return esc(a.name); }).join(' / ')) + '</div><div class="cr">›</div></div>' +
+        '<div class="cell"><div class="cl">配送</div><div class="cc">7-11超商取貨 / 宅配到府<div class="gray">海運約 7-12 天到貨 · 空運約 3-6 天到貨</div></div></div>' +
+        '<div class="cell"><div class="cl">運費</div><div class="cc">單筆滿 NT$900 免運，未滿運費 NT$40</div></div>' +
+        '<div class="cell"><div class="cl">支付</div><div class="cc"><div class="pay-icons"><span class="pill">貨到付款</span>' +
+          '<img src="' + img('../image/visa.png') + '"><img src="' + img('../image/MasterCard.png') + '"><img src="' + img('../image/jcb.png') + '"><img src="' + img('../image/new/jkopay.png') + '"></div></div></div>' +
+      '</div>' +
+
+      (p.productComments && p.productComments.length ? '<div class="blk"><div class="sec-title">買家評價<small>' + p.productComments.reduce(function (a, c) { return a + c.commentCount; }, 0) + '條評價 ›</small></div>' +
+        '<div class="cm-tags">' + p.productComments.map(function (c) { return '<span>' + esc(c.content) + '<em>(' + c.commentCount + ')</em></span>'; }).join('') + '</div></div>' : '') +
+
+      (p.paramRows && p.paramRows.length ? '<div class="blk"><div class="sec-title">商品參數</div><table class="params">' +
+        p.paramRows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table></div>' : '') +
+
+      '<div class="blk"><div class="sec-title">商品詳情</div>' + (p.description ? '<p style="font-size:13px;color:#555;margin-bottom:8px">' + esc(p.description) + '</p>' : '') +
+        '<div class="detail-imgs">' + details.map(function (u) { return '<img loading="lazy" src="' + img(u) + '">'; }).join('') + '</div></div>' +
+
+      '<div class="blk policy"><div class="sec-title">購物須知</div><img loading="lazy" src="' + img('../image/banners/instructions.jpg') + '"></div>' +
+
+      '<div class="blk"><div class="sec-title">為你推薦</div><div class="rec-grid">' + recs.map(recCard).join('') + '</div></div>' +
+
+      '<footer class="d-footer fixed-bottom">' +
+        '<a class="ic" data-act="tab" data-v="home"><img src="' + img('../image/tabbar/home.png') + '">首頁</a>' +
+        '<a class="ic" data-act="fav" data-id="' + p.id + '"><img src="' + (fav ? img('../image/tech/like-active.png') : img('../image/tech/like.png')) + '">' + (fav ? '已收藏' : '收藏') + '</a>' +
+        '<a class="ic" data-act="tab" data-v="cart"><img src="' + img('../image/tabbar/cart.png') + '">購物車' + (cartCount() ? '<i class="badge-num">' + cartCount() + '</i>' : '') + '</a>' +
+        '<div class="btns">' +
+          '<button class="air" data-act="sku" data-mode="both" data-ship="air"><b class="nt">' + money(p.maxPrice) + '</b><span>空運價</span></button>' +
+          '<button class="sea" data-act="sku" data-mode="both" data-ship="sea"><b class="nt">' + money(p.minPrice) + '</b><span>海運價</span></button>' +
+        '</div>' +
+      '</footer>' +
+      '</div>';
+    root.innerHTML = html;
+    window.scrollTo(0, 0);
+
+    var track = document.getElementById('swTrack'), dots = document.querySelectorAll('#swInd i');
+    track.addEventListener('scroll', function () {
+      var idx = Math.round(track.scrollLeft / track.clientWidth);
+      for (var i = 0; i < dots.length; i++) dots[i].className = i === idx ? 'on' : '';
+    });
+  }
+  function renderDetailKeepScroll() {
+    var y = window.scrollY;
+    renderDetail(PM[DS.pid]);
+    window.scrollTo(0, y);
+  }
+  window.addEventListener('scroll', function () {
+    var h = document.getElementById('dHeader');
+    if (h) h.classList.toggle('transparent', window.scrollY < 200);
+  });
+
+  /* ==========================================================
+     3. 選擇規格彈層
+     ========================================================== */
+  var SK = null; // { mode: cart|buy|both|edit, cartKey }
+  function openSku(mode, cartKey) {
+    var p, st;
+    if (mode === 'edit') {
+      var item = S.cart.filter(function (c) { return c.key === cartKey; })[0];
+      if (!item) return;
+      p = PM[item.pid];
+      var s0 = p.productSkus.filter(function (s) { return s.id === item.skuId; })[0];
+      st = { pid: p.id, v1: s0.productAttributeValueId1, v2: s0.productAttributeValueId2, ship: item.ship, qty: item.qty };
+    } else {
+      p = PM[DS.pid];
+      st = DS;
+    }
+    SK = { mode: mode, cartKey: cartKey, st: st };
+    drawSku();
+  }
+  function valueAvailable(p, idx, vid, st) {
+    return p.productSkus.some(function (s) {
+      var a = idx === 0 ? s.productAttributeValueId1 : s.productAttributeValueId2;
+      if (a !== vid) return false;
+      var other = idx === 0 ? st.v2 : st.v1;
+      var b = idx === 0 ? s.productAttributeValueId2 : s.productAttributeValueId1;
+      return (other == null || p.productAttributes.length < 2 || b === other) && s.inventory > 0;
+    });
+  }
+  function drawSku() {
+    var st = SK.st, p = PM[st.pid];
+    var sku = st.v1 != null && (p.productAttributes.length < 2 || st.v2 != null) ? findSku(p, st.v1, st.v2) : null;
+    var price = skuPrice(p, sku, st.ship);
+    var pic = (sku && sku.productImageUrl) || cover(p);
+    var missing = p.productAttributes.filter(function (a, i) { return (i === 0 ? st.v1 : st.v2) == null; }).map(function (a) { return a.name; });
+    var addr = S.address ? (S.address.type === 'store' ? '7-11 ' + S.address.store : S.address.city + S.address.area) : '請選擇收貨地址';
+
+    var foot;
+    if (SK.mode === 'both') foot = '<div class="btn-pair"><button style="background:var(--orange-grad)" data-act="sku-ok" data-mode="cart">加入購物車</button><button style="background:var(--pink-grad)" data-act="sku-ok" data-mode="buy">立即購買</button></div>';
+    else foot = '<button class="btn-main' + (SK.mode === 'cart' ? ' orange' : '') + '" data-act="sku-ok" data-mode="' + SK.mode + '">' + (SK.mode === 'cart' ? '加入購物車' : SK.mode === 'buy' ? '立即購買' : '確定') + '</button>';
+
+    var inner =
+      '<a class="close" data-act="close-layer">×</a>' +
+      '<div class="sheet-body">' +
+        '<div class="sku-head"><img class="pic" src="' + img(pic) + '"><div class="info">' +
+          '<div class="p1 nt">' + money(price) + '<s>NT$' + money(p.originalPrice) + '</s></div>' +
+          '<div class="p2">庫存 ' + (sku ? money(sku.inventory) : '充足') + ' 件 · ' + (st.ship === 'air' ? '空運價' : '海運價') + '</div>' +
+          '<div class="p3 ellipsis">' + (sku ? '已選：' + esc(skuText(p, sku)) : '請選擇 ' + missing.join(' / ')) + '</div>' +
+        '</div></div>' +
+        '<div class="sku-addr"><img src="' + img('../image/new/address.png') + '"><span class="ellipsis">配送至：' + esc(addr) + '</span></div>' +
+        p.productAttributes.map(function (a, i) {
+          var cur = i === 0 ? st.v1 : st.v2;
+          return '<div class="sku-group"><div class="gt">' + esc(a.name) + '</div><div class="opts">' +
+            a.productAttributeValues.map(function (v) {
+              var ok = valueAvailable(p, i, v.id, st);
+              return '<a class="opt' + (cur === v.id ? ' active' : '') + (ok ? '' : ' disabled') + '" data-act="opt" data-i="' + i + '" data-id="' + v.id + '">' + esc(v.value) + '</a>';
+            }).join('') + '</div></div>';
+        }).join('') +
+        '<div class="sku-group"><div class="gt">運輸方式</div><div class="opts">' +
+          '<a class="opt ship' + (st.ship === 'sea' ? ' active' : '') + '" data-act="ship" data-v="sea"><b>海運 NT$' + money(skuPrice(p, sku, 'sea')) + '</b><small>約 7-12 天到貨，更划算</small></a>' +
+          '<a class="opt ship' + (st.ship === 'air' ? ' active' : '') + '" data-act="ship" data-v="air"><b>空運 NT$' + money(skuPrice(p, sku, 'air')) + '</b><small>約 3-6 天到貨，更快速</small></a>' +
+        '</div></div>' +
+        '<div class="qty-row"><div class="gt">購買數量</div><div class="stepper">' +
+          '<button data-act="qty" data-d="-1"' + (st.qty <= 1 ? ' disabled' : '') + '>−</button><input readonly value="' + st.qty + '"><button data-act="qty" data-d="1">+</button></div></div>' +
+      '</div>' +
+      '<div class="sheet-foot">' + foot + '</div>';
+
+    // 已打開時只更新面板內容：不重建遮罩/面板，避免動畫重播和滾動位置丟失
+    var sheet = document.getElementById('skuSheet');
+    if (sheet) {
+      var body = sheet.querySelector('.sheet-body');
+      var top = body ? body.scrollTop : 0;
+      sheet.innerHTML = inner;
+      body = sheet.querySelector('.sheet-body');
+      if (body) body.scrollTop = top;
+    } else {
+      layer('<div class="mask" data-act="close-layer"></div><div class="sheet" id="skuSheet">' + inner + '</div>');
+    }
+  }
+  function confirmSku(mode) {
+    var st = SK.st, p = PM[st.pid];
+    var sku = st.v1 != null && (p.productAttributes.length < 2 || st.v2 != null) ? findSku(p, st.v1, st.v2) : null;
+    if (!sku) {
+      var missing = p.productAttributes.filter(function (a, i) { return (i === 0 ? st.v1 : st.v2) == null; }).map(function (a) { return a.name; });
+      return toast('請選擇 ' + missing.join(' / '));
+    }
+    if (SK.mode === 'edit') {
+      var item = S.cart.filter(function (c) { return c.key === SK.cartKey; })[0];
+      item.skuId = sku.id; item.ship = st.ship; item.qty = st.qty;
+      item.key = sku.id + '_' + st.ship;
+      mergeCart(); persist(); closeLayers(); renderCart(); return toast('已修改規格');
+    }
+    var key = sku.id + '_' + st.ship;
+    var exist = S.cart.filter(function (c) { return c.key === key; })[0];
+    if (exist) { exist.qty += st.qty; exist.checked = true; }
+    else S.cart.unshift({ key: key, pid: p.id, skuId: sku.id, ship: st.ship, qty: st.qty, checked: true });
+    if (mode === 'buy') S.cart.forEach(function (c) { c.checked = c.key === key; });
+    persist();
+    closeLayers();
+    if (mode === 'buy') return go('/cart');
+    if (/^#\/cart/.test(location.hash)) { S.cartScroll = window.scrollY; renderCart(); }
+    else renderDetail(p);
+    toast('已加入購物車');
+  }
+  function mergeCart() {
+    var map = {}, out = [];
+    S.cart.forEach(function (c) { if (map[c.key]) map[c.key].qty += c.qty; else { map[c.key] = c; out.push(c); } });
+    S.cart = out;
+  }
+
+  /* ==========================================================
+     4. 購物車 / 結算
+     ========================================================== */
+  function cartTotals() {
+    var items = S.cart.map(function (c) {
+      var p = PM[c.pid]; if (!p) return null;
+      var sku = p.productSkus.filter(function (s) { return s.id === c.skuId; })[0];
+      return { c: c, p: p, sku: sku, price: skuPrice(p, sku, c.ship) };
+    }).filter(Boolean);
+    var sel = items.filter(function (x) { return x.c.checked; });
+    var bsel = S.bundles.filter(function (b) { return b.checked; });
+    var normal = sel.reduce(function (a, x) { return a + x.price * x.c.qty; }, 0);
+    var bList = bsel.reduce(function (a, b) { return a + bundleList(b) * b.qty; }, 0);
+    var bPay = bsel.reduce(function (a, b) { return a + b.price * b.qty; }, 0);
+    // MVP：套裝與優惠券互斥，折價券只作用於非套裝商品（PRD §3.7）
+    var coupon = S.coupon && normal > 0 ? Math.round(normal * 0.2) : 0;
+    var payGoods = normal + bPay; // 免運門檻：套裝金額計入
+    var freight = (sel.length || bsel.length) ? freightOf(payGoods) : 0;
+    var qty = sel.reduce(function (a, x) { return a + x.c.qty; }, 0) + bsel.reduce(function (a, b) { return a + b.items.length * b.qty; }, 0);
+    return { items: items, sel: sel, bsel: bsel, normal: normal, bList: bList, bPay: bPay, bSave: bList - bPay, coupon: coupon,
+      goods: normal + bList, payGoods: payGoods, freight: freight, total: payGoods + freight - coupon, qty: qty };
+  }
+
+  function demoBarHtml() {
+    var desc = S.demo === 'basic'
+      ? '場景①：單件商品默認基礎演示（原版體驗）'
+      : S.demo === 'apparel'
+      ? '場景②：車內含多類目商品，僅「服裝類」觸發搭配並緊貼該服裝下方；非服裝不參與'
+      : '場景③：購物車商品較多時，智能識別車內已有搭配品（優先車內直接合併 / 缺1件只推1件）';
+    return '<div class="demo-bar">' +
+      '<div class="db-top"><div class="db-tabs">' +
+        '<a class="db-tab' + (S.demo === 'basic' ? ' on' : '') + '" data-act="demo-mode" data-v="basic">① 默認基礎演示</a>' +
+        '<a class="db-tab' + (S.demo === 'apparel' ? ' on' : '') + '" data-act="demo-mode" data-v="apparel">② 多商品僅服裝</a>' +
+        '<a class="db-tab' + (S.demo === 'many' ? ' on' : '') + '" data-act="demo-mode" data-v="many">③ 多商品滿載車</a>' +
+      '</div><a class="db-reset" data-act="demo-reset">↻ 重置</a></div>' +
+      '<div class="db-desc"><span>' + desc + '</span></div>' +
+      (S.demo === 'many' ? '<div class="db-subs">' +
+        '<a class="db-sub' + (S.manySub === 'full' ? ' on' : '') + '" data-act="many-sub" data-v="full">子場景A：車內已齊3件 → 直接合併</a>' +
+        '<a class="db-sub' + (S.manySub === 'lack1' ? ' on' : '') + '" data-act="many-sub" data-v="lack1">子場景B：車內已有2件 → 缺1件只推1件</a>' +
+      '</div>' : '') +
+      '</div>';
+  }
+
+  function renderCart() {
+    var T = cartTotals(), items = T.items, A = S.address;
+    var hasAny = items.length + S.bundles.length > 0;
+    var allOn = hasAny && T.sel.length === items.length && T.bsel.length === S.bundles.length;
+    var lack = Math.max(0, 900 - T.payGoods);
+    ensureCard();
+
+    var title = !hasAny ? '購物車'
+      : lack > 0 ? '還差<em>NT$' + money(lack) + '</em>免運費' : '已享<em>免運費</em>';
+
+    var body;
+    if (!hasAny) {
+      body = demoBarHtml() +
+        '<div class="empty-cart"><img src="' + img('../image/icon-cart-empty-210421.png') + '"><div>購物車空空如也～</div><button data-act="demo-reset">載入當前場景示例商品</button></div>' +
+        '<div class="ct-card" style="padding:12px"><div class="sec-title">猜你喜歡</div><div class="rec-grid">' + D.products.slice(0, 9).map(recCard).join('') + '</div></div>';
+    } else {
+      // 順手買：排除購物車 / 套裝中已有的商品
+      var used = usedPids();
+      if (BC) BC.recs.forEach(function (r) { r.items.forEach(function (it) { used.push(it.pid); }); }); // 套裝候選不在順手買重複出現
+      var pool = D.products.filter(function (p) { return used.indexOf(p.id) < 0; });
+      var addN = S.addOnMore ? 6 : 2;
+      var addOns = [];
+      for (var i = 0; i < addN && i < pool.length; i++) addOns.push(pool[(S.addOnPage * 2 + i) % pool.length]);
+
+      var attachMode = S.demo !== 'basic';
+      var checkedApparels = S.cart.filter(function (c) { return c.checked && isApparel(c.pid); });
+      var inCartMatchKeys = BC ? BC.recs.filter(function (r) { return r.inCart; }).map(function (r) { return r.inCart.key; }) : [];
+
+      body =
+        demoBarHtml() +
+        // 地址
+        '<div class="ct-addr" data-act="address"><img class="ai" src="' + img('../image/new/address.png') + '"><div class="at">' +
+          (A ? '<div class="n">' + esc(A.name) + '&nbsp;&nbsp;' + esc(A.phone) + '</div><div class="d">' +
+            (A.type === 'store' ? '[7-11取貨] ' + esc(A.store) + '門市' : '[宅配] ' + esc(A.city + A.area + A.detail)) + '</div>'
+            : '<div class="n">請填寫收貨地址</div><div class="d">支持 7-11 超商取貨 / 宅配到府</div>') +
+        '</div><span class="arr"></span></div>' +
+
+        // 商品列表（套裝分組在前）
+        '<div class="ct-card ct-goods">' +
+        S.bundles.map(bundleGroupHtml).join('') +
+        items.map(function (x) {
+          var cat = catOf(x.p.id) || '其他';
+          var apparel = isApparel(x.p.id);
+          var isTarget = BC && BC.lineKey === x.c.key;
+          var isMatchedSlot = inCartMatchKeys.indexOf(x.c.key) > -1;
+          var catBadge = '';
+          if (attachMode) {
+            if (apparel) {
+              catBadge = '<div class="ct-cat-row"><span class="ct-cat-tag apparel">服裝類</span>' +
+                (isTarget ? '<span class="ct-cat-tag active-main">正在搭配套餐</span>' : '') +
+                (!isTarget && x.c.checked && checkedApparels.length > 1 ? '<a class="ct-target-btn" data-act="b-target" data-k="' + x.c.key + '">✨ 為這件搭配套餐 ▸</a>' : '') +
+                '</div>';
+            } else if (isMatchedSlot) {
+              catBadge = '<div class="ct-cat-row"><span class="ct-cat-tag match">✓ ' + esc(cat) + ' · 可與服裝湊成套</span></div>';
+            } else {
+              catBadge = '<div class="ct-cat-row"><span class="ct-cat-tag other">' + esc(cat) + ' · 非服裝不觸發套裝</span></div>';
+            }
+          }
+          return '<div class="' + (attachMode ? 'ct-item-wrap' : '') + '">' +
+            '<div class="ct-item"><a class="ck' + (x.c.checked ? ' on' : '') + '" data-act="check" data-k="' + x.c.key + '"></a>' +
+              '<img class="pic" src="' + img((x.sku && x.sku.productImageUrl) || cover(x.p)) + '" data-act="product" data-id="' + x.p.id + '">' +
+              '<div class="ib">' + catBadge + '<div class="t ellipsis">' + esc(x.p.title) + '</div>' +
+                '<div class="spec" data-act="edit-sku" data-k="' + x.c.key + '"><span class="ellipsis">' + esc(skuText(x.p, x.sku)) + ' / ' + (x.c.ship === 'air' ? '空運' : '海運') + '</span><i class="dn"></i></div>' +
+                '<div class="pr">NT$' + money(x.price) + '</div></div>' +
+              '<div class="ct-step"><button data-act="cqty" data-k="' + x.c.key + '" data-d="-1">−</button><span>' + x.c.qty + '</span><button data-act="cqty" data-k="' + x.c.key + '" data-d="1">+</button></div>' +
+            '</div>' +
+            (attachMode && isTarget ? bundleCardHtml(true) : '') +
+            '</div>';
+        }).join('') +
+        (attachMode && !checkedApparels.length && T.sel.length && !S.bundles.length
+          ? '<div class="ct-filter-tip">已過濾非服裝類商品：勾選上方「服裝類」商品即可觸發專屬套裝搭配</div>'
+          : '') +
+        '<a class="again" data-act="tab" data-v="home">再選一款<i>+</i></a></div>' +
+
+        // 老客套裝推薦卡片（默認基礎演示模式：放在商品列表下方）
+        (!attachMode ? bundleCardHtml(false) : '') +
+
+        // 順手買
+        (addOns.length ? '<div class="ct-card ct-addon"><div class="ao-hd"><span><em>順手</em>買1件</span><a data-act="swap">換一組<i class="rf">↻</i></a></div>' +
+          addOns.map(function (p) {
+            return '<div class="ao-item"><img src="' + img(cover(p)) + '" data-act="product" data-id="' + p.id + '"><div class="ib">' +
+              '<div class="t ellipsis">' + esc(p.title) + '</div><div class="pct">' + (80 + seed(p.id, 19)) + '%用戶順手買</div>' +
+              '<div class="bt"><span class="pr">NT$' + money(p.minPrice) + '</span><button data-act="addon" data-id="' + p.id + '">購買</button></div></div></div>';
+          }).join('') +
+          '<a class="more" data-act="more-rec">' + (S.addOnMore ? '收起推薦<i class="up"></i>' : '查看更多推薦<i class="dn"></i>') + '</a></div>' : '') +
+
+        // 明細表（PRD §4.8：增加「套裝優惠」行與退貨規則提示）
+        '<div class="ct-title" id="ctDetail">明細表</div><div class="ct-card ct-sum">' +
+          '<div class="row"><span>商品總金額</span><b>NT$' + money(T.goods) + '</b></div>' +
+          (T.bSave > 0 ? '<div class="row"><span>套裝優惠</span><b class="red">−NT$' + money(T.bSave) + '</b></div>' : '') +
+          '<div class="row" data-act="coupon-input"><span>折價券</span>' + (T.coupon ? '<b class="red">新人8折券 −NT$' + money(T.coupon) + '</b>' : '<span class="gray">' + (S.coupon && T.bsel.length && !T.normal ? '套裝商品不適用折價券' : '輸入折價券號') + '<i class="arr"></i></span>') + '</div>' +
+          '<div class="row"><span>運費</span><b><i class="q" data-act="freight-tip">?</i>NT$' + T.freight + '</b></div>' +
+          '<div class="row"><span>總計</span><b>NT$' + money(T.total) + '</b></div>' +
+          (T.bsel.length ? '<div class="row link" data-act="b-rule"><span>套裝商品退貨規則</span><span class="gray"><i class="arr"></i></span></div>' : '') +
+        '</div>' +
+
+        // 付款方式
+        '<div class="ct-title">付款方式</div><div class="ct-card ct-pay">' +
+          '<div class="pi" data-act="pay" data-v="cod"><span class="ck' + (S.pay === 'cod' ? ' on' : '') + '"></span><div class="pc"><div class="pn">貨到付款<i class="q" data-act="cod-tip">?</i></div><div class="ps">請您註意簽收, 以免影響您在平臺的信用</div></div></div>' +
+          '<div class="pi" data-act="pay" data-v="card"><span class="ck' + (S.pay === 'card' ? ' on' : '') + '"></span><div class="pc"><div class="pn">信用卡<span class="cards">' +
+            ['visa.png', 'jcb.png', 'MasterCard.png', 'American-Express.png', 'discover.png'].map(function (f) { return '<img src="' + img('../image/' + f) + '">'; }).join('') +
+            '</span></div><div class="ps orange">信用卡付款享隨機立減, 最高可減NT$99</div></div></div>' +
+          '<div class="pi" data-act="pay" data-v="jko"><span class="ck' + (S.pay === 'jko' ? ' on' : '') + '"></span><div class="pc"><div class="pn">街口支付<img class="jko" src="' + img('../image/new/jkopay.png') + '"></div><div class="ps orange">支付享隨機立減, 最高可減NT$99</div></div></div>' +
+        '</div>' +
+
+        // 訂單留言
+        '<div class="ct-title">訂單留言</div><div class="ct-card ct-note"><textarea id="note" maxlength="200" placeholder="填寫備註(非必填項)">' + esc(S.note) + '</textarea><div class="cnt" id="noteCnt">' + S.note.length + '/200</div></div>';
+    }
+
+    root.innerHTML =
+      '<div class="page cart-page' + (hasAny ? '' : ' empty') + '">' +
+      '<header class="ct-header fixed-top"><a class="back" data-act="back"></a><div class="ttl">' + title + '</div>' +
+        '<a class="kf" data-act="kefu"><img src="' + img('../image/kefu.png') + '"><span>客服</span></a></header>' +
+      '<div style="height:46px"></div>' + body +
+      (hasAny ?
+        '<footer class="ct-footer fixed-bottom"><a class="all" data-act="check-all"><span class="ck' + (allOn ? ' on' : '') + '"></span>全選</a>' +
+        '<div class="tot"><b class="nt">' + money(T.total) + '</b><a data-act="show-detail">查看明細<i class="up"></i></a></div>' +
+        '<button class="submit" data-act="submit"' + (T.sel.length || T.bsel.length ? '' : ' disabled') + '>結帳(' + T.qty + ')</button></footer>'
+        : tabbar('cart')) +
+      '</div>';
+    window.scrollTo(0, S.cartScroll || 0);
+    S.cartScroll = 0;
+    var note = document.getElementById('note');
+    if (note) note.addEventListener('input', function () { S.note = note.value; document.getElementById('noteCnt').textContent = note.value.length + '/200'; });
+    if (BC && !viewed[BC_KEY]) {
+      viewed[BC_KEY] = 1;
+      var t0 = cardTotals();
+      track('bundle_view', { template_id: BC.tpl.id, mode: BC.mode, list_total: t0.list, bundle_price: t0.price });
+      fbq('trackCustom', 'BundleView', { template_id: BC.tpl.id, value: t0.price, currency: 'TWD' });
+    }
+  }
+
+  /* ==========================================================
+     5. 老客套裝搭配推薦（PRD §3 / §4 + 多商品服裝過濾 & 智能車內湊套）
+     ========================================================== */
+  var B = window.GG_BUNDLE || null;
+  var BC = null, BC_KEY = null, viewed = {};
+  var CIRCLED = ['①', '②', '③', '④', '⑤'];
+
+  function track(ev, params) { try { console.log('[track]', ev, params || {}); } catch (e) {} }
+  function fbq() { try { console.log.apply(console, ['[fbq]'].concat([].slice.call(arguments))); } catch (e) {} }
+
+  function listPrice(p) { return Math.max(p.originalPrice || 0, p.maxPrice || 0); }
+  function catOf(pid) { return B ? B.categories[pid] : null; }
+  function isApparel(pid) { return catOf(pid) === '服裝'; }
+  function brandOf(pid) { return (B && B.brands[pid]) || '逛逛自營'; }
+  function shortVal(v) { var s = String(v).trim().split(/[\s【（(]/)[0]; return s || String(v); }
+  function isSizeAttr(name) { return /尺碼|尺寸|規格/.test(name); }
+  function selIdx(p) {
+    for (var i = 0; i < p.productAttributes.length; i++) if (isSizeAttr(p.productAttributes[i].name)) return i;
+    return 0;
+  }
+  function skuBy(p, si, selVid, otherVid) {
+    var v = [null, null]; v[si] = selVid;
+    if (p.productAttributes.length > 1) v[1 - si] = otherVid;
+    return findSku(p, v[0], v[1]);
+  }
+  function soldOutVal(p, val) { var s = B.soldOutSizes && B.soldOutSizes[p.id]; return !!(s && s.indexOf(shortVal(val)) > -1); }
+  function optionList(p, si, other) {
+    return p.productAttributes[si].productAttributeValues.map(function (v) {
+      var sku = skuBy(p, si, v.id, other);
+      return { id: v.id, label: shortVal(v.value), ok: !!sku && sku.inventory > 0 && !soldOutVal(p, v.value) };
+    });
+  }
+  function skuShort(p, sku) {
+    if (!sku) return '';
+    var names = [];
+    p.productAttributes.forEach(function (a, i) {
+      var vid = i === 0 ? sku.productAttributeValueId1 : sku.productAttributeValueId2;
+      a.productAttributeValues.forEach(function (v) { if (v.id === vid) names.push(shortVal(v.value)); });
+    });
+    return names.join(' / ');
+  }
+  // 推薦候選：只推薦「有用戶常用尺碼且有貨」的款式，直接帶入尺碼，無需再選（PRD §3.6 / §4.3）
+  function looksLikeSize(label) { return /^(XXS|XS|S|M|L|\d?XL|\d{2})$/.test(label); }
+  function candidateItem(pid) {
+    var p = PM[pid];
+    if (!p) return null;
+    var si = selIdx(p), hasSize = isSizeAttr(p.productAttributes[si].name);
+    var others = p.productAttributes.length > 1 ? p.productAttributes[1 - si].productAttributeValues.map(function (v) { return v.id; }) : [null];
+    var pref = B.user.sizePref[catOf(pid)];
+    for (var c = 0; c < others.length; c++) {
+      var opts = optionList(p, si, others[c]);
+      // 「規格」也可能是顏色/型號：只有選項本身是尺碼時才按常用尺碼匹配
+      var realSize = hasSize && opts.some(function (x) { return looksLikeSize(x.label); });
+      var hit = realSize
+        ? opts.filter(function (x) { return x.label === pref && x.ok; })[0] // 沒有常用尺碼 → 不推薦
+        : opts.filter(function (x) { return x.ok; })[0];
+      if (hit) {
+        var sku = skuBy(p, si, hit.id, others[c]);
+        return { pid: pid, skuId: sku.id, size: realSize ? hit.label : '' };
+      }
+    }
+    return null;
+  }
+  function hasStock(pid) { return PM[pid].productSkus.some(function (s) { return s.inventory > 0; }); }
+  function usedPids() {
+    var u = S.cart.map(function (c) { return c.pid; });
+    S.bundles.forEach(function (b) { b.items.forEach(function (i) { u.push(i.pid); }); });
+    return u;
+  }
+  function bundleList(b) { return b.items.reduce(function (a, i) { return a + i.list; }, 0); }
+
+  // 選擇目標主商品：
+  // - 場景① (basic)：取已勾選商品的第一件（保持原版行為）
+  // - 場景②/③ (apparel / many)：只針對已勾選的「服裝類」商品，其他類別不參與；支持點擊切換目標服裝
+  function selectMainLine() {
+    var checked = S.cart.filter(function (c) { return c.checked; });
+    if (S.demo === 'basic') return checked[0] || null;
+    var apparels = checked.filter(function (c) { return isApparel(c.pid); });
+    if (!apparels.length) return null;
+    if (S.targetKey) {
+      var hit = apparels.filter(function (c) { return c.key === S.targetKey; })[0];
+      if (hit) return hit;
+    }
+    return apparels[0];
+  }
+
+  function ensureCard() {
+    var F = B && B.bundle;
+    var line = selectMainLine();
+    var count = S.bundles.filter(function (b) { return b.tplId === (F && F.id); }).reduce(function (a, b) { return a + b.qty; }, 0);
+    if (!F || !line || count >= B.maxPerOrder || S.bundleClosed) { BC = null; BC_KEY = null; return null; }
+
+    // 場景③（或購物車已勾選商品 ≥ 4 件時）：智能檢測車內是否已有對應槽位的已勾選商品
+    var detectInCart = S.demo === 'many' || S.cart.filter(function (c) { return c.checked; }).length >= 4;
+    var slotMatches = F.slots.map(function (s) {
+      if (!detectInCart) return null;
+      var found = S.cart.filter(function (c) {
+        return c.checked && c.key !== line.key && (catOf(c.pid) === s.name || s.pool.indexOf(c.pid) > -1);
+      })[0];
+      if (!found) return null;
+      var fp = PM[found.pid], fsku = fp.productSkus.filter(function (k) { return k.id === found.skuId; })[0];
+      return { key: found.key, pid: found.pid, skuId: found.skuId, ship: found.ship, price: skuPrice(fp, fsku, found.ship) };
+    });
+
+    var sig = S.demo + '|' + line.key + '|' + slotMatches.map(function (m) { return m ? m.key : '-'; }).join(',');
+    if (BC && BC_KEY === sig) return BC;
+
+    var mp = PM[line.pid];
+    var msku = mp.productSkus.filter(function (s) { return s.id === line.skuId; })[0];
+    var used = usedPids();
+    var recs = F.slots.map(function (s, idx) {
+      var items = s.pool.filter(function (pid) { return used.indexOf(pid) < 0; }).map(candidateItem).filter(Boolean).slice(0, 5);
+      if (!items.length) items = s.pool.map(candidateItem).filter(Boolean).slice(0, 5);
+      return { name: s.name, inCart: slotMatches[idx], items: items, idx: 0 };
+    }).filter(function (r) { return r.inCart || r.items.length; });
+    if (!recs.length) { BC = null; BC_KEY = null; return null; }
+
+    var missingCount = recs.filter(function (r) { return !r.inCart; }).length;
+    var mode = missingCount === 0 ? 'merge_all' : missingCount === 1 ? 'lack_one' : 'normal';
+    var mainPrice = skuPrice(mp, msku, line.ship);
+    var listTotal = mainPrice + recs.reduce(function (a, r) {
+      return a + (r.inCart ? r.inCart.price : listPrice(PM[r.items[0].pid]));
+    }, 0);
+    BC = {
+      tpl: F, lineKey: line.key, busy: false, mode: mode,
+      main: { pid: mp.id, skuId: line.skuId, ship: line.ship, price: mainPrice },
+      price: Math.round(listTotal * F.rate / 10) * 10, // 套裝價在卡片生成時固定，換款不變（PRD §3.5）
+      recs: recs
+    };
+    BC_KEY = sig;
+    return BC;
+  }
+  function recItem(r) { return r.items[r.idx]; }
+  function cardTotals() {
+    var list = BC.main.price + BC.recs.reduce(function (a, r) {
+      return a + (r.inCart ? r.inCart.price : listPrice(PM[recItem(r).pid]));
+    }, 0);
+    return { list: list, price: BC.price, saving: list - BC.price };
+  }
+  function recHtml(i, anim) {
+    var r = BC.recs[i], it = recItem(r), p = PM[it.pid];
+    var sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
+    var pic = (sku && sku.productImageUrl) || cover(p);
+    var specTxt = skuShort(p, sku) || it.size || '選規格';
+    var pref = B.user.brandPref.indexOf(brandOf(it.pid)) > -1;
+    return '<div class="bd-rec' + (anim ? ' ' + anim : '') + '" id="bdRec' + i + '">' +
+      '<div class="pic" data-act="b-quick" data-id="' + p.id + '" data-slot="' + i + '"><img src="' + img(pic) + '">' +
+        '<span class="cat">' + esc(r.name) + '</span>' +
+        (r.items.length > 1 ? '<button class="swap" data-act="b-next" data-i="' + i + '">↻ 換一款 <small>' + (r.idx + 1) + '/' + r.items.length + '</small></button>' : '') +
+      '</div>' +
+      '<div class="meta"><span class="brand' + (pref ? ' pref' : '') + '">' + esc(brandOf(p.id)) + '</span><span class="size" data-act="b-quick" data-id="' + p.id + '" data-slot="' + i + '">' + esc(specTxt) + ' ▾</span></div>' +
+      '<div class="lp">原價 NT$' + money(listPrice(p)) + '</div>' +
+      '</div>';
+  }
+  function recSkeleton(i) {
+    return '<div class="bd-rec" id="bdRec' + i + '"><div class="pic shimmer"></div><div class="meta"><span class="sk-line shimmer" style="width:70%"></span></div><div class="sk-line shimmer" style="width:50%"></div></div>';
+  }
+  function barHtml() {
+    var t = cardTotals();
+    if (BC.mode === 'merge_all') {
+      return '<div class="bd-sum"><div class="p1">合併套裝價 <b>NT$' + money(t.price) + '</b></div>' +
+        '<div class="p2"><s>車內單買 NT$' + money(t.list) + '</s><em>直接立減 NT$' + money(t.saving) + '</em></div></div>' +
+        '<button class="bd-add" data-act="b-add">一鍵合併</button>';
+    }
+    if (BC.mode === 'lack_one') {
+      return '<div class="bd-sum"><div class="p1">湊套總價 <b>NT$' + money(t.price) + '</b></div>' +
+        '<div class="p2"><s>原價 NT$' + money(t.list) + '</s><em>立省 NT$' + money(t.saving) + '</em></div></div>' +
+        '<button class="bd-add" data-act="b-add">+1件湊成套</button>';
+    }
+    return '<div class="bd-sum"><div class="p1">套裝價 <b>NT$' + money(t.price) + '</b></div>' +
+      '<div class="p2"><s>原價 NT$' + money(t.list) + '</s><em>省 NT$' + money(t.saving) + '</em></div></div>' +
+      '<button class="bd-add" data-act="b-add">一鍵加入</button>';
+  }
+  function hookHtml() {
+    var sav = money(cardTotals().saving);
+    if (BC.mode === 'merge_all') {
+      return '<span class="tag">老客專屬</span>車內 3 件可直接湊套，立減 <em>NT$' + sav + '</em>';
+    }
+    if (BC.mode === 'lack_one') {
+      var miss = BC.recs.filter(function (r) { return !r.inCart; })[0];
+      return '<span class="tag">老客專屬</span>再加 1 件' + esc(miss ? miss.name : '') + '湊成套，立省 <em>NT$' + sav + '</em>';
+    }
+    return '<span class="tag">老客專屬</span>加 ' + BC.recs.length + ' 件湊成一整套，立省 <em>NT$' + sav + '</em>';
+  }
+  function recsBodyHtml() {
+    var mp = PM[BC.main.pid];
+    if (BC.mode === 'merge_all') {
+      return '<div class="bd-merge-strip">' +
+        '<div class="bd-merge-item is-main" data-act="b-quick" data-id="' + mp.id + '" data-ck="' + BC.lineKey + '">' +
+          '<span class="m-badge">服裝主商品</span><img src="' + img(cover(mp)) + '">' +
+          '<div class="m-t ellipsis">' + esc(mp.title) + '</div><div class="m-p">NT$' + money(BC.main.price) + '</div>' +
+        '</div>' +
+        BC.recs.map(function (r) {
+          var p = PM[r.inCart.pid];
+          return '<span class="bd-merge-plus">+</span>' +
+            '<div class="bd-merge-item" data-act="b-quick" data-id="' + p.id + '" data-ck="' + r.inCart.key + '">' +
+              '<span class="m-badge">車內已選·' + esc(r.name) + '</span><img src="' + img(cover(p)) + '">' +
+              '<div class="m-t ellipsis">' + esc(p.title) + '</div><div class="m-p">NT$' + money(r.inCart.price) + '</div>' +
+            '</div>';
+        }).join('') +
+        '</div>';
+    }
+    if (BC.mode === 'lack_one') {
+      var hitIdx = BC.recs[0].inCart ? 0 : 1;
+      var missIdx = 1 - hitIdx;
+      var hp = PM[BC.recs[hitIdx].inCart.pid];
+      return '<div class="bd-recs">' +
+        '<div class="bd-incart-col">' +
+          '<div class="ic-hd">車內已選 2 件</div>' +
+          '<div class="bd-incart-mini"><img src="' + img(cover(mp)) + '"><div class="ic-info"><div class="ic-cat">服裝主商品</div><div class="ic-t ellipsis">' + esc(mp.title) + '</div></div></div>' +
+          '<div class="bd-incart-mini"><img src="' + img(cover(hp)) + '"><div class="ic-info"><div class="ic-cat">已選·' + esc(BC.recs[hitIdx].name) + '</div><div class="ic-t ellipsis">' + esc(hp.title) + '</div></div></div>' +
+          '<div class="ic-foot">✓ 無需重複購買</div>' +
+        '</div>' +
+        '<span class="plus">+</span>' +
+        recHtml(missIdx) +
+        '</div>';
+    }
+    return '<div class="bd-recs">' + BC.recs.map(function (r, i) { return (i ? '<span class="plus">+</span>' : '') + recHtml(i); }).join('') + '</div>';
+  }
+  function bundleCardHtml(attached) {
+    if (!BC) return '';
+    var mp = PM[BC.main.pid];
+    var apparels = S.cart.filter(function (c) { return c.checked && isApparel(c.pid); });
+    var curIdx = apparels.map(function (c) { return c.key; }).indexOf(BC.lineKey);
+    var subhd = attached ? '<div class="bd-subhd"><span class="ellipsis">正在為服裝「<b>' + esc(mp.title) + '</b>」搭配</span>' +
+      (apparels.length > 1 ? '<a data-act="b-cycle-main">⇄ 換另一件服裝 (' + (curIdx + 1) + '/' + apparels.length + ')</a>' : '') +
+      '</div>' : '';
+    var noteText = BC.mode === 'merge_all'
+      ? '無需新加商品 · 直接將車內已選 3 件合併享 8 折套裝價 · <a data-act="b-rule">退貨規則 ▸</a>'
+      : '已按你的尺碼推薦 · 套裝價固定，換款不加價 · <a data-act="b-rule">退貨規則 ▸</a>';
+    return '<div class="ct-card bd-card' + (attached ? ' attached' : '') + '" id="bundleCard">' +
+      '<a class="bd-close" data-act="b-close" title="關閉">×</a>' +
+      '<div class="bd-hd" id="bdHook">' + hookHtml() + '</div>' +
+      subhd +
+      recsBodyHtml() +
+      '<div class="bd-bar" id="bdBar">' + barHtml() + '</div>' +
+      '<div class="bd-note">' + noteText + '</div>' +
+      '</div>';
+  }
+  // 換一款（含不同品牌，PRD §4.2）：只局部更新該推薦位，滑出/滑入 + 骨架屏，防連點
+  function swapRec(i) {
+    if (!BC || BC.busy) return;
+    var r = BC.recs[i];
+    if (!r || r.inCart || r.items.length < 2) return;
+    var from = recItem(r).pid, to = (r.idx + 1) % r.items.length;
+    BC.busy = true;
+    var card = document.getElementById('bundleCard');
+    card.classList.add('busy');
+    var el = document.getElementById('bdRec' + i);
+    el.classList.add('swap-out');
+    setTimeout(function () {
+      el.outerHTML = recSkeleton(i);
+      setTimeout(function () {
+        r.idx = to;
+        BC.busy = false;
+        var sk = document.getElementById('bdRec' + i);
+        if (sk) sk.outerHTML = recHtml(i, 'swap-in');
+        var bar = document.getElementById('bdBar');
+        if (bar) bar.innerHTML = barHtml();
+        var hook = document.getElementById('bdHook');
+        if (hook) hook.innerHTML = hookHtml();
+        var c = document.getElementById('bundleCard');
+        if (c) c.classList.remove('busy');
+        track('bundle_swap', { template_id: BC.tpl.id, slot_index: i + 1, mode: 'next', from_spu: from, to_spu: recItem(r).pid, candidate_pos: to + 1 });
+        fbq('trackCustom', 'BundleSwap', { template_id: BC.tpl.id, slot_index: i + 1, mode: 'next', content_ids: [String(recItem(r).pid)] });
+      }, 110);
+    }, 120);
+  }
+
+  /* ---------- 推薦商品詳情彈層（支持選擇其他尺寸與 SKU，不離開購物車） ---------- */
+  var QV = null;
+  function openQuick(pid, ctx) {
+    var p = PM[pid];
+    if (!p) return;
+    track('bundle_item_click', { spu_id: pid });
+    var curSkuId = null;
+    if (ctx && ctx.slot != null && BC && BC.recs[ctx.slot]) {
+      curSkuId = recItem(BC.recs[ctx.slot]).skuId;
+    } else if (ctx && ctx.ck) {
+      var cl = S.cart.filter(function (c) { return c.key === ctx.ck; })[0];
+      if (cl) curSkuId = cl.skuId;
+    } else if (ctx && ctx.bid) {
+      var bl = bundleById(ctx.bid);
+      if (bl && bl.items[ctx.k]) curSkuId = bl.items[ctx.k].skuId;
+    }
+    var s0 = (curSkuId && p.productSkus.filter(function (s) { return s.id === curSkuId; })[0]) || p.productSkus[0];
+    QV = {
+      pid: pid,
+      v1: s0 ? s0.productAttributeValueId1 : null,
+      v2: s0 ? s0.productAttributeValueId2 : null,
+      ctx: ctx || {}
+    };
+    drawQuick();
+  }
+  function drawQuick() {
+    if (!QV) return;
+    var p = PM[QV.pid];
+    var sku = QV.v1 != null && (p.productAttributes.length < 2 || QV.v2 != null) ? findSku(p, QV.v1, QV.v2) : null;
+    var pic = (sku && sku.productImageUrl) || cover(p);
+    var missing = p.productAttributes.filter(function (a, i) { return (i === 0 ? QV.v1 : QV.v2) == null; }).map(function (a) { return a.name; });
+    var imgs = p.carouselImages && p.carouselImages.length ? p.carouselImages : [cover(p)];
+
+    var skuBox = '<div class="qv-sku-box">' +
+      '<div class="qv-sku-hd"><img src="' + img(pic) + '"><div class="qh-info">' +
+        '<div class="qh-sel">' + (sku ? '已選：' + esc(skuText(p, sku)) : '請選擇 ' + esc(missing.join(' / '))) + '</div>' +
+        '<div class="qh-sub"><span>庫存 ' + (sku ? money(sku.inventory) : '充足') + ' 件</span><span class="qh-tag">換尺碼/規格不加價</span></div>' +
+      '</div></div>' +
+      p.productAttributes.map(function (a, i) {
+        var cur = i === 0 ? QV.v1 : QV.v2;
+        return '<div class="sku-group" style="margin-top:8px"><div class="gt">' + esc(a.name) + '</div><div class="opts">' +
+          a.productAttributeValues.map(function (v) {
+            var ok = valueAvailable(p, i, v.id, QV) && !soldOutVal(p, v.value);
+            return '<a class="opt' + (cur === v.id ? ' active' : '') + (ok ? '' : ' disabled') + '" data-act="qv-opt" data-i="' + i + '" data-id="' + v.id + '">' + esc(v.value) + '</a>';
+          }).join('') + '</div></div>';
+      }).join('') +
+      '</div>';
+
+    var inner = '<a class="close qv-close" data-act="close-layer">×</a>' +
+      '<div class="sheet-body" style="padding:0"><div class="swiper"><div class="track hide-scroll">' +
+        imgs.map(function (u) { return '<div class="slide"><img src="' + img(u) + '"></div>'; }).join('') + '</div></div>' +
+      '<div style="padding:12px"><div class="d-title">' + esc(p.title) + '</div>' +
+        '<div class="qv-meta"><span>原價 <b>NT$' + money(listPrice(p)) + '</b></span><span>品牌：' + esc(brandOf(QV.pid)) + '</span></div>' +
+        skuBox +
+        (p.paramRows && p.paramRows.length ? '<div class="sec-title" style="margin-top:14px">商品參數</div><table class="params" style="margin-top:6px">' + p.paramRows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' : '') +
+        '<div class="sec-title" style="margin-top:14px">商品詳情</div><div class="detail-imgs" style="margin-top:6px">' + (p.detailImages || []).slice(0, 2).map(function (u) { return '<img src="' + img(u) + '">'; }).join('') + '</div>' +
+      '</div></div>' +
+      '<div class="sheet-foot"><button class="btn-main" data-act="qv-ok">' + (sku ? '確定選擇（' + esc(skuShort(p, sku)) + '）' : '請選擇 ' + esc(missing.join(' / '))) + '</button></div>';
+
+    var sheet = document.getElementById('qvSheet');
+    if (sheet) {
+      var body = sheet.querySelector('.sheet-body');
+      var top = body ? body.scrollTop : 0;
+      sheet.innerHTML = inner;
+      body = sheet.querySelector('.sheet-body');
+      if (body) body.scrollTop = top;
+    } else {
+      layer('<div class="mask" data-act="close-layer"></div><div class="sheet" id="qvSheet" style="max-height:88vh">' + inner + '</div>');
+    }
+  }
+  function confirmQuick() {
+    if (!QV) return;
+    var p = PM[QV.pid];
+    var sku = QV.v1 != null && (p.productAttributes.length < 2 || QV.v2 != null) ? findSku(p, QV.v1, QV.v2) : null;
+    if (!sku) {
+      var missing = p.productAttributes.filter(function (a, i) { return (i === 0 ? QV.v1 : QV.v2) == null; }).map(function (a) { return a.name; });
+      return toast('請選擇 ' + missing.join(' / '));
+    }
+    var ctx = QV.ctx || {};
+    var specStr = skuShort(p, sku);
+    if (ctx.slot != null && BC && BC.recs[ctx.slot]) {
+      var it = recItem(BC.recs[ctx.slot]);
+      it.skuId = sku.id;
+      it.size = specStr;
+      var el = document.getElementById('bdRec' + ctx.slot);
+      if (el) el.outerHTML = recHtml(ctx.slot);
+      QV = null;
+      closeLayers();
+      return toast('已選擇：' + specStr + '（套裝價不變）');
+    }
+    if (ctx.ck) {
+      var cl = S.cart.filter(function (c) { return c.key === ctx.ck; })[0];
+      if (cl) {
+        cl.skuId = sku.id;
+        cl.key = sku.id + '_' + cl.ship;
+        mergeCart();
+        BC = null; BC_KEY = null;
+        persist();
+      }
+      QV = null;
+      closeLayers();
+      keepCart();
+      return toast('已更新規格：' + specStr);
+    }
+    if (ctx.bid) {
+      var bl = bundleById(ctx.bid);
+      if (bl && bl.items[ctx.k]) {
+        bl.items[ctx.k].skuId = sku.id;
+        persist();
+      }
+      QV = null;
+      closeLayers();
+      keepCart();
+      return toast('已修改套裝規格：' + specStr);
+    }
+    QV = null;
+    closeLayers();
+  }
+
+  /* ---------- 一鍵加入 / 一鍵合併（PRD §4.4） ---------- */
+  function addBundle() {
+    if (!BC || BC.busy) return;
+    var t = cardTotals();
+    var mode = BC.mode;
+    var items = [{ slot: 0, slotName: '你選的', pid: BC.main.pid, skuId: BC.main.skuId, ship: BC.main.ship, list: BC.main.price, fromCart: true }].concat(
+      BC.recs.map(function (r, i) {
+        if (r.inCart) {
+          return { slot: i + 1, slotName: r.name, pid: r.inCart.pid, skuId: r.inCart.skuId, ship: r.inCart.ship, list: r.inCart.price, fromCart: true };
+        }
+        var it = recItem(r);
+        return { slot: i + 1, slotName: r.name, pid: it.pid, skuId: it.skuId, ship: 'sea', list: listPrice(PM[it.pid]), fromCart: false };
+      }));
+    // 主商品及車內已選湊套商品 → 轉為套裝行（不重複加入）
+    var consumeKeys = [BC.lineKey].concat(BC.recs.filter(function (r) { return r.inCart; }).map(function (r) { return r.inCart.key; }));
+    consumeKeys.forEach(function (ck) {
+      var line = S.cart.filter(function (c) { return c.key === ck; })[0];
+      if (line) { if (line.qty > 1) line.qty--; else S.cart = S.cart.filter(function (c) { return c !== line; }); }
+    });
+    var b = { id: 'b_' + Date.now().toString(36), tplId: BC.tpl.id, name: BC.tpl.name, price: BC.price, qty: 1, checked: true, items: items };
+    S.bundles.unshift(b);
+    persist();
+    var alloc = allocPrices(b);
+    track('bundle_add', { bundle_id: b.id, mode: mode, sku_ids: items.map(function (x) { return x.skuId; }), bundle_price: b.price, saving: t.saving });
+    fbq('track', 'AddToCart', { content_ids: items.map(function (x) { return String(x.skuId); }), content_type: 'product',
+      contents: items.map(function (x, k) { return { id: String(x.skuId), quantity: 1, item_price: alloc[k] }; }), value: b.price, currency: 'TWD' }, { eventID: 'atc_' + b.id });
+    fbq('trackCustom', 'BundleAdd', { template_id: b.tplId, content_ids: items.map(function (x) { return String(x.skuId); }), value: b.price, saving: t.saving, currency: 'TWD' });
+    var card = document.getElementById('bundleCard');
+    if (card) card.classList.add('collapse');
+    var msg = mode === 'merge_all' ? '已將車內 3 件商品合併為套裝，立減 NT$' + money(t.saving)
+      : mode === 'lack_one' ? '已補齊 1 件並合併套裝，省 NT$' + money(t.saving)
+      : '已加入套裝，省 NT$' + money(t.saving);
+    setTimeout(function () { BC = null; BC_KEY = null; keepCart(); toast(msg); }, 260);
+  }
+  // 折扣分攤：按原價比例，尾差計入金額最大的一行（PRD §3.8）
+  function allocPrices(b) {
+    var sum = bundleList(b), maxI = 0;
+    var arr = b.items.map(function (it, k) { if (it.list > b.items[maxI].list) maxI = k; return Math.round(b.price * it.list / sum); });
+    var diff = b.price - arr.reduce(function (a, x) { return a + x; }, 0);
+    arr[maxI] += diff;
+    return arr;
+  }
+
+  /* ---------- 購物車套裝分組（PRD §4.5） ---------- */
+  function bundleGroupHtml(b) {
+    var list = bundleList(b);
+    return '<div class="bd-group">' +
+      '<div class="bg-hd"><a class="ck' + (b.checked ? ' on' : '') + '" data-act="b-check" data-b="' + b.id + '"></a>' +
+        '<div class="bg-t"><div class="r1"><span class="tag">套裝</span><span class="nm ellipsis">' + esc(b.name) + '</span><b>NT$' + money(b.price) + '</b></div>' +
+        '<div class="r2">原價 <s>NT$' + money(list) + '</s><em>省 NT$' + money(list - b.price) + '</em>' + '</div></div></div>' +
+      b.items.map(function (it, k) {
+        var p = PM[it.pid], sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
+        return '<div class="bg-item"><span class="dot">·</span><img src="' + img((sku && sku.productImageUrl) || cover(p)) + '" data-act="b-quick" data-id="' + p.id + '" data-b="' + b.id + '" data-k="' + k + '">' +
+          '<div class="bi"><div class="t ellipsis">' + esc(p.title) + '</div><div class="s">' + esc(skuShort(p, sku)) + ' ×' + b.qty + ((k === 0 || it.fromCart) ? '<span class="mine">你選的</span>' : '') + '</div></div>' +
+          '<a class="bg-x" data-act="b-del-line" data-b="' + b.id + '" data-k="' + k + '">×</a>' +
+          '</div>';
+      }).join('') +
+      '<div class="bg-ops"><button data-act="b-edit" data-b="' + b.id + '">修改尺碼</button>' +
+        '<div class="ct-step"><button data-act="b-qty" data-b="' + b.id + '" data-d="-1">−</button><span>' + b.qty + '</span><button data-act="b-qty" data-b="' + b.id + '" data-d="1">+</button></div>' +
+        '<button data-act="b-remove" data-b="' + b.id + '">移除套裝</button></div>' +
+      '</div>';
+  }
+  function bundleById(id) { return S.bundles.filter(function (b) { return b.id === id; })[0]; }
+  // 解除套裝：保留的商品按原價（一般購物車行）保留
+  function dissolve(b, keep) {
+    S.bundles = S.bundles.filter(function (x) { return x !== b; });
+    b.items.forEach(function (it, k) {
+      if (keep.indexOf(k) < 0) return;
+      var ship = it.ship || 'sea';
+      S.cart.unshift({ key: it.skuId + '_' + ship, pid: it.pid, skuId: it.skuId, ship: ship, qty: b.qty, checked: true });
+    });
+    mergeCart();
+    persist();
+  }
+  var EB = null;
+  function openBundleEdit(b) {
+    EB = b.id;
+    var inner = '<a class="close" data-act="close-layer">×</a><div class="sheet-body"><div class="sec-title" style="margin-top:14px">修改尺碼<small>套裝價不變</small></div>' +
+      b.items.map(function (it, k) {
+        var p = PM[it.pid], si = selIdx(p), sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
+        var v = [sku.productAttributeValueId1, sku.productAttributeValueId2];
+        var other = p.productAttributes.length > 1 ? v[1 - si] : null;
+        return '<div class="eb-item"><img src="' + img(cover(p)) + '"><div class="bi"><div class="t ellipsis">' + esc(p.title) + '</div>' +
+          '<div class="bs-row"><label>' + esc(p.productAttributes[si].name) + '</label><span class="sel-wrap"><select id="eb_' + k + '">' +
+          optionList(p, si, other).map(function (o) { return '<option value="' + o.id + '"' + (o.id === v[si] ? ' selected' : '') + (o.ok ? '' : ' disabled') + '>' + esc(o.label) + (o.ok ? '' : '（已售完）') + '</option>'; }).join('') +
+          '</select></span></div></div></div>';
+      }).join('') +
+      '</div><div class="sheet-foot"><button class="btn-main" data-act="b-edit-ok">保存</button></div>';
+    layer('<div class="mask" data-act="close-layer"></div><div class="sheet">' + inner + '</div>');
+  }
+  function saveBundleEdit() {
+    var b = bundleById(EB); if (!b) return closeLayers();
+    b.items.forEach(function (it, k) {
+      var el = document.getElementById('eb_' + k); if (!el) return;
+      var p = PM[it.pid], si = selIdx(p), sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
+      var v = [sku.productAttributeValueId1, sku.productAttributeValueId2];
+      var ns = skuBy(p, si, +el.value, p.productAttributes.length > 1 ? v[1 - si] : null);
+      if (ns && ns.id !== it.skuId) {
+        track('bundle_edit', { bundle_id: b.id, action: 'size', slot_index: k });
+        it.skuId = ns.id;
+      }
+    });
+    persist(); closeLayers(); keepCart(); toast('已修改尺碼，套裝價不變');
+  }
+  /* ---------- 結帳 / 訂單詳情（PRD §4.8 / §4.9） ---------- */
+  function submitOrder() {
+    if (!S.address) { toast('請先填寫收貨信息'); return openAddress(); }
+    var T = cartTotals();
+    var no = 'GG' + Date.now().toString().slice(-10);
+    var order = {
+      no: no, pay: S.pay, address: S.address, note: S.note,
+      lines: T.sel.map(function (x) { return { pid: x.p.id, skuId: x.c.skuId, ship: x.c.ship, qty: x.c.qty, price: x.price }; }),
+      bundles: T.bsel.map(function (b) { var al = allocPrices(b); return { name: b.name, price: b.price, qty: b.qty, items: b.items.map(function (it, k) { return { pid: it.pid, skuId: it.skuId, list: it.list, alloc: al[k] }; }) }; }),
+      totals: { goods: T.goods, bSave: T.bSave, coupon: T.coupon, freight: T.freight, total: T.total }
+    };
+    S.lastOrder = order;
+    S.cart = S.cart.filter(function (c) { return !c.checked; });
+    S.bundles = S.bundles.filter(function (b) { return !b.checked; });
+    S.note = '';
+    persist();
+    if (order.bundles.length) track('bundle_checkout', { bundle_ids: T.bsel.map(function (b) { return b.id; }) });
+    fbq('track', 'Purchase', { value: order.totals.total, currency: 'TWD' }, { eventID: no });
+    dialog('<div class="dc"><div class="ok-ico"></div><h3>訂單提交成功</h3><p>訂單編號：' + no + '<br>' +
+      (S.pay === 'cod' ? '請於取貨時付款，我們將盡快為您發貨' : '（原型演示，未發起真實支付）') + '</p></div>' +
+      '<div class="df"><button data-act="order-home">繼續逛逛</button><button data-act="order-view">查看訂單</button></div>');
+  }
+  function renderOrder() {
+    var o = S.lastOrder;
+    if (!o) return go('/');
+    var A = o.address;
+    var payName = { cod: '貨到付款', card: '信用卡', jko: '街口支付' }[o.pay];
+    root.innerHTML = '<div class="page cart-page order-page">' +
+      '<header class="ct-header fixed-top"><a class="back" data-act="tab" data-v="home"></a><div class="ttl">訂單詳情</div><span style="width:30px"></span></header>' +
+      '<div style="height:46px"></div>' +
+      '<div class="od-status"><div class="s1">訂單已提交</div><div class="s2">訂單編號 ' + o.no + ' · ' + payName + '</div></div>' +
+      '<div class="ct-addr"><img class="ai" src="' + img('../image/new/address.png') + '"><div class="at"><div class="n">' + esc(A.name) + '&nbsp;&nbsp;' + esc(A.phone) + '</div><div class="d">' +
+        (A.type === 'store' ? '[7-11取貨] ' + esc(A.store) + '門市' : '[宅配] ' + esc(A.city + A.area + A.detail)) + '</div></div></div>' +
+      '<div class="ct-card ct-goods">' +
+      o.bundles.map(function (b) {
+        var list = b.items.reduce(function (a, i) { return a + i.list; }, 0);
+        return '<div class="bd-group"><div class="bg-hd"><div class="bg-t"><div class="r1"><span class="tag">套裝</span><span class="nm ellipsis">' + esc(b.name) + (b.qty > 1 ? ' ×' + b.qty : '') + '</span><b>NT$' + money(b.price * b.qty) + '</b></div>' +
+          '<div class="r2">原價 <s>NT$' + money(list * b.qty) + '</s><em>省 NT$' + money((list - b.price) * b.qty) + '</em></div></div></div>' +
+          b.items.map(function (it) {
+            var p = PM[it.pid], sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
+            return '<div class="bg-item"><img src="' + img((sku && sku.productImageUrl) || cover(p)) + '"><div class="bi"><div class="t ellipsis">' + esc(p.title) + '</div>' +
+              '<div class="s">' + esc(skuShort(p, sku)) + ' ×' + b.qty + '</div><div class="al">套裝分攤價 NT$' + money(it.alloc) + '（原價 NT$' + money(it.list) + '）</div></div></div>';
+          }).join('') + '</div>';
+      }).join('') +
+      o.lines.map(function (l) {
+        var p = PM[l.pid], sku = p.productSkus.filter(function (s) { return s.id === l.skuId; })[0];
+        return '<div class="ct-item"><img class="pic" src="' + img((sku && sku.productImageUrl) || cover(p)) + '"><div class="ib"><div class="t ellipsis">' + esc(p.title) + '</div>' +
+          '<div class="s" style="font-size:13px;color:#888;margin-top:4px">' + esc(skuText(p, sku)) + ' / ' + (l.ship === 'air' ? '空運' : '海運') + ' ×' + l.qty + '</div><div class="pr">NT$' + money(l.price) + '</div></div></div>';
+      }).join('') +
+      '</div>' +
+      '<div class="ct-title">金額明細</div><div class="ct-card ct-sum">' +
+        '<div class="row"><span>商品總金額</span><b>NT$' + money(o.totals.goods) + '</b></div>' +
+        (o.totals.bSave ? '<div class="row"><span>套裝優惠</span><b class="red">−NT$' + money(o.totals.bSave) + '</b></div>' : '') +
+        (o.totals.coupon ? '<div class="row"><span>折價券</span><b class="red">−NT$' + money(o.totals.coupon) + '</b></div>' : '') +
+        '<div class="row"><span>運費</span><b>NT$' + o.totals.freight + '</b></div>' +
+        '<div class="row"><span>實付金額</span><b class="red" style="font-weight:bold">NT$' + money(o.totals.total) + '</b></div>' +
+        (o.bundles.length ? '<div class="row link" data-act="b-rule"><span>套裝商品退貨規則</span><span class="gray"><i class="arr"></i></span></div>' : '') +
+      '</div>' +
+      (o.note ? '<div class="ct-title">訂單留言</div><div class="ct-card" style="padding:12px 14px;font-size:14px;color:#555">' + esc(o.note) + '</div>' : '') +
+      '<div style="padding:16px 12px"><button class="btn-main" data-act="tab" data-v="home">繼續逛逛</button></div>' +
+      '</div>';
+    window.scrollTo(0, 0);
+  }
+
+  /* ---------- 套裝相關事件 ---------- */
+  var RB = null;
+  function bundleAct(a, el, e) {
+    var i = +el.getAttribute('data-i'), bid = el.getAttribute('data-b'), k = +el.getAttribute('data-k');
+    var v = el.getAttribute('data-v'), rawK = el.getAttribute('data-k');
+    var b = bid ? bundleById(bid) : null;
+    switch (a) {
+      case 'demo-entry':
+        switchDemo(v, S.manySub, false);
+        go('/cart?demo=' + v);
+        return true;
+      case 'demo-mode':
+        switchDemo(v, S.manySub, false);
+        S.cartScroll = 0;
+        renderCart();
+        return true;
+      case 'demo-reset':
+        switchDemo(S.demo, S.manySub, true);
+        S.cartScroll = 0;
+        renderCart();
+        toast('已重置當前演示場景數據');
+        return true;
+      case 'many-sub':
+        switchDemo('many', v, true);
+        S.cartScroll = 0;
+        renderCart();
+        return true;
+      case 'b-target':
+        S.targetKey = rawK;
+        S.bundleClosed = false;
+        BC = null; BC_KEY = null;
+        keepCart();
+        toast('已切換搭配服裝');
+        return true;
+      case 'b-cycle-main':
+        var apparels = S.cart.filter(function (c) { return c.checked && isApparel(c.pid); });
+        if (apparels.length > 1 && BC) {
+          var idx = apparels.map(function (c) { return c.key; }).indexOf(BC.lineKey);
+          S.targetKey = apparels[(idx + 1) % apparels.length].key;
+          BC = null; BC_KEY = null;
+          keepCart();
+          toast('已切換至另一件服裝搭配');
+        }
+        return true;
+      case 'b-next': e.stopPropagation(); swapRec(i); return true;
+      case 'b-quick':
+        var slotAttr = el.getAttribute('data-slot');
+        openQuick(+el.getAttribute('data-id'), {
+          slot: slotAttr != null ? +slotAttr : null,
+          ck: el.getAttribute('data-ck') || null,
+          bid: bid || null,
+          k: k
+        });
+        return true;
+      case 'qv-opt':
+        if (el.classList.contains('disabled') || !QV) return true;
+        var qi = +el.getAttribute('data-i'), qid = +el.getAttribute('data-id');
+        if (qi === 0) QV.v1 = QV.v1 === qid ? null : qid;
+        else QV.v2 = QV.v2 === qid ? null : qid;
+        drawQuick();
+        return true;
+      case 'qv-ok':
+        confirmQuick();
+        return true;
+      case 'b-close': // 用戶手動關閉：本次瀏覽不再展示（不持久化，刷新後恢復）
+        if (BC && BC.busy) return true;
+        track('bundle_close', { template_id: BC && BC.tpl.id });
+        S.bundleClosed = true;
+        var bc = document.getElementById('bundleCard');
+        if (bc) bc.classList.add('collapse');
+        setTimeout(function () { BC = null; BC_KEY = null; keepCart(); }, 260);
+        return true;
+      case 'b-add': addBundle(); return true;
+      case 'b-rule':
+        dialog('<div class="dc"><h3>套裝商品退貨規則</h3><p style="text-align:left;line-height:1.7">· 整套退貨：按實付套裝價退款。<br>· 套裝內單件退貨：按該商品的「套裝分攤價」退款，分攤價按各商品原價比例計算。<br>· 7 天鑑賞期內可申請退貨，商品需保持完整。</p></div><div class="df"><button data-act="close-layer">我知道了</button></div>');
+        return true;
+      case 'b-check': b.checked = !b.checked; persist(); keepCart(); return true;
+      case 'b-qty':
+        var d = +el.getAttribute('data-d');
+        if (d < 0 && b.qty <= 1) { RB = b.id; openRemoveDialog(); return true; }
+        if (d > 0) {
+          var same = S.bundles.filter(function (x) { return x.tplId === b.tplId; }).reduce(function (s2, x) { return s2 + x.qty; }, 0);
+          if (same >= B.maxPerOrder) { toast('同一套裝每筆訂單最多 ' + B.maxPerOrder + ' 套'); return true; }
+        }
+        b.qty += d; track('bundle_edit', { bundle_id: b.id, action: 'qty' }); persist(); keepCart(); return true;
+      case 'b-remove': RB = b.id; openRemoveDialog(); return true;
+      case 'b-remove-all':
+        var rb = bundleById(RB); if (rb) { S.bundles = S.bundles.filter(function (x) { return x !== rb; }); persist(); track('bundle_remove', { bundle_id: rb.id, mode: 'all' }); }
+        closeLayers(); keepCart(); toast('已移除套裝'); return true;
+      case 'b-keep-main':
+        var kb = bundleById(RB);
+        if (kb) {
+          var keepMainIdx = kb.items.map(function (it, idx) { return (idx === 0 || it.fromCart) ? idx : -1; }).filter(function (idx) { return idx > -1; });
+          dissolve(kb, keepMainIdx);
+          track('bundle_remove', { bundle_id: kb.id, mode: 'keep_main' });
+        }
+        closeLayers(); keepCart(); toast('已保留你選的商品，恢復原價'); return true;
+      case 'b-del-line':
+        RB = b.id;
+        dialog('<div class="dc"><h3>移除商品</h3><p>移除後將不再享有套裝價，其他商品恢復原價</p></div><div class="df"><button data-act="close-layer">取消</button><button data-act="b-del-line-ok" data-k="' + k + '">確定移除</button></div>');
+        return true;
+      case 'b-del-line-ok':
+        var lb = bundleById(RB);
+        if (lb) {
+          var keep = lb.items.map(function (x, idx) { return idx; }).filter(function (idx) { return idx !== k; });
+          dissolve(lb, keep); track('bundle_remove', { bundle_id: lb.id, mode: 'remove_line', slot_index: k });
+        }
+        closeLayers(); keepCart(); toast('已解除套裝，其他商品恢復原價'); return true;
+      case 'b-edit': openBundleEdit(b); return true;
+      case 'b-edit-ok': saveBundleEdit(); return true;
+      case 'submit': submitOrder(); return true;
+      case 'order-home': closeLayers(); go('/'); return true;
+      case 'order-view': closeLayers(); go('/order'); return true;
+    }
+    return false;
+  }
+  function openRemoveDialog() {
+    dialog('<div class="dc"><h3>移除套裝</h3><p>請選擇移除方式</p></div><div class="df col">' +
+      '<button data-act="b-remove-all">全部移除</button><button data-act="b-keep-main">只保留你選的商品</button><button data-act="close-layer">取消</button></div>');
+  }
+
+  /* ---------- 地址彈層 ---------- */
+  function keepCart() { S.cartScroll = window.scrollY; renderCart(); }
+  var AF = null;
+  function openAddress() {
+    AF = JSON.parse(JSON.stringify(S.address || { type: 'store', name: '', phone: '', store: '', city: D.homeCities[0].name, area: D.homeCities[0].areas[0], detail: '' }));
+    drawAddress();
+  }
+  function drawAddress() {
+    var city = D.homeCities.filter(function (c) { return c.name === AF.city; })[0] || D.homeCities[0];
+    var stores = [];
+    (D.sevenStores || []).forEach(function (c) { (c.children || []).forEach(function (a) { (a.children || []).forEach(function (r) { (r.children || []).forEach(function (s) { stores.push({ label: s.storeName + '（' + c.name + a.name + s.addressNumber + '）', name: s.storeName }); }); }); }); });
+    var inner =
+      '<a class="close" data-act="close-layer">×</a><div class="sheet-body addr-form">' +
+        '<div class="sec-title" style="margin-top:14px">收貨信息</div>' +
+        '<div class="seg"><div class="' + (AF.type === 'store' ? 'on' : '') + '" data-act="addr-type" data-v="store">7-11 超商取貨</div><div class="' + (AF.type === 'home' ? 'on' : '') + '" data-act="addr-type" data-v="home">宅配到府</div></div>' +
+        '<div class="field-row"><div class="field"><label>收件人</label><input id="af_name" value="' + esc(AF.name) + '" placeholder="請填寫真實姓名"></div>' +
+        '<div class="field"><label>手機號碼</label><input id="af_phone" value="' + esc(AF.phone) + '" placeholder="09xxxxxxxx" maxlength="10"></div></div>' +
+        (AF.type === 'store' ?
+          '<div class="field"><label>取貨門市</label><select id="af_store"><option value="">請選擇 7-11 門市</option>' + stores.map(function (s) { return '<option value="' + esc(s.name) + '"' + (AF.store === s.name ? ' selected' : '') + '>' + esc(s.label) + '</option>'; }).join('') + '</select></div>'
+          :
+          '<div class="field-row"><div class="field"><label>縣市</label><select id="af_city" data-act-change="city">' + D.homeCities.map(function (c) { return '<option' + (c.name === AF.city ? ' selected' : '') + '>' + c.name + '</option>'; }).join('') + '</select></div>' +
+          '<div class="field"><label>區域</label><select id="af_area">' + city.areas.map(function (a) { return '<option' + (a === AF.area ? ' selected' : '') + '>' + a + '</option>'; }).join('') + '</select></div></div>' +
+          '<div class="field"><label>詳細地址</label><input id="af_detail" value="' + esc(AF.detail) + '" placeholder="街道、門牌號、樓層"></div>') +
+      '</div><div class="sheet-foot"><button class="btn-main" data-act="addr-save">保存</button></div>';
+    var sheet = document.getElementById('addrSheet');
+    if (sheet) sheet.innerHTML = inner;
+    else layer('<div class="mask" data-act="close-layer"></div><div class="sheet" id="addrSheet">' + inner + '</div>');
+    var c = document.getElementById('af_city');
+    if (c) c.addEventListener('change', function () { readAddr(); AF.city = c.value; AF.area = (D.homeCities.filter(function (x) { return x.name === c.value; })[0] || {}).areas[0]; drawAddress(); });
+  }
+  function readAddr() {
+    ['name', 'phone', 'store', 'area', 'detail', 'city'].forEach(function (k) { var el = document.getElementById('af_' + k); if (el) AF[k] = el.value.trim(); });
+  }
+  function saveAddress() {
+    readAddr();
+    if (!AF.name) return toast('請填寫收件人');
+    if (!/^09\d{8}$/.test(AF.phone)) return toast('請填寫正確的手機號碼(09開頭10位)');
+    if (AF.type === 'store' && !AF.store) return toast('請選擇取貨門市');
+    if (AF.type === 'home' && !AF.detail) return toast('請填寫詳細地址');
+    S.address = AF; persist(); closeLayers(); renderCart(); toast('地址已保存');
+  }
+
+  /* ---------- 首頁彈層：足跡 / 搜索 ---------- */
+  function openFootprints() {
+    var list = S.footprints.map(function (id) { return PM[id]; }).filter(Boolean);
+    layer('<div class="mask" data-act="close-layer"></div><div class="sheet"><a class="close" data-act="close-layer">×</a><div class="sheet-body">' +
+      '<div class="sec-title" style="margin-top:14px">歷史足跡</div>' +
+      (list.length ? '<div class="fp-list">' + list.map(recCard).join('') + '</div>' : '<div class="empty-cart" style="padding:30px 0">暫無瀏覽記錄</div>') +
+      '</div></div>');
+  }
+  function openSearch(kw) {
+    var res = kw ? D.products.filter(function (p) { return p.title.indexOf(kw) > -1; }) : [];
+    layer('<div class="mask" data-act="close-layer"></div><div class="sheet" style="height:80vh"><a class="close" data-act="close-layer">×</a><div class="sheet-body">' +
+      '<div class="search-box" style="padding-right:28px"><input id="kw" placeholder="搜索商品" value="' + esc(kw || '') + '"><button data-act="do-search">搜索</button></div>' +
+      '<div class="hot-words">' + ['護膝', '按摩', '外套', '運動鞋', '包', 'T恤'].map(function (w) { return '<span data-act="hot" data-v="' + w + '">' + w + '</span>'; }).join('') + '</div>' +
+      (kw ? (res.length ? '<div class="fp-list">' + res.map(recCard).join('') + '</div>' : '<div class="empty-cart" style="padding:30px 0">沒有找到相關商品</div>') : '') +
+      '</div></div>');
+    var input = document.getElementById('kw');
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') openSearch(input.value.trim()); });
+  }
+
+  /* ---------- 彈層 / 提示 ---------- */
+  function layer(html) {
+    var l = document.getElementById('gg-layer');
+    if (!l) { l = document.createElement('div'); l.id = 'gg-layer'; document.body.appendChild(l); }
+    l.innerHTML = html;
+  }
+  function closeLayers() { var l = document.getElementById('gg-layer'); if (l) l.innerHTML = ''; SK = null; QV = null; }
+  var toastTimer;
+  function toast(msg) {
+    var t = document.getElementById('gg-toast');
+    if (!t) { t = document.createElement('div'); t.id = 'gg-toast'; document.body.appendChild(t); }
+    t.innerHTML = '<div class="toast">' + esc(msg) + '</div>';
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.innerHTML = ''; }, 1600);
+  }
+  function dialog(html) { layer('<div class="mask"></div><div class="dialog">' + html + '</div>'); }
+
+  /* ---------- 事件委派 ---------- */
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    var a = el.getAttribute('data-act'), id = +el.getAttribute('data-id'), v = el.getAttribute('data-v'), k = el.getAttribute('data-k');
+    var item = k ? S.cart.filter(function (c) { return c.key === k; })[0] : null;
+    if (bundleAct(a, el, e)) return;
+    switch (a) {
+      case 'cat': S.cat = id; S.sub = null; S.homeScroll = 0; renderHome(); break;
+      case 'sub': S.sub = id; renderHome(); break;
+      case 'product':
+        if (location.hash.replace('#', '') === '' || location.hash === '#/') S.homeScroll = window.scrollY;
+        closeLayers(); go('/p/' + id); break;
+      case 'back': if (history.length > 1) history.back(); else go('/'); break;
+      case 'tab':
+        if (v === 'home') go('/');
+        else if (v === 'cart') go('/cart');
+        else toast('原型演示：' + (v === 'clear' ? '出清' : '個人中心') + '頁暫未開放');
+        break;
+      case 'footprints': openFootprints(); break;
+      case 'search': openSearch(''); break;
+      case 'do-search': openSearch(document.getElementById('kw').value.trim()); break;
+      case 'hot': openSearch(v); break;
+      case 'kefu': toast('客服 LINE：@guangguang（演示）'); break;
+      case 'sku':
+        if (el.getAttribute('data-ship') && DS) DS.ship = el.getAttribute('data-ship');
+        openSku(el.getAttribute('data-mode')); break;
+      case 'fav':
+        var fi = S.favs.indexOf(id);
+        if (fi > -1) S.favs.splice(fi, 1); else S.favs.push(id);
+        persist(); renderDetailKeepScroll(); toast(fi > -1 ? '已取消收藏' : '收藏成功'); break;
+      case 'coupon': S.coupon = true; persist(); renderDetailKeepScroll(); toast('領取成功，結算時自動使用'); break;
+      case 'edit-sku': openSku('edit', k); break;
+      case 'close-layer': closeLayers(); if (DS && /\/p\//.test(location.hash)) renderDetail(PM[DS.pid]); break;
+      case 'opt':
+        if (el.classList.contains('disabled')) return;
+        var i = +el.getAttribute('data-i');
+        if (i === 0) SK.st.v1 = SK.st.v1 === id ? null : id; else SK.st.v2 = SK.st.v2 === id ? null : id;
+        drawSku(); break;
+      case 'ship': SK.st.ship = v; drawSku(); break;
+      case 'qty': SK.st.qty = Math.max(1, Math.min(99, SK.st.qty + (+el.getAttribute('data-d')))); drawSku(); break;
+      case 'sku-ok': confirmSku(el.getAttribute('data-mode')); break;
+      case 'check': item.checked = !item.checked; persist(); keepCart(); break;
+      case 'check-all':
+        var on = !(S.cart.every(function (c) { return c.checked; }) && S.bundles.every(function (b) { return b.checked; }));
+        S.cart.forEach(function (c) { c.checked = on; });
+        S.bundles.forEach(function (b) { b.checked = on; });
+        persist(); keepCart(); break;
+      case 'cqty':
+        if (item.qty <= 1 && +el.getAttribute('data-d') < 0) {
+          dialog('<div class="dc">確定要刪除這件商品嗎？</div><div class="df"><button data-act="close-layer">取消</button><button data-act="del-ok" data-k="' + k + '">刪除</button></div>');
+          break;
+        }
+        item.qty = Math.max(1, Math.min(99, item.qty + (+el.getAttribute('data-d')))); persist(); keepCart(); break;
+      case 'addon':
+        e.stopPropagation();
+        DS = { pid: id, v1: null, v2: null, ship: 'sea', qty: 1 };
+        openSku('cart'); break;
+      case 'swap': S.addOnPage++; keepCart(); break;
+      case 'more-rec': S.addOnMore = !S.addOnMore; keepCart(); break;
+      case 'coupon-input': if (!S.coupon) toast('暫無可用折價券，可在商品詳情頁領取新人8折券'); break;
+      case 'freight-tip': e.stopPropagation(); toast('單筆滿NT$900免運費，未滿收取運費NT$40'); return;
+      case 'cod-tip': e.stopPropagation(); toast('貨到付款：送達/取貨時再付款，請注意簽收'); return;
+      case 'show-detail':
+        var dt = document.getElementById('ctDetail');
+        if (dt) window.scrollTo({ top: dt.getBoundingClientRect().top + window.scrollY - 56, behavior: 'smooth' });
+        break;
+      case 'del':
+        dialog('<div class="dc">確定要刪除這件商品嗎？</div><div class="df"><button data-act="close-layer">取消</button><button data-act="del-ok" data-k="' + k + '">刪除</button></div>'); break;
+      case 'del-ok': S.cart = S.cart.filter(function (c) { return c.key !== k; }); persist(); closeLayers(); keepCart(); toast('已刪除'); break;
+      case 'pay': S.pay = v; keepCart(); break;
+      case 'address': openAddress(); break;
+      case 'addr-type': readAddr(); AF.type = v; drawAddress(); break;
+      case 'addr-save': saveAddress(); break;
+    }
+  });
+
+  route();
+})();

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta charset="UTF-8">
+
+		<meta property="og:type"          content="website" />
+		<meta property="og:title"         content="【逛逛海淘】-購物，從逛逛海淘開始" />
+		<meta property="og:description"   content="逛逛海淘，您的穿搭生活頻道。主營：女裝、男裝、鞋包配飾、美妝護膚、家居生活。 / 支持貨到付款 / 官方自營 / 100%正品保障 / 7天無憂退換貨。" />
+		<meta property="og:image"         content="https://d2s77k5kpxichn.cloudfront.net/image/gght-logo-50-210429.png" />
+		<title>【逛逛海淘】-購物，從逛逛海淘開始</title>
+		<meta name="description" content="逛逛海淘，您的穿搭生活頻道。主營：女裝、男裝、鞋包配飾、美妝護膚、家居生活。 / 支持貨到付款 / 官方自營 / 100%正品保障 / 7天無憂退換貨。!">
+		<link rel="apple-touch-icon-precomposed" href="https://d2s77k5kpxichn.cloudfront.net/image/gght-logo-50-210429.png">
+		
+		<!-- <meta http-equiv="Refresh" content="0; url=shop/index.html" /> -->
+		<meta name="google-site-verification" content="KJcLjqB7KKQ4COEJE-KSGgLiU2aU4ktvJ4o-zwAm9yo" />
+
+		<!-- <meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests"> -->
+		
+		<script>
+			var montiorTime={start:0,end:0};function setStart(){montiorTime.start=(new Date).getTime()}function setEnd(){montiorTime.end=(new Date).getTime(),cacheSessionStorage.setCache("montiorTime",{aimsFromUrl:location.href,params:[montiorTime]})}
+		</script>
+		
+		<script src="https://d2s77k5kpxichn.cloudfront.net/dist/mdui/js/mdui.min.js"></script>
+		<script src="./js/common.js?v=20260924"></script>
+		<script>
+            commonConfig.addUtJsAsync('https://www.googletagmanager.com/gtag/js?id=' + commonConfig.getGATracking());
+		  	window.dataLayer = window.dataLayer || [];
+		  	function gtag(){dataLayer.push(arguments);}
+	  		gtag('js', new Date());
+		  	gtag("config",commonConfig.getGATracking());
+			if(commonConfig.getAWTracking() != ''){
+				gtag("config",commonConfig.getAWTracking());
+			}
+		</script>
+		<script>
+			var app = {
+				datas : {
+					adlk : tools.getURLParam('adlk')
+				},
+				methods : {
+					initadlk : function(){
+						if(!app.datas.adlk){
+							window.location.href = "shop/index.html" ; 
+							cacheSessionStorage.setCache('_index_' , true);
+						}else{
+							$$.ajax({
+								method: 'GET',
+								url: commonConfig.websitePrefix() + '/api/ad/link/' + app.datas.adlk,
+								beforeSend: function(xhr) {
+									tools.loading();
+								},
+								success : function(result){
+									if(result.statusCode == 'OK' && result.body.linkUrl){
+										var moduleData = result.body;
+										moduleData.adLinkProducts.map(function(e){
+											if(e.product && e.product.flag && e.product.flag != ''){
+												e.product.flag = e.product.flag.trim().split(',');
+											}
+										});
+										cacheSessionStorage.setCache("adlk-" + app.datas.adlk , moduleData , 1);
+										window.location.href = moduleData.linkUrl + (moduleData.linkUrl.includes('?') ? '&' : '?') + 'adlk=' + app.datas.adlk + '&pixelId=' + moduleData.pixelId + '&affiliate=' + moduleData.affiliate ;
+									}else{
+										window.location.href = "shop/index.html" ; 
+									}
+								},
+								complete: function(xhr, textStatus) {
+									tools.hideLoading();
+								}
+							});
+						}
+					}
+				},
+				init : function(){
+					app.methods.initadlk();
+				}
+			}
+			$$(function() {
+				app.init();
+			});
+		</script>
+	    <!-- LINE Tag Base Code -->
+    <!-- Do Not Modify -->
+    <script>
+        (function(g,d,o){
+            g._ltq=g._ltq||[];g._lt=g._lt||function(){g._ltq.push(arguments)};
+            var h='https://d.line-scdn.net';
+            var s=d.createElement('script');s.async=1;
+            s.src=o||h+'/n/line_tag/public/release/v1/lt.js';
+            var t=d.getElementsByTagName('script')[0];t.parentNode.insertBefore(s,t);
+        })(window, document);
+        _lt('init', {
+            customerType: 'account',
+            tagId: '624ccf26-4fb0-499f-98c8-0faf8c846bc0'
+        });
+        _lt('send', 'pv', ['624ccf26-4fb0-499f-98c8-0faf8c846bc0']);
+    </script>
+    <noscript>
+        <img height="1" width="1" style="display:none"
+             src="https://tr.line.me/tag.gif?c_t=lap&t_id=624ccf26-4fb0-499f-98c8-0faf8c846bc0&e=pv&noscript=1" />
+    </noscript>
+
+    <!-- End LINE Tag Base Code -->
+</head>
+	<body onload="setStart()" onbeforeunload="setEnd()">
+	</body>
+</html>
