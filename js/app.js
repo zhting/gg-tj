@@ -448,7 +448,7 @@
 
   function demoBarHtml() {
     var desc = S.demo === 'basic'
-      ? '場景①：單件商品默認基礎演示。推薦款若剛售完，會自動改推相似有貨款'
+      ? '場景①：單件商品默認基礎演示。預設外套若剛剛售完，會自動改推下一件有貨外套'
       : S.demo === 'apparel'
       ? '場景②：車內含多類目商品，僅「服裝類」觸發搭配並緊貼該服裝下方；非服裝不參與'
       : '場景③：購物車商品較多時，智能識別車內已有搭配品（優先車內直接合併 / 缺1件只推1件）';
@@ -693,6 +693,12 @@
     if (it.size && soldOutVal(p, it.size)) return false;
     return true;
   }
+  function lineSellable(c) {
+    if (!c || !PM[c.pid]) return false;
+    if (B && B.justSoldOut && B.justSoldOut.indexOf(c.pid) > -1) return false;
+    var sku = PM[c.pid].productSkus.filter(function (s) { return s.id === c.skuId; })[0];
+    return !!(sku && sku.inventory > 0);
+  }
   function nextSellableIndex(r, from) {
     if (!r || !r.items || !r.items.length) return -1;
     for (var n = 1; n <= r.items.length; n++) {
@@ -736,7 +742,7 @@
     var slotMatches = F.slots.map(function (s) {
       if (!detectInCart) return null;
       var found = S.cart.filter(function (c) {
-        return c.checked && c.key !== line.key && (catOf(c.pid) === s.name || s.pool.indexOf(c.pid) > -1);
+        return c.checked && c.key !== line.key && c.pid !== line.pid && lineSellable(c) && (catOf(c.pid) === s.name || s.pool.indexOf(c.pid) > -1);
       })[0];
       if (!found) return null;
       var fp = PM[found.pid], fsku = fp.productSkus.filter(function (k) { return k.id === found.skuId; })[0];
@@ -750,18 +756,14 @@
     var msku = mp.productSkus.filter(function (s) { return s.id === line.skuId; })[0];
     var used = usedPids();
     var recs = F.slots.map(function (s, idx) {
-      var items = s.pool.filter(function (pid) { return used.indexOf(pid) < 0; }).map(candidateItem).filter(Boolean).slice(0, 5);
-      if (!items.length) items = s.pool.map(candidateItem).filter(Boolean).slice(0, 5);
-      return { name: s.name, inCart: slotMatches[idx], items: items, idx: 0 };
+      var raw = s.pool.filter(function (pid) { return used.indexOf(pid) < 0 && pid !== line.pid; }).map(candidateItem).filter(Boolean);
+      var droppedDefault = raw.length > 0 && !itemSellable(raw[0]);
+      var items = raw.filter(itemSellable).slice(0, 5);
+      return { name: s.name, inCart: slotMatches[idx], items: items, idx: 0, switched: droppedDefault && items.length > 0 };
     }).filter(function (r) { return r.inCart || r.items.length; });
-    recs = recs.filter(function (r) { return r.inCart || r.items.some(itemSellable); });
     if (!recs.length) { BC = null; BC_KEY = null; return null; }
     var stockNames = [];
-    recs.forEach(function (r) {
-      if (r.inCart || itemSellable(r.items[r.idx])) return;
-      var alt = nextSellableIndex(r, r.idx);
-      if (alt > -1) { r.idx = alt; stockNames.push(r.name); }
-    });
+    recs.forEach(function (r) { if (!r.inCart && r.switched) stockNames.push(r.name); });
 
     var missingCount = recs.filter(function (r) { return !r.inCart; }).length;
     var mode = missingCount === 0 ? 'merge_all' : missingCount === 1 ? 'lack_one' : 'normal';
@@ -829,13 +831,12 @@
     var it = recItem(r), p = PM[it.pid];
     var sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
     var specTxt = skuShort(p, sku) || it.size || '';
-    var thumbs = r.items.map(function (c, j) {
+    var thumbs = r.items.filter(itemSellable).map(function (c, j) {
       var cp = PM[c.pid];
       var csku = cp.productSkus.filter(function (s) { return s.id === c.skuId; })[0];
       var pic = (csku && csku.productImageUrl) || cover(cp);
-      var sold = !itemSellable(c);
-      return '<button type="button" class="bd-cand' + (r.idx === j ? ' on' : '') + (sold ? ' sold' : '') + '" data-act="b-pick" data-i="' + i + '" data-j="' + j + '">' +
-        '<span class="ph"><img src="' + img(pic) + '" alt="">' + (sold ? '<span class="sold-tag">剛售完</span>' : '') + '</span>' +
+      return '<button type="button" class="bd-cand' + (r.idx === j ? ' on' : '') + '" data-act="b-pick" data-i="' + i + '" data-j="' + j + '">' +
+        '<span class="ph"><img src="' + img(pic) + '" alt=""></span>' +
         '<span class="nm ellipsis">' + esc(cp.title) + '</span></button>';
     }).join('');
     return '<div class="bd-slot' + (anim ? ' ' + anim : '') + '" id="bdRec' + i + '">' +
@@ -882,21 +883,20 @@
       recsBodyHtml() +
       '</div>';
   }
-  // 點縮圖換款：一次看 3–5 個候選。剛售完的款不留在選中狀態，改推同槽下一個有貨款
+  // 縮略圖只含有貨款。若點到的款剛好售完，從列表拿掉並改選同槽下一件
   function pickRec(i, j) {
     if (!BC || BC.busy) return;
     var r = BC.recs[i];
     if (!r || r.inCart || !r.items[j]) return;
     var explain = false;
+    var from = (r.items[r.idx] || r.items[j]).pid;
     if (!itemSellable(r.items[j])) {
-      var alt = nextSellableIndex(r, j);
-      if (alt < 0) return toast('這款剛剛售完，暫無相似有貨款');
-      if (alt === r.idx) return toast('這款剛剛售完，已換成相似有貨款');
-      j = alt;
+      r.items = r.items.filter(itemSellable);
+      if (!r.items.length) return toast('這款剛剛售完，暫無相似有貨款');
+      j = 0;
       explain = true;
     }
-    if (j === r.idx) return;
-    var from = recItem(r).pid;
+    if (j === r.idx && !explain) return;
     r.idx = j;
     var el = document.getElementById('bdRec' + i);
     if (el) el.outerHTML = slotHtml(i, 'swap-in');
@@ -909,10 +909,16 @@
   function recoverRecs() {
     var names = [], blocked = false;
     BC.recs.forEach(function (r) {
-      if (r.inCart || itemSellable(recItem(r))) return;
-      var alt = nextSellableIndex(r, r.idx);
-      if (alt < 0) { blocked = true; return; }
-      if (alt !== r.idx) { r.idx = alt; names.push(r.name); }
+      if (r.inCart) {
+        if (!lineSellable({ pid: r.inCart.pid, skuId: r.inCart.skuId })) blocked = true;
+        return;
+      }
+      var firstPid = r.items.length ? r.items[0].pid : null;
+      var firstSold = r.items.length && !itemSellable(r.items[0]);
+      r.items = r.items.filter(itemSellable).slice(0, 5);
+      if (!r.items.length) { blocked = true; return; }
+      if (r.idx >= r.items.length || !itemSellable(r.items[r.idx])) r.idx = 0;
+      if (firstSold && r.items[0].pid !== firstPid) names.push(r.name);
     });
     return { blocked: blocked, names: names };
   }
