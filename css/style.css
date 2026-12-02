@@ -409,7 +409,7 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 /* ==========================================================
    老客套裝搭配推薦（PRD §4）
    ========================================================== */
-.bd-card { position: relative; padding: 0; overflow: hidden; border: 1px solid #ffd3de; transition: max-height .25s, opacity .25s; max-height: 2000px; }
+.bd-card { position: relative; padding: 0; overflow: hidden; border: 1px solid #ffd3de; transition: max-height .25s, opacity .25s; max-height: 2000px; scroll-margin-top: 56px; }
 .bd-card.collapse { max-height: 0; opacity: 0; border-width: 0; margin-top: 0; }
 .bd-card.busy .swap, .bd-card.busy .bd-add { pointer-events: none; opacity: .5; }
 .bd-hd { background: linear-gradient(135deg, #FFF0F4 0%, #FFF8EE 100%); padding: 9px 34px 9px 10px; font-size: 14px; line-height: 1.35; font-weight: bold; color: #222; }
@@ -564,4 +564,44 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 .bd-incart-mini .ic-cat { font-size: 10px; color: #0969da; font-weight: bold; }
 .bd-incart-mini .ic-t { font-size: 11px; color: #444; }
 .bd-incart-col .ic-foot { font-size: 10px; color: #666; text-align: center; }
+
+/* 緊湊套裝卡：理由與主按鈕在縮圖之前，手機上不用先滑過大圖 */
+.bd-lead { display: flex; align-items: center; gap: 8px; padding: 8px 36px 8px 10px; background: linear-gradient(135deg, #FFF0F4 0%, #FFF8EE 100%); }
+.bd-card.attached .bd-lead { border-radius: 7px 7px 0 0; }
+.bd-lead .txt { flex: 1; min-width: 0; }
+.bd-path { font-size: 15px; font-weight: bold; color: #222; line-height: 1.25; }
+.bd-save { margin-top: 2px; font-size: 12px; color: var(--pink); font-weight: bold; display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; }
+.bd-save .ship { color: #067a32; font-weight: normal; }
+.bd-lead .bd-add { height: 34px; padding: 0 14px; border-radius: 17px; font-size: 14px; white-space: nowrap; }
+.bd-for { display: flex; align-items: center; gap: 6px; padding: 6px 10px 0; overflow-x: auto; }
+.bd-for .lbl { flex-shrink: 0; font-size: 12px; color: #888; }
+.bd-for a { flex: 0 0 auto; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--pink); border: 1px solid #ffd0dc; border-radius: 12px; padding: 2px 8px; background: #fff; }
+.bd-for a.on { background: var(--pink); color: #fff; border-color: var(--pink); }
+.bd-slot { padding: 6px 10px 8px; }
+.bd-slot.swap-in { animation: bdIn .16s ease-out; }
+.bd-slot .cap { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #666; margin-bottom: 4px; }
+.bd-slot .cap a { color: var(--pink); cursor: pointer; flex-shrink: 0; }
+.bd-cands { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.bd-cand { width: 68px; flex: 0 0 68px; padding: 0; background: none; text-align: left; }
+.bd-cand .ph { position: relative; display: block; width: 68px; height: 68px; border-radius: 8px; overflow: hidden; border: 2px solid transparent; background: #f3f3f3; }
+.bd-cand.on .ph { border-color: var(--pink); }
+.bd-cand .ph img { width: 100%; height: 100%; object-fit: cover; }
+.bd-cand .sold-tag { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.62); color: #fff; font-size: 10px; line-height: 16px; text-align: center; }
+.bd-cand.sold .ph img { opacity: .55; }
+.bd-cand .nm { display: block; margin-top: 2px; font-size: 10px; color: #666; line-height: 1.3; }
+.bd-slot .pick { margin-top: 4px; font-size: 11px; color: #888; }
+.bd-mini-row { display: flex; align-items: center; gap: 4px; padding: 4px 10px 2px; overflow-x: auto; }
+.bd-mini { width: 56px; flex: 0 0 auto; text-align: center; cursor: pointer; }
+.bd-mini img { width: 56px; height: 56px; border-radius: 6px; object-fit: cover; margin: 0 auto; }
+.bd-mini span { display: block; margin-top: 2px; font-size: 10px; color: #888; }
+.bd-plus { color: #ccc; font-size: 14px; flex-shrink: 0; }
+.bd-have { font-size: 11px; color: #888; padding: 2px 10px 6px; }
+.bd-group { scroll-margin-top: 52px; }
+.bd-group.flash { animation: bgFlash 1.4s ease; }
+@keyframes bgFlash { 0% { box-shadow: 0 0 0 2px #FD2058; } 100% { box-shadow: 0 0 0 0 rgba(253,32,88,0); } }
+.ct-addon .ao-ops { display: flex; gap: 12px; align-items: center; }
+.ct-addon.is-collapsed { padding: 10px 12px; }
+.ct-addon.is-collapsed .ao-hd { margin-bottom: 0; }
+.ct-addon.is-collapsed .ao-hd span { font-size: 15px; }
+.ct-addon .ao-hint { font-size: 12px; color: #888; margin-top: 4px; }
 

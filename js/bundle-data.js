@@ -28,6 +28,9 @@ window.GG_BUNDLE = {
     250358: 'GG Active', 250151: 'GG Active', 250105: 'Urban Move', 247941: 'GG Active'
   },
 
+  // 原型：此推薦款視為「剛剛售完」。卡片仍展示縮圖，但會自動改選同槽下一個有貨候選並提示
+  justSoldOut: [245360],
+
   // 固定測試套裝：主商品 = 服裝類已勾選商品；推薦位按下列候選生成
   // · 同一推薦位的候選原價接近（同價格檔，PRD §3.4），換款時「原價 / 省多少」基本不變
   // · pool 按得分降序，首位為默認；只推薦有用戶常用尺碼且有貨的款式
@@ -38,7 +41,7 @@ window.GG_BUNDLE = {
     rate: 0.8,
     slots: [
       { name: '運動恢復', pool: [245360, 248153, 247476] }, // 原價 600 / 676 / 686
-      { name: '運動鞋', pool: [249800, 249802] }            // 原價 612 / 746
+      { name: '運動鞋', pool: [249800, 249802, 249858] }    // 原價 612 / 746 / 1047，供縮圖並列比較
     ]
   },
 
@@ -51,10 +54,10 @@ window.GG_BUNDLE = {
       { key: '5972409_sea', pid: 250151, skuId: 5972409, ship: 'sea', qty: 1, checked: true }
     ],
     apparel: [
-      { key: '5972409_sea', pid: 250151, skuId: 5972409, ship: 'sea', qty: 1, checked: true }, // 服裝 1（默認搭配主商品）
+      { key: '5972409_sea', pid: 250151, skuId: 5972409, ship: 'sea', qty: 1, checked: true }, // 服裝，較早加入（可改為「為這件搭配」）
       { key: '5874903_sea', pid: 246027, skuId: 5874903, ship: 'sea', qty: 1, checked: true }, // 健身器材（不參與）
       { key: '5966622_sea', pid: 249878, skuId: 5966622, ship: 'sea', qty: 1, checked: true }, // 包袋（不參與）
-      { key: '5977302_sea', pid: 250358, skuId: 5977302, ship: 'sea', qty: 1, checked: true }  // 服裝 2（可點擊切換搭配）
+      { key: '5977302_sea', pid: 250358, skuId: 5977302, ship: 'sea', qty: 1, checked: true }  // 服裝，最近加入（默認搭配主商品）
     ],
     many_full: [
       { key: '5971477_sea', pid: 250105, skuId: 5971477, ship: 'sea', qty: 1, checked: true }, // 服裝：男士雙面穿馬甲
