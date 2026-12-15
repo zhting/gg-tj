@@ -515,6 +515,7 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 .demo-bar .db-tab.on { background: var(--pink-grad); color: #fff; font-weight: bold; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
 .demo-bar .db-reset { flex-shrink: 0; background: rgba(255,255,255,.14); color: #fff; border-radius: 5px; padding: 5px 8px; font-size: 11px; cursor: pointer; }
 .demo-bar .db-desc { margin-top: 6px; font-size: 11px; color: rgba(255,255,255,.82); line-height: 1.45; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.demo-bar .db-admin { flex-shrink: 0; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.26); color: #fff; border-radius: 5px; padding: 3px 8px; font-size: 11px; white-space: nowrap; }
 .demo-bar .db-subs { display: flex; gap: 6px; margin-top: 6px; }
 .demo-bar .db-sub { flex: 1; text-align: center; padding: 4px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,.22); color: rgba(255,255,255,.85); font-size: 11px; cursor: pointer; }
 .demo-bar .db-sub.on { background: rgba(253,32,88,.22); border-color: #ff6b8b; color: #fff; font-weight: bold; }

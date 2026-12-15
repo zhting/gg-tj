@@ -87,3 +87,30 @@ window.GG_BUNDLE = {
     ]
   }
 };
+
+// 保留預設配置快照，供後台管理頁恢復默認與同步發佈至前台原型
+window.GG_BUNDLE_DEFAULT = JSON.parse(JSON.stringify(window.GG_BUNDLE));
+(function applyAdminOverrides() {
+  try {
+    var raw = localStorage.getItem('gg_admin_bundle_cfg');
+    if (!raw) return;
+    var cfg = JSON.parse(raw);
+    var B = window.GG_BUNDLE;
+    if (cfg.user) {
+      if (Array.isArray(cfg.user.brandPref)) B.user.brandPref = cfg.user.brandPref;
+      if (cfg.user.sizePref) B.user.sizePref = Object.assign({}, B.user.sizePref, cfg.user.sizePref);
+    }
+    if (Array.isArray(cfg.justSoldOut)) B.justSoldOut = cfg.justSoldOut;
+    if (Array.isArray(cfg.blacklist)) B.blacklist = cfg.blacklist;
+    if (typeof cfg.maxPerOrder === 'number') B.maxPerOrder = cfg.maxPerOrder;
+    if (cfg.bundle) {
+      if (typeof cfg.bundle.enabled === 'boolean') B.bundle.enabled = cfg.bundle.enabled;
+      if (cfg.bundle.name) B.bundle.name = cfg.bundle.name;
+      if (typeof cfg.bundle.rate === 'number') B.bundle.rate = cfg.bundle.rate;
+      if (Array.isArray(cfg.bundle.slots) && cfg.bundle.slots.length) B.bundle.slots = cfg.bundle.slots;
+    }
+    if (cfg.outfitLooks && typeof cfg.outfitLooks === 'object') {
+      B.outfitLooks = Object.assign({}, B.outfitLooks, cfg.outfitLooks);
+    }
+  } catch (e) {}
+})();

@@ -458,7 +458,7 @@
         '<a class="db-tab' + (S.demo === 'apparel' ? ' on' : '') + '" data-act="demo-mode" data-v="apparel">② 多商品僅服裝</a>' +
         '<a class="db-tab' + (S.demo === 'many' ? ' on' : '') + '" data-act="demo-mode" data-v="many">③ 多商品滿載車</a>' +
       '</div><a class="db-reset" data-act="demo-reset">↻ 重置</a></div>' +
-      '<div class="db-desc"><span>' + desc + '</span></div>' +
+      '<div class="db-desc"><span>' + desc + '</span><a class="db-admin" href="../admin/index.html">⚙ 搭配後台</a></div>' +
       (S.demo === 'many' ? '<div class="db-subs">' +
         '<a class="db-sub' + (S.manySub === 'full' ? ' on' : '') + '" data-act="many-sub" data-v="full">子場景A：車內已齊直接合併</a>' +
         '<a class="db-sub' + (S.manySub === 'lack1' ? ' on' : '') + '" data-act="many-sub" data-v="lack1">子場景B：缺 1 件只推 1 件</a>' +
@@ -687,6 +687,7 @@
   function itemSellable(it) {
     if (!it || !PM[it.pid]) return false;
     if (B && B.justSoldOut && B.justSoldOut.indexOf(it.pid) > -1) return false;
+    if (B && B.blacklist && B.blacklist.indexOf(it.pid) > -1) return false;
     var p = PM[it.pid];
     var sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
     if (!sku || !(sku.inventory > 0)) return false;
@@ -696,6 +697,7 @@
   function lineSellable(c) {
     if (!c || !PM[c.pid]) return false;
     if (B && B.justSoldOut && B.justSoldOut.indexOf(c.pid) > -1) return false;
+    if (B && B.blacklist && B.blacklist.indexOf(c.pid) > -1) return false;
     var sku = PM[c.pid].productSkus.filter(function (s) { return s.id === c.skuId; })[0];
     return !!(sku && sku.inventory > 0);
   }
@@ -735,7 +737,7 @@
     var F = B && B.bundle;
     var line = selectMainLine();
     var count = S.bundles.filter(function (b) { return b.tplId === (F && F.id); }).reduce(function (a, b) { return a + b.qty; }, 0);
-    if (!F || !line || count >= B.maxPerOrder || S.bundleClosed) { BC = null; BC_KEY = null; return null; }
+    if (!F || F.enabled === false || !line || count >= B.maxPerOrder || S.bundleClosed) { BC = null; BC_KEY = null; return null; }
 
     // 場景③（或購物車已勾選商品 ≥ 4 件時）：智能檢測車內是否已有對應槽位的已勾選商品
     var detectInCart = S.demo === 'many' || S.cart.filter(function (c) { return c.checked; }).length >= 4;
