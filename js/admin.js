@@ -421,9 +421,6 @@
 
   /* ---------- 视图渲染 ---------- */
   function renderPhonePreview(combo) {
-    var mainOptions = [ST.previewMainPid, 250151, 250358, 250105].filter(function (v, i, a) {
-      return v && a.indexOf(v) === i && PM[v];
-    });
     var inner;
     if (!ST.bundle.enabled) {
       inner = '<div class="pv-empty">当前套装处于 <b>停用状态</b><br>前台购物车将不展示搭配卡片</div>';
@@ -465,14 +462,6 @@
     }
 
     return '<div class="phone-wrap">' +
-      '<div class="card" style="margin-bottom:10px"><div class="card-bd" style="padding:11px 13px">' +
-        '<div class="field"><label>前台预览主商品（切换查看男女款上身效果）</label>' +
-        '<select class="sel" data-bind="previewMainPid">' +
-          mainOptions.map(function (id) {
-            return '<option value="' + id + '"' + (ST.previewMainPid === id ? ' selected' : '') + '>#' + id + ' · ' + esc(PM[id].title) + '</option>';
-          }).join('') +
-        '</select></div>' +
-      '</div></div>' +
       '<div class="phone-frame"><div class="phone-notch"></div><div class="phone-screen">' +
         '<div class="phone-bar"><span>前台购物车实时预览</span><span style="color:var(--pink);font-weight:600">' + esc(ST.bundle.name) + '</span></div>' +
         '<div class="phone-body">' + inner + '</div>' +
