@@ -821,9 +821,122 @@
     return '<div class="bd-path">' + path + '</div><div class="bd-save">省 NT$' + money(t.saving) + shipHintHtml() + '</div>';
   }
   function ctaLabel() { return outfitCounts().add === 0 ? '一鍵合併' : '一鍵加入'; }
-  function miniHtml(pid, label, attrs) {
+  function skuImg(pid, skuId) {
     var p = PM[pid];
-    return '<div class="bd-mini" ' + attrs + '><img src="' + img(cover(p)) + '" alt=""><span class="ellipsis">' + esc(label) + '</span></div>';
+    if (!p) return '';
+    var sku = skuId ? p.productSkus.filter(function (s) { return s.id === skuId; })[0] : null;
+    return (sku && sku.productImageUrl) || cover(p);
+  }
+  function outfitLookUrl(pids) {
+    var looks = (B && B.outfitLooks) || {};
+    var key = pids.slice().sort(function (a, b) { return a - b; }).join('_');
+    if (looks[key]) return looks[key];
+    var isWomen = pids.indexOf(250358) > -1;
+    var shoe = pids.filter(function (id) { return catOf(id) === '運動鞋'; })[0] || 249800;
+    var fallbackKey = isWomen ? (shoe + '_250151_250358') : (shoe + '_250105_250151');
+    return looks[fallbackKey] || looks['249800_250105_250151'] || '';
+  }
+  function currentOutfitEntries() {
+    if (!BC) return [];
+    var mp = PM[BC.main.pid];
+    var msku = mp.productSkus.filter(function (s) { return s.id === BC.main.skuId; })[0];
+    var list = [{
+      role: '你選的',
+      isMain: true,
+      inCart: true,
+      pid: BC.main.pid,
+      skuId: BC.main.skuId,
+      title: mp.title,
+      spec: skuShort(mp, msku),
+      price: BC.main.price,
+      attrs: 'data-act="b-quick" data-id="' + mp.id + '" data-ck="' + BC.lineKey + '"'
+    }];
+    BC.recs.forEach(function (r, idx) {
+      if (r.inCart) {
+        var cp = PM[r.inCart.pid];
+        var csku = cp.productSkus.filter(function (s) { return s.id === r.inCart.skuId; })[0];
+        list.push({
+          role: r.name,
+          isMain: false,
+          inCart: true,
+          pid: r.inCart.pid,
+          skuId: r.inCart.skuId,
+          title: cp.title,
+          spec: skuShort(cp, csku),
+          price: r.inCart.price,
+          attrs: 'data-act="b-quick" data-id="' + cp.id + '" data-ck="' + r.inCart.key + '"'
+        });
+      } else {
+        var it = recItem(r), rp = PM[it.pid];
+        var rsku = rp.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
+        list.push({
+          role: r.name,
+          isMain: false,
+          inCart: false,
+          pid: it.pid,
+          skuId: it.skuId,
+          title: rp.title,
+          spec: skuShort(rp, rsku) || it.size || '',
+          price: listPrice(rp),
+          attrs: 'data-act="b-quick" data-id="' + rp.id + '" data-slot="' + idx + '"'
+        });
+      }
+    });
+    return list;
+  }
+  function outfitLookHtml(anim) {
+    var entries = currentOutfitEntries();
+    if (!entries.length) return '';
+    var lookUrl = outfitLookUrl(entries.map(function (e) { return e.pid; }));
+    if (!lookUrl) return '';
+    var t = cardTotals();
+    return '<div class="bd-look' + (anim ? ' swap-in' : '') + '" id="bdLook">' +
+      '<div class="bd-look-media" data-act="b-look-zoom">' +
+        '<img src="' + img(lookUrl) + '" alt="整套上身效果">' +
+        '<span class="look-badge">整套上身效果</span>' +
+        '<span class="look-zoom">看大圖</span>' +
+      '</div>' +
+      '<div class="bd-look-info">' +
+        '<div class="look-hd">本套 ' + entries.length + ' 件穿搭</div>' +
+        '<div class="look-list">' +
+          entries.map(function (e) {
+            return '<div class="look-item" ' + e.attrs + '>' +
+              '<span class="li-tag' + (e.isMain ? ' main' : e.inCart ? ' cart' : '') + '">' + esc(e.role) + '</span>' +
+              '<div class="li-body"><div class="li-t ellipsis">' + esc(e.title) + '</div>' +
+              '<div class="li-s ellipsis">' + (e.spec ? esc(e.spec) : '默認規格') + (e.inCart && !e.isMain ? ' · 車內已有' : '') + '</div></div>' +
+            '</div>';
+          }).join('') +
+        '</div>' +
+        '<div class="look-price"><span>套裝價 <b>NT$' + money(t.price) + '</b></span><s>NT$' + money(t.list) + '</s></div>' +
+      '</div>' +
+    '</div>';
+  }
+  function openLookZoom(pids, price, listTotal, entries) {
+    var lookUrl = outfitLookUrl(pids);
+    if (!lookUrl) return;
+    var itemsHtml = (entries || []).map(function (e) {
+      return '<div class="lz-item"><img src="' + img(skuImg(e.pid, e.skuId)) + '" alt="">' +
+        '<div class="lz-txt"><span class="lz-role">' + esc(e.role) + '</span><span class="lz-name ellipsis">' + esc(e.title) + '</span></div></div>';
+    }).join('');
+    layer('<div class="mask lz-mask" data-act="close-layer"></div>' +
+      '<div class="look-lightbox">' +
+        '<a class="lz-close" data-act="close-layer">×</a>' +
+        '<div class="lz-photo"><img src="' + img(lookUrl) + '" alt="整套上身效果"><span class="look-badge">整套上身效果</span></div>' +
+        '<div class="lz-bar">' +
+          '<div class="lz-items">' + itemsHtml + '</div>' +
+          (price ? '<div class="lz-price"><span>套裝價 <b>NT$' + money(price) + '</b></span>' +
+            (listTotal && listTotal > price ? '<em>省 NT$' + money(listTotal - price) + '</em>' : '') + '</div>' : '') +
+        '</div>' +
+      '</div>');
+  }
+  function miniHtml(pid, skuId, label, price, isMain, attrs) {
+    var p = PM[pid];
+    return '<div class="bd-mini' + (isMain ? ' is-main' : '') + '" ' + attrs + '>' +
+      '<div class="ph"><img src="' + img(skuImg(pid, skuId)) + '" alt="">' +
+      '<span class="tag">' + esc(label) + '</span></div>' +
+      '<div class="nm ellipsis">' + esc(p.title) + '</div>' +
+      (price ? '<div class="pr">NT$' + money(price) + '</div>' : '') +
+      '</div>';
   }
   function slotHtml(i, anim) {
     var r = BC.recs[i];
@@ -831,23 +944,38 @@
     var it = recItem(r), p = PM[it.pid];
     var sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
     var specTxt = skuShort(p, sku) || it.size || '';
-    var thumbs = r.items.filter(itemSellable).map(function (c, j) {
+    var sellable = r.items.filter(itemSellable);
+    if (sellable.length === 1) {
+      var pic = skuImg(p.id, it.skuId);
+      return '<div class="bd-slot' + (anim ? ' ' + anim : '') + '" id="bdRec' + i + '">' +
+        '<div class="cap"><span>搭配' + esc(r.name) + '</span><a data-act="b-quick" data-id="' + p.id + '" data-slot="' + i + '">選規格 ›</a></div>' +
+        '<div class="bd-cand-single" data-act="b-quick" data-id="' + p.id + '" data-slot="' + i + '">' +
+          '<div class="ph"><img src="' + img(pic) + '" alt=""><span class="picked-tag">已選</span></div>' +
+          '<div class="cs-info">' +
+            '<div class="cs-title ellipsis2">' + esc(p.title) + '</div>' +
+            '<div class="cs-meta">' + esc(brandOf(p.id)) + (specTxt ? ' · ' + esc(specTxt) : '') + '</div>' +
+            '<div class="cs-foot"><span class="cs-pr">原價 NT$' + money(listPrice(p)) + '</span><span class="cs-spec">選規格</span></div>' +
+          '</div>' +
+        '</div></div>';
+    }
+    var thumbs = sellable.map(function (c, j) {
       var cp = PM[c.pid];
-      var csku = cp.productSkus.filter(function (s) { return s.id === c.skuId; })[0];
-      var pic = (csku && csku.productImageUrl) || cover(cp);
-      return '<button type="button" class="bd-cand' + (r.idx === j ? ' on' : '') + '" data-act="b-pick" data-i="' + i + '" data-j="' + j + '">' +
-        '<span class="ph"><img src="' + img(pic) + '" alt=""></span>' +
-        '<span class="nm ellipsis">' + esc(cp.title) + '</span></button>';
+      var pic = skuImg(cp.id, c.skuId);
+      var on = r.idx === j;
+      return '<button type="button" class="bd-cand' + (on ? ' on' : '') + '" data-act="b-pick" data-i="' + i + '" data-j="' + j + '">' +
+        '<span class="ph"><img src="' + img(pic) + '" alt="">' + (on ? '<span class="picked-tag">已選</span>' : '') + '</span>' +
+        '<span class="nm ellipsis2">' + esc(cp.title) + '</span>' +
+        '<span class="pr">原價 NT$' + money(listPrice(cp)) + '</span></button>';
     }).join('');
     return '<div class="bd-slot' + (anim ? ' ' + anim : '') + '" id="bdRec' + i + '">' +
-      '<div class="cap"><span>' + esc(r.name) + '</span><a data-act="b-quick" data-id="' + p.id + '" data-slot="' + i + '">選規格</a></div>' +
-      '<div class="bd-cands">' + thumbs + '</div>' +
-      '<div class="pick">' + esc(brandOf(p.id)) + (specTxt ? ' · ' + esc(specTxt) : '') + ' · 原價 NT$' + money(listPrice(p)) + '</div></div>';
+      '<div class="cap"><span>搭配' + esc(r.name) + '<small>點圖換款 · 同步預覽上身</small></span><a data-act="b-quick" data-id="' + p.id + '" data-slot="' + i + '">選規格 ›</a></div>' +
+      '<div class="bd-cands hide-scroll' + (sellable.length > 3 ? ' is-scroll' : '') + '">' + thumbs + '</div>' +
+      '<div class="pick">已選：' + esc(brandOf(p.id)) + (specTxt ? ' · ' + esc(specTxt) : '') + ' · 原價 NT$' + money(listPrice(p)) + '</div></div>';
   }
   function mainsHtml() {
     var apparels = S.cart.filter(function (c) { return c.checked && isApparel(c.pid); });
     if (apparels.length < 2) return '';
-    return '<div class="bd-for"><span class="lbl">為這件搭配</span>' + apparels.map(function (c) {
+    return '<div class="bd-for hide-scroll"><span class="lbl">為這件搭配</span>' + apparels.map(function (c) {
       var p = PM[c.pid];
       return '<a class="' + (c.key === BC.lineKey ? 'on' : '') + '" data-act="b-target" data-k="' + c.key + '">' + esc(p.title) + '</a>';
     }).join('') + '</div>';
@@ -856,20 +984,20 @@
     var mp = PM[BC.main.pid];
     var c = outfitCounts();
     if (BC.mode === 'merge_all') {
-      var row = miniHtml(mp.id, '你選的', 'data-act="b-quick" data-id="' + mp.id + '" data-ck="' + BC.lineKey + '"');
+      var row = miniHtml(mp.id, BC.main.skuId, '你選的', BC.main.price, true, 'data-act="b-quick" data-id="' + mp.id + '" data-ck="' + BC.lineKey + '"');
       BC.recs.forEach(function (r) {
-        row += '<span class="bd-plus">+</span>' + miniHtml(r.inCart.pid, r.name, 'data-act="b-quick" data-id="' + r.inCart.pid + '" data-ck="' + r.inCart.key + '"');
+        row += '<span class="bd-plus">+</span>' + miniHtml(r.inCart.pid, r.inCart.skuId, r.name, r.inCart.price, false, 'data-act="b-quick" data-id="' + r.inCart.pid + '" data-ck="' + r.inCart.key + '"');
       });
-      return '<div class="bd-mini-row">' + row + '</div><div class="bd-have">車內 ' + c.total + ' 件可合併</div>';
+      return '<div class="bd-have">車內 ' + c.total + ' 件已齊，直接合併享套裝價</div><div class="bd-mini-row hide-scroll">' + row + '</div>';
     }
     if (BC.mode === 'lack_one') {
-      var row = miniHtml(mp.id, '你選的', 'data-act="b-quick" data-id="' + mp.id + '" data-ck="' + BC.lineKey + '"');
+      var row = miniHtml(mp.id, BC.main.skuId, '你選的', BC.main.price, true, 'data-act="b-quick" data-id="' + mp.id + '" data-ck="' + BC.lineKey + '"');
       var missIdx = -1;
       BC.recs.forEach(function (r, idx) {
-        if (r.inCart) row += '<span class="bd-plus">+</span>' + miniHtml(r.inCart.pid, r.name, 'data-act="b-quick" data-id="' + r.inCart.pid + '" data-ck="' + r.inCart.key + '"');
+        if (r.inCart) row += '<span class="bd-plus">+</span>' + miniHtml(r.inCart.pid, r.inCart.skuId, r.name, r.inCart.price, false, 'data-act="b-quick" data-id="' + r.inCart.pid + '" data-ck="' + r.inCart.key + '"');
         else missIdx = idx;
       });
-      return '<div class="bd-have">車內已有 ' + c.inCart + ' 件</div><div class="bd-mini-row">' + row + '</div>' + (missIdx > -1 ? slotHtml(missIdx) : '');
+      return '<div class="bd-have">車內已有 ' + c.inCart + ' 件</div><div class="bd-mini-row hide-scroll">' + row + '</div>' + (missIdx > -1 ? slotHtml(missIdx) : '');
     }
     return BC.recs.map(function (r, i) { return r.inCart ? '' : slotHtml(i); }).join('');
   }
@@ -880,6 +1008,7 @@
       '<div class="bd-lead"><div class="txt" id="bdLeadTxt">' + leadTextHtml() + '</div>' +
       '<button type="button" class="bd-add" data-act="b-add">' + ctaLabel() + '</button></div>' +
       mainsHtml() +
+      outfitLookHtml(false) +
       recsBodyHtml() +
       '</div>';
   }
@@ -900,6 +1029,8 @@
     r.idx = j;
     var el = document.getElementById('bdRec' + i);
     if (el) el.outerHTML = slotHtml(i, 'swap-in');
+    var look = document.getElementById('bdLook');
+    if (look) look.outerHTML = outfitLookHtml(true);
     var txt = document.getElementById('bdLeadTxt');
     if (txt) txt.innerHTML = leadTextHtml();
     track('bundle_swap', { template_id: BC.tpl.id, slot_index: i + 1, mode: 'pick', from_spu: from, to_spu: recItem(r).pid, candidate_pos: j + 1 });
@@ -1009,6 +1140,8 @@
       it.size = specStr;
       var el = document.getElementById('bdRec' + ctx.slot);
       if (el) el.outerHTML = slotHtml(ctx.slot);
+      var look = document.getElementById('bdLook');
+      if (look) look.outerHTML = outfitLookHtml(false);
       QV = null;
       closeLayers();
       return toast('已選擇：' + specStr + '（套裝價不變）');
@@ -1097,7 +1230,9 @@
     return '<div class="bd-group' + (S.scrollBundleId === b.id ? ' flash' : '') + '" id="bg-' + b.id + '">' +
       '<div class="bg-hd"><a class="ck' + (b.checked ? ' on' : '') + '" data-act="b-check" data-b="' + b.id + '"></a>' +
         '<div class="bg-t"><div class="r1"><span class="tag">套裝</span><span class="nm ellipsis">' + esc(b.name) + '</span><b>NT$' + money(b.price) + '</b></div>' +
-        '<div class="r2">原價 <s>NT$' + money(list) + '</s><em>省 NT$' + money(list - b.price) + '</em>' + '</div></div></div>' +
+        '<div class="r2">原價 <s>NT$' + money(list) + '</s><em>省 NT$' + money(list - b.price) + '</em>' +
+          '<a class="bg-look-btn" data-act="bg-look-zoom" data-b="' + b.id + '">看上身效果 ›</a>' +
+        '</div></div></div>' +
       b.items.map(function (it, k) {
         var p = PM[it.pid], sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
         return '<div class="bg-item"><span class="dot">·</span><img src="' + img((sku && sku.productImageUrl) || cover(p)) + '" data-act="b-quick" data-id="' + p.id + '" data-b="' + b.id + '" data-k="' + k + '">' +
@@ -1267,6 +1402,22 @@
       case 'b-pick':
         e.stopPropagation();
         pickRec(i, +el.getAttribute('data-j'));
+        return true;
+      case 'b-look-zoom':
+        if (BC) {
+          var entries = currentOutfitEntries();
+          var tLook = cardTotals();
+          openLookZoom(entries.map(function (x) { return x.pid; }), tLook.price, tLook.list, entries);
+        }
+        return true;
+      case 'bg-look-zoom':
+        if (b) {
+          var bgEntries = b.items.map(function (it) {
+            var p = PM[it.pid];
+            return { role: it.slotName || '搭配', pid: it.pid, skuId: it.skuId, title: p ? p.title : '' };
+          });
+          openLookZoom(b.items.map(function (it) { return it.pid; }), b.price, bundleList(b), bgEntries);
+        }
         return true;
       case 'addon-toggle':
         S.addOnOpen = !S.addOnOpen;
