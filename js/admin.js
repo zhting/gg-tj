@@ -88,7 +88,7 @@
 
   var meta = loadMeta();
   var ST = {
-    view: 'list', // 'list' | 'detail' | 'create'
+    view: 'list', // 'list' | 'detail' | 'pick-main' | 'create'
     detailMainPid: null,
     mode: 'ai', // 'ai' | 'manual'
     editingId: null,
@@ -96,6 +96,7 @@
     draftSource: 'ai',
     draftStyleLabel: '百搭通勤',
     listFilter: { kw: '', status: 'all', source: 'all' },
+    libFilter: { kw: '', cat: 'all' },
     pairedSets: loadPairedSets(),
     dirty: false,
     publishedAt: meta.publishedAt || null,
@@ -420,7 +421,9 @@
 
   /* ---------- 视图渲染 ---------- */
   function renderPhonePreview(combo) {
-    var mainOptions = [250151, 250358, 250105].filter(function (id) { return PM[id]; });
+    var mainOptions = [ST.previewMainPid, 250151, 250358, 250105].filter(function (v, i, a) {
+      return v && a.indexOf(v) === i && PM[v];
+    });
     var inner;
     if (!ST.bundle.enabled) {
       inner = '<div class="pv-empty">当前套装处于 <b>停用状态</b><br>前台购物车将不展示搭配卡片</div>';
@@ -478,24 +481,27 @@
   }
 
   function renderAiMode() {
-    var mainCandidates = [250151, 250358, 250105].filter(function (id) { return PM[id]; });
+    var mp = PM[ST.ai.mainPid] || D.products[0];
     var plans = generateAiPlans();
 
     return '<div class="stack">' +
       '<div class="card">' +
         '<div class="card-hd">' +
-          '<h2>✨ AI 自动搭配条件 <span class="sub">选择主服装与风格目标，AI 自动匹配同档在售单品与全身试穿效果图</span></h2>' +
+          '<h2>✨ AI 自动搭配条件 <span class="sub">已选定主商品，选择风格目标后 AI 自动匹配在售单品与试穿图</span></h2>' +
           '<span class="tag tag-purple">当前折扣 ' + (Math.round(ST.bundle.rate * 100) / 10) + ' 折</span>' +
         '</div>' +
         '<div class="card-bd stack" style="gap:14px">' +
-          '<div class="field"><label>1. 选择搭配主商品（仅服装类可触发）</label>' +
-            '<div class="ai-chips">' +
-              mainCandidates.map(function (id) {
-                var p = PM[id], on = ST.ai.mainPid === id;
-                return '<button type="button" class="ai-main-chip' + (on ? ' on' : '') + '" data-act="ai-main" data-pid="' + id + '">' +
-                  '<img src="' + esc(prodImg(p)) + '"><div><div class="mc-t">' + esc(p.title) + '</div><div class="mc-s">#' + id + ' · NT$' + money(p.minPrice || listPrice(p)) + '</div></div></button>';
-              }).join('') +
-            '</div>' +
+          '<div class="field"><label>1. 当前搭配主商品（来自全店商品库）</label>' +
+            (mp ? '<div class="sel-main-bar">' +
+              '<div class="sel-main-bar-l">' +
+                '<img src="' + esc(prodImg(mp)) + '">' +
+                '<div style="min-width:0">' +
+                  '<div class="mc-t">' + esc(mp.title) + '</div>' +
+                  '<div class="mc-s">#' + mp.id + ' · ' + esc(catOf(mp.id)) + ' · ' + esc(brandOf(mp.id)) + ' · NT$' + money(mp.minPrice || listPrice(mp)) + '</div>' +
+                '</div>' +
+              '</div>' +
+              '<button type="button" class="btn btn-soft btn-xs" data-act="open-create">从商品库更换</button>' +
+            '</div>' : '') +
           '</div>' +
 
           '<div class="field"><label>2. 选择 AI 搭配偏好</label>' +
@@ -844,20 +850,100 @@
     '</div>';
   }
 
+  function renderPickMainView() {
+    var kw = (ST.libFilter.kw || '').trim().toLowerCase();
+    var cat = ST.libFilter.cat || 'all';
+
+    var pairCounts = {};
+    ST.pairedSets.forEach(function (r) {
+      pairCounts[r.mainPid] = (pairCounts[r.mainPid] || 0) + 1;
+    });
+
+    var cats = ['all'];
+    D.products.forEach(function (p) {
+      var c = catOf(p.id);
+      if (cats.indexOf(c) < 0) cats.push(c);
+    });
+
+    var list = D.products.filter(function (p) {
+      if (cat !== 'all' && catOf(p.id) !== cat) return false;
+      if (!kw) return true;
+      var hay = (String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + catOf(p.id)).toLowerCase();
+      return hay.indexOf(kw) > -1;
+    });
+
+    return '<div class="stack">' +
+      '<div class="card">' +
+        '<div class="card-hd">' +
+          '<h2>第一步：从商品库检索并选择主商品 <span class="sub">共 ' + D.products.length + ' 款商品，选定 1 款后即可进入搭配设置</span></h2>' +
+          '<span class="tag tag-pink">匹配 ' + list.length + ' 款</span>' +
+        '</div>' +
+        '<div class="card-bd stack" style="gap:12px">' +
+          '<div class="list-filters" style="justify-content:space-between">' +
+            '<div class="lib-cats">' +
+              cats.map(function (c) {
+                return '<button type="button" class="lib-cat' + (cat === c ? ' on' : '') + '" data-act="lib-cat" data-v="' + esc(c) + '">' + (c === 'all' ? '全部商品' : esc(c)) + '</button>';
+              }).join('') +
+            '</div>' +
+            '<input class="inp" id="lib_kw" style="width:260px" placeholder="搜索商品名称 / SPU ID / 品牌..." value="' + esc(ST.libFilter.kw) + '">' +
+          '</div>' +
+
+          (list.length
+            ? '<div class="lib-list">' +
+                list.map(function (p) {
+                  var cnt = pairCounts[p.id] || 0;
+                  return '<button type="button" class="lib-row" data-act="pick-main-start" data-pid="' + p.id + '">' +
+                    '<div class="lib-row-l">' +
+                      '<img src="' + esc(prodImg(p)) + '" alt="">' +
+                      '<div style="min-width:0">' +
+                        '<div class="lib-row-t">' + esc(p.title) + '</div>' +
+                        '<div class="lib-row-s">' +
+                          '<span>#' + p.id + '</span>' +
+                          '<span class="tag tag-gray">' + esc(catOf(p.id)) + '</span>' +
+                          '<span>' + esc(brandOf(p.id)) + '</span>' +
+                          '<b>NT$' + money(p.minPrice || listPrice(p)) + '</b>' +
+                          (cnt > 0 ? '<span class="tag tag-pink">已有 ' + cnt + ' 种搭配</span>' : '') +
+                        '</div>' +
+                      '</div>' +
+                    '</div>' +
+                    '<span class="btn btn-primary btn-xs" style="flex-shrink:0">选择并搭配 →</span>' +
+                  '</button>';
+                }).join('') +
+              '</div>'
+            : '<div style="text-align:center;padding:34px 16px;color:var(--ink-3)">未在商品库中找到匹配商品，请更换关键词或类目</div>') +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
   function render() {
     var isCreate = ST.view === 'create';
     var isDetail = ST.view === 'detail';
+    var isPickMain = ST.view === 'pick-main';
     var combo = isCreate ? computePreviewCombo() : null;
     var syncPill = ST.dirty
       ? '<span class="sync-pill dirty"><i></i>有未发布修改</span>'
       : '<span class="sync-pill"><i></i>' + (ST.publishedAt ? '已于 ' + ST.publishedAt + ' 同步前台' : '与前台默认配置一致') + '</span>';
 
     var topLeft, topRight, bodyHtml;
-    if (isCreate) {
+    if (isPickMain) {
+      topLeft = '<div class="adm-top-l">' +
+        '<div style="display:flex;align-items:center">' +
+          '<button type="button" class="back-btn" data-act="back-list">← 返回商品列表</button>' +
+          '<h1>新建套装搭配 · 选择主商品</h1>' +
+        '</div>' +
+        '<p>从商品库检索并选择 1 款主商品，选定后进入 AI 自动搭配或手工设置套装页面</p>' +
+      '</div>';
+      topRight = '<div class="adm-top-r">' +
+        syncPill +
+        '<a class="btn btn-soft" href="../shop/index.html#/cart?demo=basic" target="_blank">打开前台原型 ↗</a>' +
+      '</div>';
+      bodyHtml = renderPickMainView();
+    } else if (isCreate) {
       topLeft = '<div class="adm-top-l">' +
         '<div style="display:flex;align-items:center">' +
           '<button type="button" class="back-btn" data-act="back-from-create">← ' + (ST.detailMainPid ? '返回商品详情' : '返回商品列表') + '</button>' +
-          '<h1>' + (ST.editingId ? '编辑套装搭配 · #' + ST.previewMainPid : '新建套装搭配') + '</h1>' +
+          '<h1>' + (ST.editingId ? '编辑套装搭配 · #' + ST.previewMainPid : '新建套装搭配 · #' + ST.previewMainPid) + '</h1>' +
         '</div>' +
         '<p>支持 AI 一键智能搭配，或手工配置槽位商品与全身试穿效果图，保存后归档至商品搭配列表</p>' +
       '</div>';
@@ -1009,12 +1095,26 @@
         window.scrollTo(0, 0);
         break;
       case 'open-create':
-        ST.view = 'create';
+        ST.view = 'pick-main';
+        ST.libFilter = { kw: '', cat: 'all' };
         ST.detailMainPid = null;
+        ST.editingId = null;
+        render();
+        window.scrollTo(0, 0);
+        break;
+      case 'lib-cat':
+        ST.libFilter.cat = v || 'all';
+        render();
+        break;
+      case 'pick-main-start':
+        ST.view = 'create';
         ST.mode = 'ai';
         ST.editingId = null;
         ST.draftName = '';
         ST.draftSource = 'ai';
+        ST.ai.mainPid = pid;
+        ST.previewMainPid = pid;
+        ST.previewPicks = {};
         ST.ai.appliedId = null;
         render();
         window.scrollTo(0, 0);
@@ -1186,6 +1286,14 @@
       render();
       var nli = document.getElementById('list_kw');
       if (nli) { nli.focus(); nli.setSelectionRange(lv.length, lv.length); }
+      return;
+    }
+    if (t.id === 'lib_kw') {
+      var lkv = t.value;
+      ST.libFilter.kw = lkv;
+      render();
+      var nlk = document.getElementById('lib_kw');
+      if (nlk) { nlk.focus(); nlk.setSelectionRange(lkv.length, lkv.length); }
       return;
     }
     if (t.id === 'pk_kw') {

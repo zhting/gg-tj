@@ -519,6 +519,37 @@ img { display: block; max-width: 100%; }
 .prod-arrow { font-size: 15px; color: var(--ink-3); font-weight: 600; }
 .prod-row:hover .prod-arrow { color: var(--pink); transform: translateX(2px); transition: transform .12s; }
 
+/* 第一步：从商品库检索并选择主商品 */
+.lib-cats { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lib-cat {
+  height: 30px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+  font-size: 12px; font-weight: 600; cursor: pointer; transition: all .12s;
+}
+.lib-cat:hover { border-color: #cbd5e1; color: var(--ink); }
+.lib-cat.on { background: var(--pink-soft); border-color: var(--pink-border); color: var(--pink); }
+.lib-list {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+}
+.lib-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: #fff; text-align: left; cursor: pointer; transition: all .14s;
+}
+.lib-row:hover { border-color: var(--pink); background: #fff9fb; box-shadow: 0 2px 8px rgba(244,63,94,.08); }
+.lib-row-l { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.lib-row-l img { width: 46px; height: 46px; border-radius: 8px; object-fit: cover; border: 1px solid var(--line); flex-shrink: 0; }
+.lib-row-t { font-size: 13px; font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-row-s { font-size: 11px; color: var(--ink-3); margin-top: 3px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.sel-main-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 12px; border-radius: 10px;
+  background: var(--pink-soft); border: 1px solid var(--pink-border);
+}
+.sel-main-bar-l { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.sel-main-bar-l img { width: 42px; height: 42px; border-radius: 7px; object-fit: cover; border: 1px solid #fff; flex-shrink: 0; }
+@media (max-width: 900px) { .lib-list { grid-template-columns: 1fr; } }
+
 .pg-card {
   background: #fff; border: 1px solid var(--line); border-radius: 11px;
   overflow: hidden; box-shadow: 0 1px 4px rgba(15,23,42,.03);
