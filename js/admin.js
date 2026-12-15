@@ -1,9 +1,10 @@
 /* ==========================================================
    AI 智能穿搭与模特上身图工坊 · 逛逛运动搭配管理后台
-   核心能力：
-   1. 统一「选择商品」入口：支持按类目/品牌/色系/库存/价格/关键词条件筛选，支持单选与多选
-   2. 四种搭配方式：围绕单个商品 / 按属性范围搭配 / 手工多选商品搭配 / 全库自动策略 + 我的收藏
-   3. 完整「已生成搭配记录」列表：记录每次 AI / 规则 / 手工生成的套装，支持筛选、预览、微调、发布至前台与删除
+   参考工坊式单页交互：
+   - 顶栏：模特库 / AI 视觉建档 / 手工新建 / 引擎切换 / 打开前台
+   - 模式栏：围绕单个商品 / 按属性范围搭配 / 手工多选商品搭配 / 全库自动策略 + 我的收藏
+   - 策略卡 + 偏好风格 + 生成套数 + 同时生成搭配图（模特上身图 / 无模特摆拍+起套装名）
+   - 本地规则快配 (免Token) & AI 全库自动搭配 -> 一键发布至前台购物车原型
    ========================================================== */
 (function () {
   'use strict';
@@ -37,11 +38,6 @@
     if (!p || !p.productSkus) return 0;
     return p.productSkus.reduce(function (s, k) { return s + (k.inventory || 0); }, 0);
   }
-  function nowStr() {
-    var d = new Date();
-    var p = function (n) { return String(n).padStart(2, '0'); };
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
-  }
 
   var COST_MAP = {
     250358: 310, 250151: 420, 250105: 590, 247941: 460,
@@ -65,7 +61,6 @@
     249802: { indexed: true, gender: '男款', color: '黑白灰', tags: ['街头潮流', '轻运动', '户外机能'] },
     249858: { indexed: true, gender: '男款', color: '大地色', tags: ['户外机能', '秋冬叠穿'] }
   };
-  function colorOf(pid) { return (VISUAL_PROFILE[pid] && VISUAL_PROFILE[pid].color) || '其他'; }
 
   var WEARABLE_IDS = [250358, 250151, 250105, 247941, 249800, 249802, 249858].filter(function (id) { return PM[id]; });
   var APPAREL_IDS = [250151, 250358, 250105].filter(function (id) { return PM[id]; });
@@ -76,13 +71,16 @@
     { id: 'instock', ico: '⚡', name: '仅含现货可秒发', tag: '库存 > 0', desc: '全部选用当前有货的商品组合（自动跳过售完款）' },
     { id: 'highstock', ico: '📦', name: '高库存联动搭配', tag: '顺带促动销', desc: '优先将高库存/高毛利款自然融入高颜值穿搭' }
   ];
+
   var QUICK_STYLES = ['运动通勤', '街头潮流', '户外机能', '极简百搭', '秋冬叠穿', '轻运动'];
+
   var ENGINES = [
     { id: 'grsai', label: '引擎: GRSAI 默认中转 (grsai.com)', model: 'gpt-5.2-sol' },
     { id: 'gemini', label: '引擎: Gemini 视觉直连 (Google)', model: 'gemini-2.5-pro' },
     { id: 'local', label: '引擎: 本地搭配规则引擎', model: 'rule-v2-fast' }
   ];
 
+  // 完整 6 套真实搭配母库（对应前台 6 张 3:4 全身试穿图）
   var BASE_OUTFITS = [
     {
       id: '249800_250105_250151',
@@ -147,32 +145,8 @@
     try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
   }
 
-  function defaultRecords() {
-    var times = ['2026-12-15 14:15', '2026-12-15 14:12', '2026-12-15 13:58', '2026-12-15 13:40', '2026-12-15 11:25', '2026-12-15 10:10'];
-    var sources = ['AI 全库自动搭配', 'AI 围绕单品搭配', 'AI 全库自动搭配', '本地规则快配', 'AI 全库自动搭配', '本地规则快配'];
-    return BASE_OUTFITS.map(function (o, i) {
-      return {
-        recId: 'REC-' + String(1001 + i),
-        outfitId: o.id,
-        name: o.modelName,
-        pids: [o.mainPid, o.outerPid, o.shoePid],
-        rate: 0.8,
-        source: sources[i],
-        imgMode: i === 3 ? 'flatlay' : 'model',
-        score: o.scores.balanced,
-        tags: o.tags.slice(),
-        reason: o.reason,
-        createdAt: times[i]
-      };
-    });
-  }
-
-  function defaultFilters() {
-    return { kw: '', cat: 'all', brand: 'all', color: 'all', stock: 'all', price: 'all' };
-  }
-
   var ST = {
-    mode: 'auto', // 'single' | 'attr' | 'manual' | 'auto' | 'records' | 'favorites'
+    mode: 'auto', // 'single' | 'attr' | 'manual' | 'auto' | 'favorites'
     strategy: 'balanced',
     engine: 'grsai',
     styleText: '',
@@ -182,25 +156,17 @@
     generating: false,
     lastGenMode: 'AI 全库自动搭配',
     anchorPid: 250151,
-    attr: { brand: 'all', color: 'all', rate: B.bundle.rate || 0.8 },
+    attr: { cat: 'all', brand: 'all', color: 'all', rate: B.bundle.rate || 0.8 },
     manual: {
       selected: [250151, 250105, 249800],
       name: B.bundle.name || '運動穿搭三件組',
       rate: B.bundle.rate || 0.8,
-      filters: defaultFilters()
+      search: ''
     },
-    picker: {
-      open: false,
-      selMode: 'multi', // 'single' | 'multi'
-      selected: [250151, 250105, 249800],
-      filters: defaultFilters()
-    },
-    recFilter: { kw: '', source: 'all' },
     justSoldOut: (B.justSoldOut || []).slice(),
     outfitLooks: clone(B.outfitLooks || {}),
     favorites: loadStore('gg_admin_favs_v3', ['249800_250105_250151']),
     customOutfits: loadStore('gg_admin_custom_v3', []),
-    records: loadStore('gg_admin_records_v4', defaultRecords()),
     liveOutfitId: loadStore('gg_admin_live_id_v3', '249800_250105_250151'),
     generatedList: []
   };
@@ -214,27 +180,9 @@
     return ST.outfitLooks[fb] || ST.outfitLooks['249800_250105_250151'] || '';
   }
 
-  function filterProducts(f) {
-    var kw = (f.kw || '').trim().toLowerCase();
-    return D.products.filter(function (p) {
-      if (kw && String(p.id).indexOf(kw) < 0 && p.title.toLowerCase().indexOf(kw) < 0 && catOf(p.id).indexOf(kw) < 0 && brandOf(p.id).toLowerCase().indexOf(kw) < 0) return false;
-      if (f.cat !== 'all' && catOf(p.id) !== f.cat) return false;
-      if (f.brand !== 'all' && brandOf(p.id) !== f.brand) return false;
-      if (f.color !== 'all' && colorOf(p.id) !== f.color) return false;
-      var sold = ST.justSoldOut.indexOf(p.id) > -1;
-      if (f.stock === 'in' && sold) return false;
-      if (f.stock === 'out' && !sold) return false;
-      var lp = listPrice(p);
-      if (f.price === 'low' && lp > 500) return false;
-      if (f.price === 'mid' && (lp <= 500 || lp > 1000)) return false;
-      if (f.price === 'high' && lp <= 1000) return false;
-      return true;
-    });
-  }
-
   function calcOutfit(o, rate) {
     var pids = o.pids || [o.mainPid, o.outerPid, o.shoePid].filter(Boolean);
-    var r = typeof rate === 'number' ? rate : (o.rate || ST.attr.rate || 0.8);
+    var r = typeof rate === 'number' ? rate : (ST.attr.rate || 0.8);
     var listTotal = pids.reduce(function (s, id, idx) {
       var p = PM[id]; if (!p) return s;
       return s + (idx === 0 ? (p.minPrice || listPrice(p)) : listPrice(p));
@@ -243,7 +191,6 @@
     var bundlePrice = Math.round(listTotal * r / 10) * 10;
     var saving = Math.max(0, listTotal - bundlePrice);
     var marginPct = bundlePrice > 0 ? ((bundlePrice - costTotal) / bundlePrice) * 100 : 0;
-    var im = o.imgMode || ST.imgMode;
     return {
       pids: pids,
       listTotal: listTotal,
@@ -252,7 +199,7 @@
       saving: saving,
       marginPct: marginPct,
       lookUrl: o.customLook || resolveLook(pids),
-      title: o.name || (im === 'flatlay' ? (o.flatName || o.modelName) : (o.modelName || o.flatName))
+      title: ST.imgMode === 'flatlay' ? (o.flatName || o.modelName) : (o.modelName || o.flatName)
     };
   }
 
@@ -264,7 +211,7 @@
       if (ST.mode === 'single' && pids.indexOf(ST.anchorPid) < 0) return false;
       if (ST.mode === 'attr') {
         if (ST.attr.brand !== 'all' && !pids.some(function (id) { return brandOf(id) === ST.attr.brand; })) return false;
-        if (ST.attr.color !== 'all' && !pids.some(function (id) { return colorOf(id) === ST.attr.color; })) return false;
+        if (ST.attr.color !== 'all' && !pids.some(function (id) { return VISUAL_PROFILE[id] && VISUAL_PROFILE[id].color === ST.attr.color; })) return false;
       }
       return true;
     });
@@ -284,37 +231,14 @@
     ST.generatedList = scored.slice(0, count);
   }
 
-  function appendRecords(outfits, sourceLabel, imgMode) {
-    var ts = nowStr();
-    var added = outfits.slice(0, 3).map(function (o, idx) {
-      var c = calcOutfit(o, o.rate || ST.attr.rate);
-      return {
-        recId: 'REC-' + Date.now().toString().slice(-4) + (idx + 1),
-        outfitId: o.id,
-        name: c.title,
-        pids: c.pids.slice(),
-        rate: o.rate || ST.attr.rate || 0.8,
-        source: sourceLabel,
-        imgMode: imgMode || (ST.genImg ? ST.imgMode : 'flatlay'),
-        score: o._score || (o.scores && o.scores[ST.strategy]) || 95,
-        tags: (o.tags || ['自定义搭配']).slice(),
-        reason: o.reason || '按条件生成的套装搭配记录',
-        createdAt: ts
-      };
-    });
-    ST.records = added.concat(ST.records).slice(0, 40);
-    saveStore('gg_admin_records_v4', ST.records);
-  }
-
   function publishOutfitToFrontend(outfit, customName, customRate) {
     var pids = outfit.pids || [outfit.mainPid, outfit.outerPid, outfit.shoePid].filter(Boolean);
     var outers = pids.filter(function (id) { return catOf(id) === '服裝'; });
     var shoes = pids.filter(function (id) { return catOf(id) === '運動鞋'; });
     var outerPool = outers.concat([250151, 247941, 250105]).filter(function (v, i, a) { return a.indexOf(v) === i && PM[v]; });
     var shoePool = shoes.concat([249800, 249802, 249858]).filter(function (v, i, a) { return a.indexOf(v) === i && PM[v]; });
-    var rate = typeof customRate === 'number' ? customRate : (outfit.rate || ST.attr.rate || 0.8);
-    var name = customName || outfit.name || outfit.modelName || '運動穿搭三件組';
-    var oid = outfit.outfitId || outfit.id;
+    var rate = typeof customRate === 'number' ? customRate : (ST.attr.rate || 0.8);
+    var name = customName || outfit.modelName || '運動穿搭三件組';
 
     var payload = {
       justSoldOut: ST.justSoldOut.slice(),
@@ -331,63 +255,24 @@
       outfitLooks: clone(ST.outfitLooks)
     };
     saveStore('gg_admin_bundle_cfg', payload);
-    ST.liveOutfitId = oid;
-    saveStore('gg_admin_live_id_v3', oid);
+    ST.liveOutfitId = outfit.id;
+    saveStore('gg_admin_live_id_v3', outfit.id);
     render();
     toast('已发布「' + name + '」至前台购物车原型！打开/刷新前台即可查看');
   }
 
   function resetFrontendDefault() {
-    try {
-      localStorage.removeItem('gg_admin_bundle_cfg');
-      localStorage.removeItem('gg_admin_records_v4');
-    } catch (e) {}
+    try { localStorage.removeItem('gg_admin_bundle_cfg'); } catch (e) {}
     ST.justSoldOut = (B_DEF.justSoldOut || []).slice();
     ST.outfitLooks = clone(B_DEF.outfitLooks || {});
-    ST.records = defaultRecords();
     ST.liveOutfitId = '249800_250105_250151';
     saveStore('gg_admin_live_id_v3', ST.liveOutfitId);
     buildGeneratedList();
     render();
-    toast('已恢复默认搭配配置与初始记录');
+    toast('已恢复前台默认搭配配置');
   }
 
-  /* ---------- 通用条件筛选栏 ---------- */
-  function renderFilterBar(prefix, f, hitCount, extraRightHtml) {
-    var cats = ['all', '服裝', '運動鞋', '運動恢復', '健身器材', '包袋'];
-    var brands = ['all', 'GG Active', 'Urban Move', 'TrailPro', '逛逛自營'];
-    return '<div class="filter-bar">' +
-      '<input class="inp" placeholder="搜索 SPU ID / 商品名称..." value="' + esc(f.kw) + '" data-f-scope="' + prefix + '" data-f-key="kw">' +
-      '<select class="sel" data-f-scope="' + prefix + '" data-f-key="cat">' +
-        cats.map(function (c) { return '<option value="' + c + '"' + (f.cat === c ? ' selected' : '') + '>' + (c === 'all' ? '全部类目' : c) + '</option>'; }).join('') +
-      '</select>' +
-      '<select class="sel" data-f-scope="' + prefix + '" data-f-key="brand">' +
-        brands.map(function (b) { return '<option value="' + b + '"' + (f.brand === b ? ' selected' : '') + '>' + (b === 'all' ? '全部品牌' : b) + '</option>'; }).join('') +
-      '</select>' +
-      '<select class="sel" data-f-scope="' + prefix + '" data-f-key="color">' +
-        [['all', '全部色系'], ['黑白灰', '黑白灰'], ['大地色', '大地色']].map(function (c) {
-          return '<option value="' + c[0] + '"' + (f.color === c[0] ? ' selected' : '') + '>' + c[1] + '</option>';
-        }).join('') +
-      '</select>' +
-      '<select class="sel" data-f-scope="' + prefix + '" data-f-key="stock">' +
-        [['all', '全部库存'], ['in', '仅看现货'], ['out', '仅看模拟售完']].map(function (s) {
-          return '<option value="' + s[0] + '"' + (f.stock === s[0] ? ' selected' : '') + '>' + s[1] + '</option>';
-        }).join('') +
-      '</select>' +
-      '<select class="sel" data-f-scope="' + prefix + '" data-f-key="price">' +
-        [['all', '全部价格'], ['low', '≤ NT$500'], ['mid', 'NT$500–1,000'], ['high', '> NT$1,000']].map(function (p) {
-          return '<option value="' + p[0] + '"' + (f.price === p[0] ? ' selected' : '') + '>' + p[1] + '</option>';
-        }).join('') +
-      '</select>' +
-      '<div class="filter-meta">' +
-        '<span>命中 <b>' + hitCount + '</b> 件</span>' +
-        '<button type="button" class="btn btn-outline btn-xs" data-act="f-reset" data-v="' + prefix + '">重置条件</button>' +
-        (extraRightHtml || '') +
-      '</div>' +
-    '</div>';
-  }
-
-  /* ---------- 顶栏 / 模式栏 / 策略卡 / 配置卡 ---------- */
+  /* ---------- 页面各模块渲染 ---------- */
   function renderHeader() {
     var eng = ENGINES.filter(function (x) { return x.id === ST.engine; })[0] || ENGINES[0];
     var indexedCnt = Object.keys(VISUAL_PROFILE).length;
@@ -400,13 +285,13 @@
             '<span class="pill pill-warm">逛逛运动 · ' + WEARABLE_IDS.length + ' 款可搭</span>' +
             '<span class="pill pill-blue" style="cursor:pointer" data-act="open-index">视觉建档 ' + indexedCnt + '/' + D.products.length + '</span>' +
           '</div>' +
-          '<div class="ws-sub">支持按条件单选/多选商品或按策略全库自动搭配，集中管理已生成搭配记录并一键发布至前台</div>' +
+          '<div class="ws-sub">按策略从当前店铺商品档案库自动精选 2–3 件高颜值穿搭，自动生成套装标题与上身/摆拍图，一键发布至前台购物车</div>' +
         '</div>' +
       '</div>' +
       '<div class="ws-tools">' +
-        '<button class="tool-btn brand" data-act="open-picker" data-v="multi">📦 选择商品（单选/多选）</button>' +
         '<button class="tool-btn" data-act="open-models">👤 模特库 (2)</button>' +
         '<button class="tool-btn" data-act="open-index">👁 AI 视觉建档</button>' +
+        '<button class="tool-btn" data-act="mode" data-v="manual">＋ 手工新建</button>' +
         '<select class="engine-sel" data-bind="engine">' +
           ENGINES.map(function (e) { return '<option value="' + e.id + '"' + (e.id === eng.id ? ' selected' : '') + '>' + esc(e.label) + '</option>'; }).join('') +
         '</select>' +
@@ -421,8 +306,7 @@
       { id: 'single', ico: '🎯', label: '围绕单个商品', cnt: APPAREL_IDS.length },
       { id: 'attr', ico: '🏷️', label: '按属性范围搭配', cnt: WEARABLE_IDS.length },
       { id: 'manual', ico: '☑️', label: '手工多选商品搭配', cnt: ST.manual.selected.length },
-      { id: 'auto', ico: '🛍️', label: '全库自动策略', cnt: totalOutfits },
-      { id: 'records', ico: '📋', label: '已生成搭配记录', cnt: ST.records.length }
+      { id: 'auto', ico: '🛍️', label: '全库自动策略', cnt: totalOutfits }
     ];
     return '<div class="mode-bar">' +
       '<div class="mode-tabs">' +
@@ -501,7 +385,7 @@
       '<div class="cfg-foot">' +
         '<div class="cfg-summary">' +
           '<span class="model-badge">🤖 ' + esc(eng.model) + '</span>' +
-          '<span>将生成 <b>' + ST.genCount + '</b> 套搭配，' + imgSummary + '（自动写入下方已生成搭配记录）</span>' +
+          '<span>将生成 <b>' + ST.genCount + '</b> 套搭配，' + imgSummary + '</span>' +
         '</div>' +
         '<div class="cfg-actions">' +
           '<button type="button" class="btn btn-outline" data-act="run-fast">⚡ 本地规则快配 (免Token)</button>' +
@@ -512,21 +396,15 @@
   }
 
   function renderSingleAnchorPanel() {
-    var cur = PM[ST.anchorPid];
-    var quickList = APPAREL_IDS.slice();
-    if (cur && quickList.indexOf(cur.id) < 0) quickList.unshift(cur.id);
     return '<div class="panel">' +
-      '<div class="cfg-lbl">' +
-        '<span>当前选定核心商品（单选）</span>' +
-        '<button type="button" class="btn btn-outline btn-xs" data-act="open-picker" data-v="single">📦 按条件筛选单选商品</button>' +
-      '</div>' +
+      '<div class="cfg-lbl"><span>选择核心主商品（围绕该服装自动搭配外套与运动鞋）</span><span class="pill pill-purple">仅服装类可作为主商品</span></div>' +
       '<div class="anchor-grid">' +
-        quickList.map(function (id) {
+        APPAREL_IDS.map(function (id) {
           var p = PM[id], on = ST.anchorPid === id;
           return '<button type="button" class="anchor-card' + (on ? ' on' : '') + '" data-act="anchor" data-pid="' + id + '">' +
             '<img src="' + esc(prodImg(p)) + '">' +
             '<div style="min-width:0"><div class="an-t">' + esc(p.title) + '</div>' +
-            '<div class="an-s">#' + id + ' · ' + esc(catOf(id)) + ' · ' + esc(brandOf(id)) + ' · NT$' + money(p.minPrice || listPrice(p)) + '</div></div>' +
+            '<div class="an-s">#' + id + ' · ' + esc(brandOf(id)) + ' · NT$' + money(p.minPrice || listPrice(p)) + '</div></div>' +
           '</button>';
         }).join('') +
       '</div>' +
@@ -535,7 +413,7 @@
 
   function renderAttrFilterPanel() {
     return '<div class="panel">' +
-      '<div class="cfg-lbl"><span>限定商品属性范围</span><button type="button" class="btn btn-outline btn-xs" data-act="open-picker" data-v="multi">📦 按条件挑选指定商品</button></div>' +
+      '<div class="cfg-lbl"><span>限定商品属性范围</span><span class="pill pill-blue">实时筛选商品档案库</span></div>' +
       '<div class="attr-grid">' +
         '<div><div class="cfg-lbl" style="font-weight:600">品牌偏好</div><select class="sel" data-attr="brand">' +
           ['all', 'GG Active', 'Urban Move', 'TrailPro'].map(function (b) {
@@ -562,23 +440,22 @@
   }
 
   function renderManualPanel() {
-    var list = filterProducts(ST.manual.filters);
+    var kw = ST.manual.search.trim().toLowerCase();
+    var list = D.products.filter(function (p) {
+      if (!kw) return true;
+      return String(p.id).indexOf(kw) > -1 || p.title.toLowerCase().indexOf(kw) > -1 || catOf(p.id).indexOf(kw) > -1;
+    });
     var sel = ST.manual.selected;
     var previewCalc = sel.length >= 2 ? calcOutfit({ pids: sel, modelName: ST.manual.name }, ST.manual.rate) : null;
 
     return '<div class="panel">' +
-      '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">' +
         '<div>' +
-          '<div style="font-size:14px;font-weight:800;color:var(--ink)">手工按条件筛选并多选商品组建套装 <span class="pill pill-purple">已选 ' + sel.length + ' / 3 件</span></div>' +
-          '<div style="font-size:12px;color:var(--ink-3);margin-top:2px">支持按类目、品牌、色系、库存与价格组合筛选；也可点右侧打开大屏商品选择器</div>' +
+          '<div style="font-size:14px;font-weight:800;color:var(--ink)">手工勾选 2–3 件商品组建套装 <span class="pill pill-purple">已选 ' + sel.length + ' 件</span></div>' +
+          '<div style="font-size:12px;color:var(--ink-3);margin-top:2px">点击商品卡片勾选/取消，支持自定义套装名与折扣率，一键生成并发布至前台</div>' +
         '</div>' +
-        '<div style="display:flex;gap:8px">' +
-          '<button type="button" class="btn btn-outline btn-sm" data-act="manual-clear">清空已选</button>' +
-          '<button type="button" class="btn btn-outline btn-sm" data-act="open-picker" data-v="multi">📦 打开商品选择器</button>' +
-        '</div>' +
+        '<input class="inp" style="width:240px;height:34px" placeholder="搜索 SPU ID / 商品名 / 类目..." value="' + esc(ST.manual.search) + '" data-bind="manualSearch">' +
       '</div>' +
-
-      renderFilterBar('manual', ST.manual.filters, list.length, '') +
 
       '<div class="manual-grid">' +
         list.map(function (p) {
@@ -588,15 +465,14 @@
             '<img src="' + esc(prodImg(p)) + '">' +
             '<div class="mp-info">' +
               '<div class="mp-t">' + esc(p.title) + '</div>' +
-              '<div class="mp-s">#' + p.id + ' · ' + esc(catOf(p.id)) + ' · ' + esc(brandOf(p.id)) + ' · NT$' + money(listPrice(p)) + (sold ? ' · 售完' : '') + '</div>' +
+              '<div class="mp-s">#' + p.id + ' · ' + esc(catOf(p.id)) + ' · NT$' + money(listPrice(p)) + (sold ? ' · 刚售完' : '') + '</div>' +
             '</div>' +
             '<span class="mp-chk">' + (on ? '✓' : '') + '</span>' +
           '</div>';
         }).join('') +
-        (!list.length ? '<div style="grid-column:1/-1;text-align:center;padding:24px;color:var(--ink-3)">当前筛选条件下暂无匹配商品，请点「重置条件」</div>' : '') +
       '</div>' +
 
-      '<div class="cfg-foot" style="margin-top:14px">' +
+      '<div class="cfg-foot" style="margin-top:16px">' +
         '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:1">' +
           '<input class="inp" style="width:210px;height:36px" value="' + esc(ST.manual.name) + '" placeholder="输入前台套装名称" data-bind="manualName">' +
           '<select class="sel" style="width:136px;height:36px" data-bind="manualRate">' +
@@ -607,14 +483,13 @@
           (previewCalc ? '<span class="pill pill-pink">套裝價 NT$' + money(previewCalc.bundlePrice) + '（省 NT$' + money(previewCalc.saving) + ' · 毛利 ' + previewCalc.marginPct.toFixed(1) + '%）</span>' : '<span class="pill pill-warn">请至少勾选 2 件商品</span>') +
         '</div>' +
         '<div class="cfg-actions">' +
-          '<button type="button" class="btn btn-outline" data-act="manual-save">＋ 生成并写入记录</button>' +
+          '<button type="button" class="btn btn-outline" data-act="manual-save">＋ 保存到搭配列表</button>' +
           '<button type="button" class="btn btn-pink" data-act="manual-publish">🚀 直接发布至前台原型</button>' +
         '</div>' +
       '</div>' +
     '</div>';
   }
 
-  /* ---------- 结果卡片 & 已生成搭配记录列表 ---------- */
   function renderOutfitCard(o) {
     var c = calcOutfit(o, ST.attr.rate);
     var isFav = ST.favorites.indexOf(o.id) > -1;
@@ -672,76 +547,6 @@
     '</div>';
   }
 
-  function renderRecordsPanel() {
-    var rf = ST.recFilter;
-    var kw = (rf.kw || '').trim().toLowerCase();
-    var list = ST.records.filter(function (r) {
-      if (rf.source === 'live' && ST.liveOutfitId !== r.outfitId) return false;
-      if (rf.source === 'ai' && r.source.indexOf('AI') < 0) return false;
-      if (rf.source === 'fast' && r.source.indexOf('规则') < 0) return false;
-      if (rf.source === 'manual' && r.source.indexOf('手工') < 0) return false;
-      if (kw) {
-        var matchTitle = (r.name || '').toLowerCase().indexOf(kw) > -1 || (r.recId || '').toLowerCase().indexOf(kw) > -1;
-        var matchProd = (r.pids || []).some(function (id) { return String(id).indexOf(kw) > -1 || (PM[id] && PM[id].title.toLowerCase().indexOf(kw) > -1); });
-        if (!matchTitle && !matchProd) return false;
-      }
-      return true;
-    });
-
-    return '<div class="rec-panel" id="recordsSection">' +
-      '<div class="rec-panel-hd">' +
-        '<h2>📋 已生成搭配记录 <span class="pill pill-purple">共 ' + ST.records.length + ' 条</span>' +
-          (list.length !== ST.records.length ? '<span class="pill pill-gray">筛选命中 ' + list.length + ' 条</span>' : '') +
-        '</h2>' +
-        '<div class="rec-filters">' +
-          '<input class="inp" placeholder="搜索记录编号 / 套装名 / 商品..." value="' + esc(rf.kw) + '" data-bind="recKw">' +
-          '<select class="sel" data-bind="recSource">' +
-            [['all', '全部生成方式'], ['live', '仅看前台生效中'], ['ai', 'AI 自动搭配'], ['fast', '本地规则快配'], ['manual', '手工多选组建']].map(function (s) {
-              return '<option value="' + s[0] + '"' + (rf.source === s[0] ? ' selected' : '') + '>' + s[1] + '</option>';
-            }).join('') +
-          '</select>' +
-        '</div>' +
-      '</div>' +
-      '<div class="rec-tbl-wrap"><table class="tbl"><thead><tr>' +
-        '<th>搭配效果与名称</th><th>包含商品（SPU）</th><th>套装价 / 毛利</th><th>生成方式与时间</th><th>状态</th><th>操作</th>' +
-      '</tr></thead><tbody>' +
-        list.map(function (r) {
-          var c = calcOutfit(r, r.rate);
-          var isLive = ST.liveOutfitId === r.outfitId;
-          var isFav = ST.favorites.indexOf(r.outfitId) > -1;
-          var thumb = r.imgMode === 'flatlay'
-            ? '<div class="rec-flat-thumb" data-act="zoom-record" data-rec="' + esc(r.recId) + '">' +
-                c.pids.slice(0, 3).map(function (id) { return '<img src="' + esc(prodImg(PM[id])) + '">'; }).join('') +
-              '</div>'
-            : '<img class="rec-look-thumb" src="' + esc(c.lookUrl) + '" data-act="zoom-record" data-rec="' + esc(r.recId) + '">';
-          return '<tr>' +
-            '<td><div style="display:flex;align-items:center;gap:10px;min-width:210px">' + thumb +
-              '<div><div style="font-weight:700;font-size:13px;color:var(--ink)">' + esc(r.name) + '</div>' +
-              '<div style="font-size:11px;color:var(--ink-3);margin-top:2px">' + esc(r.recId) + ' · ' + (r.imgMode === 'flatlay' ? '📸 无模特摆拍' : '👗 模特上身图') + '</div></div>' +
-            '</div></td>' +
-            '<td><div class="rec-prods">' +
-              c.pids.map(function (id) {
-                var p = PM[id]; if (!p) return '';
-                return '<span class="rec-prod-chip" title="' + esc(p.title) + '"><img src="' + esc(prodImg(p)) + '"><span>#' + id + ' ' + esc(p.title) + '</span></span>';
-              }).join('') +
-            '</div></td>' +
-            '<td style="white-space:nowrap"><b style="color:var(--pink);font-size:14px">NT$' + money(c.bundlePrice) + '</b><div style="font-size:11px;color:var(--ink-3)">原 NT$' + money(c.listTotal) + ' · 毛利 ' + c.marginPct.toFixed(1) + '%</div></td>' +
-            '<td style="white-space:nowrap"><span class="pill ' + (r.source.indexOf('AI') > -1 ? 'pill-purple' : r.source.indexOf('手工') > -1 ? 'pill-blue' : 'pill-gray') + '">' + esc(r.source) + '</span><div style="font-size:11px;color:var(--ink-3);margin-top:3px">' + esc(r.createdAt) + '</div></td>' +
-            '<td style="white-space:nowrap">' + (isLive ? '<span class="pill pill-pink">✓ 前台生效中</span>' : '<span class="pill pill-gray">已保存</span>') + '</td>' +
-            '<td><div class="rec-ops">' +
-              '<button type="button" class="btn btn-outline btn-xs" data-act="zoom-record" data-rec="' + esc(r.recId) + '">预览</button>' +
-              '<button type="button" class="btn btn-outline btn-xs" data-act="edit-record" data-rec="' + esc(r.recId) + '">微调</button>' +
-              '<button type="button" class="btn ' + (isLive ? 'btn-pink' : 'btn-ai') + ' btn-xs" data-act="publish-record" data-rec="' + esc(r.recId) + '">' + (isLive ? '已发布' : '发布前台') + '</button>' +
-              '<button type="button" class="btn btn-outline btn-xs" data-act="toggle-fav" data-id="' + esc(r.outfitId) + '" title="收藏">' + (isFav ? '★' : '☆') + '</button>' +
-              '<button type="button" class="btn btn-outline btn-xs" style="color:var(--danger)" data-act="del-record" data-rec="' + esc(r.recId) + '">删除</button>' +
-            '</div></td>' +
-          '</tr>';
-        }).join('') +
-        (!list.length ? '<tr><td colspan="6" style="text-align:center;padding:28px;color:var(--ink-3)">暂无符合筛选条件的搭配记录</td></tr>' : '') +
-      '</tbody></table></div>' +
-    '</div>';
-  }
-
   function renderResultsSection() {
     var list;
     var heading;
@@ -751,7 +556,7 @@
       heading = '⭐ 我的收藏搭配（' + list.length + ' 套）';
     } else {
       list = ST.generatedList;
-      heading = '✨ 当前批次搭配方案（' + list.length + ' 套）';
+      heading = '✨ 搭配方案结果（' + list.length + ' 套）';
     }
 
     if (ST.generating) {
@@ -760,7 +565,7 @@
 
     return '<div class="res-hd">' +
       '<h2>' + heading + ' <span class="pill pill-gray">来源：' + esc(ST.lastGenMode) + '</span></h2>' +
-      '<div style="font-size:12px;color:var(--ink-3)">点击「发布至前台」立即同步至 <a href="../shop/index.html#/cart?demo=basic" target="_blank" style="color:var(--brand);font-weight:700">前台购物车原型 ↗</a></div>' +
+      '<div style="font-size:12px;color:var(--ink-3)">点击任意卡片上的「发布至前台」，即可同步至 <a href="../shop/index.html#/cart?demo=basic" target="_blank" style="color:var(--brand);font-weight:700">前台购物车原型 ↗</a></div>' +
     '</div>' +
     (list.length
       ? '<div class="res-grid">' + list.map(renderOutfitCard).join('') + '</div>'
@@ -770,35 +575,28 @@
   function render() {
     var body = renderModeBar();
     if (ST.mode === 'auto') {
-      body += renderStrategies() + renderGenConfigPanel('AI 全库自动搭配') + renderResultsSection() + renderRecordsPanel();
+      body += renderStrategies() + renderGenConfigPanel('AI 全库自动搭配') + renderResultsSection();
     } else if (ST.mode === 'single') {
-      body += renderSingleAnchorPanel() + renderStrategies() + renderGenConfigPanel('AI 围绕单品搭配') + renderResultsSection() + renderRecordsPanel();
+      body += renderSingleAnchorPanel() + renderStrategies() + renderGenConfigPanel('AI 围绕单品搭配') + renderResultsSection();
     } else if (ST.mode === 'attr') {
-      body += renderAttrFilterPanel() + renderGenConfigPanel('AI 按属性范围搭配') + renderResultsSection() + renderRecordsPanel();
+      body += renderAttrFilterPanel() + renderGenConfigPanel('AI 按属性范围搭配') + renderResultsSection();
     } else if (ST.mode === 'manual') {
-      body += renderManualPanel() + renderRecordsPanel();
-    } else if (ST.mode === 'records') {
-      body += renderRecordsPanel();
+      body += renderManualPanel() + renderResultsSection();
     } else {
       body += renderResultsSection();
     }
     root.innerHTML = renderHeader() + '<main class="ws-body">' + body + '</main>';
-    if (ST.picker.open) drawProductPickerModal();
   }
 
-  /* ---------- 统一「选择商品」弹窗（支持按条件单选 / 多选） ---------- */
-  function openModal(html, sizeCls) {
-    closeModal(true);
+  /* ---------- 弹窗：模特库 / AI 视觉建档 / 大图预览 ---------- */
+  function openModal(html, sm) {
+    closeModal();
     var m = document.createElement('div');
     m.id = 'adm-modal';
-    m.innerHTML = '<div class="modal-mask" data-act="close-modal"><div class="modal' + (sizeCls ? ' ' + sizeCls : '') + '">' + html + '</div></div>';
+    m.innerHTML = '<div class="modal-mask" data-act="close-modal"><div class="modal' + (sm ? ' sm' : '') + '">' + html + '</div></div>';
     document.body.appendChild(m);
   }
-  function closeModal(keepPickerFlag) {
-    var m = document.getElementById('adm-modal');
-    if (m) m.remove();
-    if (!keepPickerFlag) ST.picker.open = false;
-  }
+  function closeModal() { var m = document.getElementById('adm-modal'); if (m) m.remove(); }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
 
   var toastTimer;
@@ -810,67 +608,6 @@
     toastTimer = setTimeout(function () { t.innerHTML = ''; }, 2400);
   }
 
-  function drawProductPickerModal() {
-    var pk = ST.picker;
-    var list = filterProducts(pk.filters);
-    var isSingle = pk.selMode === 'single';
-    var extraBtns = isSingle ? '' :
-      '<button type="button" class="btn btn-outline btn-xs" data-act="pk-select-filtered">选前 3 件</button>' +
-      '<button type="button" class="btn btn-outline btn-xs" data-act="pk-clear">清空</button>';
-
-    var chipsHtml = pk.selected.length
-      ? pk.selected.map(function (id) {
-          var p = PM[id]; if (!p) return '';
-          return '<span class="pk-chip"><img src="' + esc(prodImg(p)) + '"><span>#' + id + ' ' + esc(p.title.slice(0, 10)) + '</span><button type="button" data-act="pk-toggle" data-pid="' + id + '">×</button></span>';
-        }).join('')
-      : '<span style="font-size:12px;color:var(--ink-3)">' + (isSingle ? '请点击选择 1 件核心商品' : '请勾选 2–3 件要搭配的商品') + '</span>';
-
-    openModal(
-      '<div class="modal-hd">' +
-        '<h3>📦 选择搭配商品' +
-          '<div class="pk-mode-seg">' +
-            '<button type="button" class="pk-mode-btn' + (isSingle ? ' on' : '') + '" data-act="pk-mode" data-v="single">◉ 单选（围绕单品）</button>' +
-            '<button type="button" class="pk-mode-btn' + (!isSingle ? ' on' : '') + '" data-act="pk-mode" data-v="multi">☑ 多选（多件组套）</button>' +
-          '</div>' +
-        '</h3>' +
-        '<button class="modal-close" data-act="close-modal">×</button>' +
-      '</div>' +
-      '<div class="modal-bd">' +
-        renderFilterBar('picker', pk.filters, list.length, extraBtns) +
-        '<div class="pk-grid">' +
-          list.map(function (p) {
-            var on = pk.selected.indexOf(p.id) > -1;
-            var sold = ST.justSoldOut.indexOf(p.id) > -1;
-            return '<button type="button" class="pk-card' + (on ? ' on' : '') + (sold ? ' sold' : '') + '" data-act="pk-toggle" data-pid="' + p.id + '">' +
-              '<img src="' + esc(prodImg(p)) + '">' +
-              '<div class="pk-info">' +
-                '<div class="pk-t">' + esc(p.title) + '</div>' +
-                '<div class="pk-s">#' + p.id + ' · NT$' + money(listPrice(p)) + '</div>' +
-                '<div class="pk-tags">' +
-                  '<span class="pill pill-gray" style="font-size:10px;padding:0 6px">' + esc(catOf(p.id)) + '</span>' +
-                  '<span class="pill pill-blue" style="font-size:10px;padding:0 6px">' + esc(brandOf(p.id)) + '</span>' +
-                  (sold ? '<span class="pill pill-warn" style="font-size:10px;padding:0 6px">售完</span>' : '') +
-                '</div>' +
-              '</div>' +
-              '<span class="pk-ind ' + (isSingle ? 'radio' : 'check') + '">' + (on ? '✓' : '') + '</span>' +
-            '</button>';
-          }).join('') +
-          (!list.length ? '<div style="grid-column:1/-1;text-align:center;padding:32px;color:var(--ink-3)">没有符合条件的商品，请放宽筛选条件</div>' : '') +
-        '</div>' +
-      '</div>' +
-      '<div class="modal-ft">' +
-        '<div class="pk-selected-bar">' + chipsHtml + '</div>' +
-        '<div style="display:flex;gap:8px;flex-shrink:0">' +
-          '<button type="button" class="btn btn-outline btn-sm" data-act="close-modal">取消</button>' +
-          '<button type="button" class="btn btn-ai btn-sm" data-act="pk-confirm">' +
-            (isSingle ? '确定单选并去搭配 (' + pk.selected.length + ')' : '确定多选组套 (' + pk.selected.length + ' 件)') +
-          '</button>' +
-        '</div>' +
-      '</div>',
-      'lg'
-    );
-  }
-
   function openModelLibrary() {
     openModal(
       '<div class="modal-hd"><h3>👤 模特库（2 位专属棚拍模特）</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
@@ -878,7 +615,7 @@
         '<div class="model-card"><img src="../image/outfits/outfit_249800_250105_250151.jpg"><div class="mc-bd"><div style="font-weight:700;font-size:14px">男装 / 通用运动模特 · Alex</div><div style="font-size:12px;color:var(--ink-3);margin-top:2px">180cm · 浅灰极简棚拍光 · 已绑定 3 套全身试穿图</div></div></div>' +
         '<div class="model-card"><img src="../image/outfits/outfit_249800_250151_250358.jpg"><div class="mc-bd"><div style="font-weight:700;font-size:14px">女装轻运动模特 · Chloe</div><div style="font-size:12px;color:var(--ink-3);margin-top:2px">168cm · 浅灰极简棚拍光 · 已绑定 3 套全身试穿图</div></div></div>' +
       '</div></div>' +
-      '<div class="modal-ft"><span style="font-size:12px;color:var(--ink-3)">棚拍全身图已与前台换款实时联动</span><button class="btn btn-ai btn-sm" data-act="close-modal">知道了</button></div>'
+      '<div class="modal-ft"><button class="btn btn-ai btn-sm" data-act="close-modal">知道了</button></div>'
     );
   }
 
@@ -897,25 +634,21 @@
           '</tr>';
         }).join('') +
       '</tbody></table></div>' +
-      '<div class="modal-ft"><span></span><button class="btn btn-ai btn-sm" data-act="close-modal">关闭</button></div>'
+      '<div class="modal-ft"><button class="btn btn-ai btn-sm" data-act="close-modal">关闭</button></div>'
     );
   }
 
   function findOutfitById(id) {
     return BASE_OUTFITS.concat(ST.customOutfits).filter(function (o) { return o.id === id; })[0];
   }
-  function findRecordById(recId) {
-    return ST.records.filter(function (r) { return r.recId === recId; })[0];
-  }
 
-  /* ---------- 全局事件委派 ---------- */
+  /* ---------- 事件委派 ---------- */
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-act]');
     if (!el) return;
     var act = el.getAttribute('data-act');
     var v = el.getAttribute('data-v');
     var id = el.getAttribute('data-id');
-    var recId = el.getAttribute('data-rec');
     var pid = +el.getAttribute('data-pid');
 
     switch (act) {
@@ -925,67 +658,9 @@
       case 'open-models': openModelLibrary(); break;
       case 'open-index': openVisualIndex(); break;
       case 'reset-default': resetFrontendDefault(); break;
-      case 'open-picker':
-        ST.picker.open = true;
-        ST.picker.selMode = v === 'single' ? 'single' : 'multi';
-        ST.picker.selected = ST.picker.selMode === 'single' ? [ST.anchorPid] : ST.manual.selected.slice();
-        drawProductPickerModal();
-        break;
-      case 'pk-mode':
-        ST.picker.selMode = v;
-        if (v === 'single' && ST.picker.selected.length > 1) ST.picker.selected = [ST.picker.selected[0]];
-        drawProductPickerModal();
-        break;
-      case 'pk-toggle':
-        if (ST.picker.selMode === 'single') {
-          ST.picker.selected = [pid];
-        } else {
-          var pki = ST.picker.selected.indexOf(pid);
-          if (pki > -1) ST.picker.selected.splice(pki, 1);
-          else {
-            if (ST.picker.selected.length >= 3) { toast('多选组套最多选择 3 件商品'); break; }
-            ST.picker.selected.push(pid);
-          }
-        }
-        drawProductPickerModal();
-        break;
-      case 'pk-select-filtered':
-        ST.picker.selected = filterProducts(ST.picker.filters).slice(0, 3).map(function (p) { return p.id; });
-        drawProductPickerModal();
-        break;
-      case 'pk-clear':
-        ST.picker.selected = [];
-        drawProductPickerModal();
-        break;
-      case 'pk-confirm':
-        if (ST.picker.selMode === 'single') {
-          if (!ST.picker.selected.length) { toast('请先选择 1 件商品'); break; }
-          ST.anchorPid = ST.picker.selected[0];
-          ST.mode = 'single';
-          closeModal();
-          buildGeneratedList();
-          render();
-          toast('已选定单品 #' + ST.anchorPid + '，可点击下方生成围绕该商品的搭配');
-        } else {
-          if (ST.picker.selected.length < 2) { toast('多选组套请至少勾选 2 件商品'); break; }
-          ST.manual.selected = ST.picker.selected.slice();
-          ST.mode = 'manual';
-          closeModal();
-          render();
-          toast('已载入 ' + ST.manual.selected.length + ' 件商品到手工搭配区');
-        }
-        break;
-      case 'f-reset':
-        if (v === 'picker') { ST.picker.filters = defaultFilters(); drawProductPickerModal(); }
-        else { ST.manual.filters = defaultFilters(); render(); }
-        break;
-      case 'manual-clear':
-        ST.manual.selected = [];
-        render();
-        break;
       case 'mode':
         ST.mode = v;
-        if (v !== 'favorites' && v !== 'records') buildGeneratedList();
+        if (v !== 'favorites') buildGeneratedList();
         render();
         break;
       case 'strategy':
@@ -1018,9 +693,8 @@
       case 'run-fast':
         ST.lastGenMode = '本地规则快配 (免Token)';
         buildGeneratedList();
-        appendRecords(ST.generatedList, '本地规则快配', ST.genImg ? ST.imgMode : 'flatlay');
         render();
-        toast('已按本地规则生成 ' + ST.generatedList.length + ' 套方案，并写入已生成搭配记录');
+        toast('已按本地规则秒级生成 ' + ST.generatedList.length + ' 套穿搭方案');
         break;
       case 'run-ai':
         ST.lastGenMode = ST.mode === 'single' ? 'AI 围绕单品搭配' : ST.mode === 'attr' ? 'AI 按属性范围搭配' : 'AI 全库自动搭配';
@@ -1029,9 +703,8 @@
         setTimeout(function () {
           ST.generating = false;
           buildGeneratedList();
-          appendRecords(ST.generatedList, ST.lastGenMode, ST.genImg ? ST.imgMode : 'flatlay');
           render();
-          toast('AI 已生成 ' + ST.generatedList.length + ' 套方案，并同步写入已生成搭配记录');
+          toast('AI 已生成 ' + ST.generatedList.length + ' 套' + (ST.genImg ? (ST.imgMode === 'model' ? '（含模特上身图）' : '（含平铺摆拍图+套装名）') : '') + '搭配方案');
         }, 360);
         break;
       case 'toggle-fav':
@@ -1045,10 +718,6 @@
         var po = findOutfitById(id);
         if (po) publishOutfitToFrontend(po);
         break;
-      case 'publish-record':
-        var pr = findRecordById(recId);
-        if (pr) publishOutfitToFrontend(pr, pr.name, pr.rate);
-        break;
       case 'edit-outfit':
         var eo = findOutfitById(id);
         if (eo) {
@@ -1059,37 +728,15 @@
           toast('已载入该套装到「手工多选商品搭配」微调');
         }
         break;
-      case 'edit-record':
-        var er = findRecordById(recId);
-        if (er) {
-          ST.manual.selected = er.pids.slice();
-          ST.manual.name = er.name || '運動穿搭三件組';
-          ST.manual.rate = er.rate || 0.8;
-          ST.mode = 'manual';
-          render();
-          toast('已载入记录 ' + er.recId + ' 到手工搭配区微调');
-        }
-        break;
-      case 'del-record':
-        ST.records = ST.records.filter(function (x) { return x.recId !== recId; });
-        saveStore('gg_admin_records_v4', ST.records);
-        render();
-        toast('已删除搭配记录 ' + recId);
-        break;
       case 'zoom-outfit':
-      case 'zoom-record':
-        var zObj = act === 'zoom-record' ? findRecordById(recId) : findOutfitById(id);
-        if (zObj) {
-          var zc = calcOutfit(zObj, zObj.rate || ST.attr.rate);
-          var zAction = act === 'zoom-record'
-            ? 'data-act="publish-record" data-rec="' + esc(zObj.recId) + '"'
-            : 'data-act="publish-outfit" data-id="' + esc(zObj.id) + '"';
+        var zo = findOutfitById(id);
+        if (zo) {
+          var zc = calcOutfit(zo, ST.attr.rate);
           openModal(
             '<div class="modal-hd"><h3>' + esc(zc.title) + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
             '<div class="modal-bd" style="text-align:center;background:#ececec;padding:12px"><img src="' + esc(zc.lookUrl) + '" style="max-height:66vh;margin:0 auto;border-radius:10px"></div>' +
-            '<div class="modal-ft"><span style="font-size:12px;color:var(--ink-2)">套裝價 <b style="color:var(--pink)">NT$' + money(zc.bundlePrice) + '</b>（省 NT$' + money(zc.saving) + '）</span>' +
-              '<div style="display:flex;gap:8px"><button class="btn btn-pink btn-sm" ' + zAction + '>发布至前台</button><button class="btn btn-outline btn-sm" data-act="close-modal">关闭</button></div></div>',
-            'sm'
+            '<div class="modal-ft"><button class="btn btn-pink btn-sm" data-act="publish-outfit" data-id="' + esc(zo.id) + '">发布至前台</button><button class="btn btn-outline btn-sm" data-act="close-modal">关闭</button></div>',
+            true
           );
         }
         break;
@@ -1109,68 +756,42 @@
         var newOutfit = {
           id: cid,
           pids: ST.manual.selected.slice(),
-          rate: ST.manual.rate,
           modelName: ST.manual.name.trim() || '手工精選穿搭組',
           flatName: ST.manual.name.trim() || '手工精選穿搭組',
           tags: ['手工新建', '运营精选'],
-          reason: '运营按条件手工勾选组合，支持一键收藏与实时同步至前台购物车。',
+          reason: '运营在后台手工勾选组合，支持一键收藏与实时同步至前台购物车。',
           scores: { balanced: 99, layered: 99, instock: 99, highstock: 99 }
         };
         ST.customOutfits = [newOutfit].concat(ST.customOutfits.filter(function (x) { return x.id !== cid; }));
         saveStore('gg_admin_custom_v3', ST.customOutfits);
         ST.lastGenMode = '手工多选商品搭配';
         buildGeneratedList();
-        appendRecords([newOutfit], '手工多选组建', ST.imgMode);
         if (act === 'manual-publish') publishOutfitToFrontend(newOutfit, newOutfit.modelName, ST.manual.rate);
-        else { render(); toast('已保存手工套装「' + newOutfit.modelName + '」并写入已生成搭配记录'); }
+        else { render(); toast('已保存手工套装「' + newOutfit.modelName + '」到下方结果列表'); }
         break;
     }
   });
 
   document.addEventListener('input', function (e) {
     var t = e.target;
-    var scope = t.getAttribute('data-f-scope');
-    var fkey = t.getAttribute('data-f-key');
-    if (scope && fkey === 'kw') {
-      var val = t.value;
-      if (scope === 'picker') {
-        ST.picker.filters.kw = val;
-        drawProductPickerModal();
-      } else {
-        ST.manual.filters.kw = val;
-        render();
-      }
-      var ni = document.querySelector('[data-f-scope="' + scope + '"][data-f-key="kw"]');
-      if (ni) { ni.focus(); ni.setSelectionRange(val.length, val.length); }
-      return;
-    }
     var bind = t.getAttribute('data-bind');
     if (bind === 'styleText') { ST.styleText = t.value; return; }
     if (bind === 'genCount') { ST.genCount = Math.max(1, Math.min(9, parseInt(t.value, 10) || 6)); buildGeneratedList(); render(); return; }
     if (bind === 'manualName') { ST.manual.name = t.value; return; }
-    if (bind === 'recKw') {
-      var rv = t.value;
-      ST.recFilter.kw = rv;
+    if (bind === 'manualSearch') {
+      ST.manual.search = t.value;
       render();
-      var ri = document.querySelector('[data-bind="recKw"]');
-      if (ri) { ri.focus(); ri.setSelectionRange(rv.length, rv.length); }
+      var ni = document.querySelector('[data-bind="manualSearch"]');
+      if (ni) { ni.focus(); ni.setSelectionRange(t.value.length, t.value.length); }
     }
   });
 
   document.addEventListener('change', function (e) {
     var t = e.target;
-    var scope = t.getAttribute('data-f-scope');
-    var fkey = t.getAttribute('data-f-key');
-    if (scope && fkey && fkey !== 'kw') {
-      if (scope === 'picker') { ST.picker.filters[fkey] = t.value; drawProductPickerModal(); }
-      else { ST.manual.filters[fkey] = t.value; render(); }
-      return;
-    }
     var bind = t.getAttribute('data-bind');
     if (bind === 'engine') { ST.engine = t.value; render(); return; }
     if (bind === 'genImg') { ST.genImg = t.checked; render(); return; }
     if (bind === 'manualRate') { ST.manual.rate = parseFloat(t.value) || 0.8; render(); return; }
-    if (bind === 'recSource') { ST.recFilter.source = t.value; render(); return; }
     if (t.hasAttribute('data-attr')) {
       var ak = t.getAttribute('data-attr');
       ST.attr[ak] = ak === 'rate' ? (parseFloat(t.value) || 0.8) : t.value;
