@@ -819,11 +819,10 @@
   function leadTextHtml() {
     var t = cardTotals();
     var c = outfitCounts();
-    var path = c.add === 0 ? ('車內 ' + c.total + ' 件已齊') : ('再加 ' + c.add + ' 件湊套');
-    return '<div class="bd-path"><span>' + path + '</span><b class="bd-bp">NT$' + money(t.price) + '</b></div>' +
-      '<div class="bd-save"><s>NT$' + money(t.list) + '</s><span>省 NT$' + money(t.saving) + '</span>' + shipHintHtml() + '</div>';
+    var path = c.add === 0 ? '車裡已齊、一鍵加購' : ('再加 ' + c.add + ' 件湊套');
+    return '<div class="bd-path">' + path + '</div><div class="bd-save">省 NT$' + money(t.saving) + shipHintHtml() + '</div>';
   }
-  function ctaLabel() { return '一鍵加購'; }
+  function ctaLabel() { return outfitCounts().add === 0 ? '一鍵加購' : '一鍵加入'; }
   function skuImg(pid, skuId) {
     var p = PM[pid];
     if (!p) return '';
@@ -887,15 +886,31 @@
     });
     return list;
   }
-  function outfitLookMediaHtml(anim, extraCls) {
+  function outfitLookHtml(anim) {
     var entries = currentOutfitEntries();
     if (!entries.length) return '';
     var lookUrl = outfitLookUrl(entries.map(function (e) { return e.pid; }));
     if (!lookUrl) return '';
-    return '<div class="bd-look-media' + (extraCls ? ' ' + extraCls : '') + (anim ? ' swap-in' : '') + '" id="bdLookMedia" data-act="b-look-zoom">' +
-      '<img src="' + img(lookUrl) + '" alt="整套上身效果">' +
-      '<span class="look-badge">上身效果</span>' +
-      '<span class="look-zoom">放大</span>' +
+    var t = cardTotals();
+    return '<div class="bd-look' + (anim ? ' swap-in' : '') + '" id="bdLook">' +
+      '<div class="bd-look-media" data-act="b-look-zoom">' +
+        '<img src="' + img(lookUrl) + '" alt="整套上身效果">' +
+        '<span class="look-badge">上身效果</span>' +
+        '<span class="look-zoom">放大</span>' +
+      '</div>' +
+      '<div class="bd-look-info">' +
+        '<div class="look-hd"><span>本套 ' + entries.length + ' 件穿搭</span><a data-act="b-look-zoom">看大圖 ›</a></div>' +
+        '<div class="look-list">' +
+          entries.map(function (e) {
+            return '<div class="look-item" ' + e.attrs + '>' +
+              '<span class="li-tag' + (e.isMain ? ' main' : e.inCart ? ' cart' : '') + '">' + esc(e.role) + '</span>' +
+              '<span class="li-t ellipsis">' + esc(e.title) + '</span>' +
+              (e.spec ? '<span class="li-s">' + esc(e.spec) + '</span>' : '') +
+            '</div>';
+          }).join('') +
+        '</div>' +
+        '<div class="look-price"><span>套裝價 <b>NT$' + money(t.price) + '</b></span><s>NT$' + money(t.list) + '</s></div>' +
+      '</div>' +
     '</div>';
   }
   function openLookZoom(pids, price, listTotal, entries) {
@@ -916,44 +931,14 @@
         '</div>' +
       '</div>');
   }
-  function tileHtml(e, extraCls) {
-    return '<div class="bd-tile' + (e.isMain ? ' is-main' : '') + (extraCls ? ' ' + extraCls : '') + '" ' + e.attrs + '>' +
-      '<div class="ph"><img src="' + img(skuImg(e.pid, e.skuId)) + '" alt="">' +
-      '<span class="tag">' + esc(e.role) + '</span></div>' +
-      '<div class="nm ellipsis">' + esc(e.title) + '</div>' +
-      '<div class="sub ellipsis">' + (e.spec ? esc(e.spec) + ' · ' : '') + 'NT$' + money(e.price) + '</div>' +
+  function miniHtml(pid, skuId, label, price, isMain, attrs) {
+    var p = PM[pid];
+    return '<div class="bd-mini' + (isMain ? ' is-main' : '') + '" ' + attrs + '>' +
+      '<div class="ph"><img src="' + img(skuImg(pid, skuId)) + '" alt="">' +
+      '<span class="tag">' + esc(label) + '</span></div>' +
+      '<div class="nm ellipsis">' + esc(p.title) + '</div>' +
+      (price ? '<div class="pr">NT$' + money(price) + '</div>' : '') +
       '</div>';
-  }
-  function inlineSlotHtml(i, anim) {
-    var r = BC.recs[i];
-    if (!r || r.inCart) return '';
-    var it = recItem(r), p = PM[it.pid];
-    var sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
-    var specTxt = skuShort(p, sku) || it.size || '';
-    var sellable = r.items.filter(itemSellable);
-    if (sellable.length === 1) {
-      var pic = skuImg(p.id, it.skuId);
-      return '<div class="bd-slot-inline' + (anim ? ' ' + anim : '') + '" id="bdRec' + i + '">' +
-        '<div class="cap"><span>搭配' + esc(r.name) + '</span><a data-act="b-quick" data-id="' + p.id + '" data-slot="' + i + '">選規格 ›</a></div>' +
-        '<div class="bd-inline-single" data-act="b-quick" data-id="' + p.id + '" data-slot="' + i + '">' +
-          '<div class="ph"><img src="' + img(pic) + '" alt=""><span class="picked-tag">已選</span></div>' +
-          '<div class="cs-info">' +
-            '<div class="cs-title ellipsis2">' + esc(p.title) + '</div>' +
-            '<div class="cs-meta ellipsis">' + esc(brandOf(p.id)) + (specTxt ? ' · ' + esc(specTxt) : '') + '</div>' +
-            '<div class="cs-pr">原價 NT$' + money(listPrice(p)) + '</div>' +
-          '</div>' +
-        '</div></div>';
-    }
-    var cards = sellable.slice(0, 2).map(function (c, j) {
-      var cp = PM[c.pid], on = r.idx === j;
-      return '<button type="button" class="bd-cand' + (on ? ' on' : '') + '" data-act="b-pick" data-i="' + i + '" data-j="' + j + '">' +
-        '<span class="ph"><img src="' + img(skuImg(cp.id, c.skuId)) + '" alt="">' + (on ? '<span class="picked-tag">已選</span>' : '') + '</span>' +
-        '<span class="nm ellipsis">' + esc(cp.title) + '</span>' +
-        '<span class="pr">NT$' + money(listPrice(cp)) + '</span></button>';
-    }).join('');
-    return '<div class="bd-slot-inline' + (anim ? ' ' + anim : '') + '" id="bdRec' + i + '">' +
-      '<div class="cap"><span>搭配' + esc(r.name) + '</span><a data-act="b-quick" data-id="' + p.id + '" data-slot="' + i + '">選規格 ›</a></div>' +
-      '<div class="bd-inline-pair">' + cards + '</div></div>';
   }
   function slotHtml(i, anim) {
     var r = BC.recs[i];
@@ -998,34 +983,25 @@
     }).join('') + '</div>';
   }
   function recsBodyHtml() {
-    var entries = currentOutfitEntries();
+    var mp = PM[BC.main.pid];
+    var c = outfitCounts();
     if (BC.mode === 'merge_all') {
-      // 2×2 對稱圖文網格：上身圖 + 3 件大圖單品，零文字重複
-      return '<div class="bd-grid-2x2">' +
-        outfitLookMediaHtml(false, 'is-tile') +
-        entries.map(function (e) { return tileHtml(e); }).join('') +
-      '</div>';
+      var row = miniHtml(mp.id, BC.main.skuId, '你選的', BC.main.price, true, 'data-act="b-quick" data-id="' + mp.id + '" data-ck="' + BC.lineKey + '"');
+      BC.recs.forEach(function (r) {
+        row += '<span class="bd-plus">+</span>' + miniHtml(r.inCart.pid, r.inCart.skuId, r.name, r.inCart.price, false, 'data-act="b-quick" data-id="' + r.inCart.pid + '" data-ck="' + r.inCart.key + '"');
+      });
+      return '<div class="bd-have">車內 ' + c.total + ' 件已齊，直接合併享套裝價</div><div class="bd-mini-row hide-scroll">' + row + '</div>';
     }
     if (BC.mode === 'lack_one') {
-      var inCartEntries = entries.filter(function (e) { return e.inCart; });
+      var row = miniHtml(mp.id, BC.main.skuId, '你選的', BC.main.price, true, 'data-act="b-quick" data-id="' + mp.id + '" data-ck="' + BC.lineKey + '"');
       var missIdx = -1;
-      BC.recs.forEach(function (r, idx) { if (!r.inCart) missIdx = idx; });
-      return '<div class="bd-hero-row">' +
-        outfitLookMediaHtml(false) +
-        '<div class="bd-hero-side">' +
-          '<div class="cap"><span>車內已有 ' + inCartEntries.length + ' 件</span><small>點擊可改規格</small></div>' +
-          '<div class="bd-hero-tiles">' + inCartEntries.map(function (e) { return tileHtml(e, 'compact'); }).join('') + '</div>' +
-        '</div>' +
-      '</div>' + (missIdx > -1 ? slotHtml(missIdx) : '');
+      BC.recs.forEach(function (r, idx) {
+        if (r.inCart) row += '<span class="bd-plus">+</span>' + miniHtml(r.inCart.pid, r.inCart.skuId, r.name, r.inCart.price, false, 'data-act="b-quick" data-id="' + r.inCart.pid + '" data-ck="' + r.inCart.key + '"');
+        else missIdx = idx;
+      });
+      return '<div class="bd-have">車內已有 ' + c.inCart + ' 件</div><div class="bd-mini-row hide-scroll">' + row + '</div>' + (missIdx > -1 ? slotHtml(missIdx) : '');
     }
-    // normal 模式：左放上身效果圖，右直接放第一個搭配槽（外套），下方放其餘搭配槽（運動鞋）
-    var firstIdx = -1;
-    BC.recs.forEach(function (r, idx) { if (!r.inCart && firstIdx < 0) firstIdx = idx; });
-    var rest = BC.recs.map(function (r, i) { return (r.inCart || i === firstIdx) ? '' : slotHtml(i); }).join('');
-    return '<div class="bd-hero-row">' +
-      outfitLookMediaHtml(false) +
-      '<div class="bd-hero-side">' + (firstIdx > -1 ? inlineSlotHtml(firstIdx) : '') + '</div>' +
-    '</div>' + rest;
+    return BC.recs.map(function (r, i) { return r.inCart ? '' : slotHtml(i); }).join('');
   }
   function bundleCardHtml(attached) {
     if (!BC) return '';
@@ -1034,6 +1010,7 @@
       '<div class="bd-lead"><div class="txt" id="bdLeadTxt">' + leadTextHtml() + '</div>' +
       '<button type="button" class="bd-add" data-act="b-add">' + ctaLabel() + '</button></div>' +
       mainsHtml() +
+      outfitLookHtml(false) +
       recsBodyHtml() +
       '</div>';
   }
@@ -1053,9 +1030,9 @@
     if (j === r.idx && !explain) return;
     r.idx = j;
     var el = document.getElementById('bdRec' + i);
-    if (el) el.outerHTML = el.classList.contains('bd-slot-inline') ? inlineSlotHtml(i, 'swap-in') : slotHtml(i, 'swap-in');
-    var look = document.getElementById('bdLookMedia');
-    if (look) look.outerHTML = outfitLookMediaHtml(true, look.classList.contains('is-tile') ? 'is-tile' : '');
+    if (el) el.outerHTML = slotHtml(i, 'swap-in');
+    var look = document.getElementById('bdLook');
+    if (look) look.outerHTML = outfitLookHtml(true);
     var txt = document.getElementById('bdLeadTxt');
     if (txt) txt.innerHTML = leadTextHtml();
     track('bundle_swap', { template_id: BC.tpl.id, slot_index: i + 1, mode: 'pick', from_spu: from, to_spu: recItem(r).pid, candidate_pos: j + 1 });
@@ -1164,9 +1141,9 @@
       it.skuId = sku.id;
       it.size = specStr;
       var el = document.getElementById('bdRec' + ctx.slot);
-      if (el) el.outerHTML = el.classList.contains('bd-slot-inline') ? inlineSlotHtml(ctx.slot) : slotHtml(ctx.slot);
-      var look = document.getElementById('bdLookMedia');
-      if (look) look.outerHTML = outfitLookMediaHtml(false, look.classList.contains('is-tile') ? 'is-tile' : '');
+      if (el) el.outerHTML = slotHtml(ctx.slot);
+      var look = document.getElementById('bdLook');
+      if (look) look.outerHTML = outfitLookHtml(false);
       QV = null;
       closeLayers();
       return toast('已選擇：' + specStr + '（套裝價不變）');
