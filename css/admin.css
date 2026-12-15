@@ -486,6 +486,39 @@ img { display: block; max-width: 100%; }
 .list-filters .inp { width: 220px; height: 32px; font-size: 12px; }
 .list-filters .sel { width: auto; min-width: 112px; height: 32px; font-size: 12px; }
 
+/* 紧凑外层商品列表 */
+.prod-list {
+  background: #fff; border: 1px solid var(--line); border-radius: 11px;
+  overflow: hidden; box-shadow: 0 1px 4px rgba(15,23,42,.03);
+}
+.prod-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  width: 100%; text-align: left; padding: 11px 16px;
+  background: #fff; border-bottom: 1px solid #f1f5f9;
+  transition: background .12s; cursor: pointer;
+}
+.prod-row:last-child { border-bottom: 0; }
+.prod-row:hover { background: #fafbfd; }
+.prod-row-l { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+.prod-row-l img {
+  width: 44px; height: 44px; border-radius: 8px; object-fit: cover;
+  border: 1px solid var(--line); flex-shrink: 0;
+}
+.prod-row-t {
+  font-size: 13.5px; font-weight: 700; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.prod-row-s { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+.prod-row-r { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.prod-cnt {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border-radius: 999px;
+  background: var(--pink-soft); border: 1px solid var(--pink-border);
+  color: var(--pink); font-size: 12px; font-weight: 700;
+}
+.prod-arrow { font-size: 15px; color: var(--ink-3); font-weight: 600; }
+.prod-row:hover .prod-arrow { color: var(--pink); transform: translateX(2px); transition: transform .12s; }
+
 .pg-card {
   background: #fff; border: 1px solid var(--line); border-radius: 11px;
   overflow: hidden; box-shadow: 0 1px 4px rgba(15,23,42,.03);
