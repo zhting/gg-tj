@@ -893,17 +893,17 @@
     return '<div class="bd-look' + (anim ? ' swap-in' : '') + '" id="bdLook">' +
       '<div class="bd-look-media" data-act="b-look-zoom">' +
         '<img src="' + img(lookUrl) + '" alt="整套上身效果">' +
-        '<span class="look-badge">整套上身效果</span>' +
-        '<span class="look-zoom">看大圖</span>' +
+        '<span class="look-badge">上身效果</span>' +
+        '<span class="look-zoom">放大</span>' +
       '</div>' +
       '<div class="bd-look-info">' +
-        '<div class="look-hd">本套 ' + entries.length + ' 件穿搭</div>' +
+        '<div class="look-hd"><span>本套 ' + entries.length + ' 件穿搭</span><a data-act="b-look-zoom">看大圖 ›</a></div>' +
         '<div class="look-list">' +
           entries.map(function (e) {
             return '<div class="look-item" ' + e.attrs + '>' +
               '<span class="li-tag' + (e.isMain ? ' main' : e.inCart ? ' cart' : '') + '">' + esc(e.role) + '</span>' +
-              '<div class="li-body"><div class="li-t ellipsis">' + esc(e.title) + '</div>' +
-              '<div class="li-s ellipsis">' + (e.spec ? esc(e.spec) : '默認規格') + (e.inCart && !e.isMain ? ' · 車內已有' : '') + '</div></div>' +
+              '<span class="li-t ellipsis">' + esc(e.title) + '</span>' +
+              (e.spec ? '<span class="li-s">' + esc(e.spec) + '</span>' : '') +
             '</div>';
           }).join('') +
         '</div>' +
