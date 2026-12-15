@@ -290,7 +290,7 @@
       var addCount = combo.items.length - 1;
       inner = '<div class="pv-card">' +
         '<div class="pv-lead"><div><div class="pt">再加 ' + addCount + ' 件湊套</div><div class="ps">省 NT$' + money(combo.saving) + ' · 可享免運</div></div>' +
-          '<span class="pbtn">一鍵加入</span></div>' +
+          '<span class="pbtn">一鍵加購</span></div>' +
         '<div class="pv-look">' +
           '<div class="pv-look-img" data-act="zoom-look" data-url="' + esc(combo.look.url) + '" data-key="' + esc(combo.look.key) + '">' +
             (combo.look.url ? '<img src="' + esc(combo.look.url) + '" alt="上身效果">' : '') +

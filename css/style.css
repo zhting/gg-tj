@@ -571,8 +571,10 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 .bd-lead { display: flex; align-items: center; gap: 8px; padding: 8px 36px 8px 10px; background: linear-gradient(135deg, #FFF0F4 0%, #FFF8EE 100%); }
 .bd-card.attached .bd-lead { border-radius: 7px 7px 0 0; }
 .bd-lead .txt { flex: 1; min-width: 0; }
-.bd-path { font-size: 15px; font-weight: bold; color: #222; line-height: 1.25; }
+.bd-path { font-size: 14px; font-weight: bold; color: #222; line-height: 1.25; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.bd-path .bd-bp { color: var(--pink); font-size: 16px; }
 .bd-save { margin-top: 2px; font-size: 12px; color: var(--pink); font-weight: bold; display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; }
+.bd-save s { color: #999; font-size: 11px; font-weight: normal; }
 .bd-save .ship { color: #067a32; font-weight: normal; }
 .bd-lead .bd-add { height: 34px; padding: 0 14px; border-radius: 17px; font-size: 14px; white-space: nowrap; }
 .bd-for { display: flex; align-items: center; gap: 6px; padding: 6px 10px 0; overflow-x: auto; }
@@ -580,7 +582,7 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 .bd-for a { flex: 0 0 auto; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--pink); border: 1px solid #ffd0dc; border-radius: 12px; padding: 2px 8px; background: #fff; }
 .bd-for a.on { background: var(--pink); color: #fff; border-color: var(--pink); }
 .bd-slot { padding: 8px 10px 10px; border-top: 1px solid #f7edf0; }
-.bd-slot.swap-in { animation: bdIn .16s ease-out; }
+.bd-slot.swap-in, .bd-slot-inline.swap-in { animation: bdIn .16s ease-out; }
 .bd-slot .cap { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: bold; color: #333; margin-bottom: 6px; }
 .bd-slot .cap small { font-size: 11px; font-weight: normal; color: #999; margin-left: 6px; }
 .bd-slot .cap a { color: var(--pink); font-size: 12px; font-weight: normal; cursor: pointer; flex-shrink: 0; }
@@ -599,7 +601,7 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 .bd-cand .pr { display: block; margin-top: 2px; font-size: 11px; color: #888; }
 .bd-slot .pick { margin-top: 4px; font-size: 11px; color: #888; }
 
-/* 單候選搭配：大圖橫排展示，畫面更飽滿 */
+/* 單候選搭配：大圖橫排展示 */
 .bd-cand-single { display: flex; gap: 10px; align-items: stretch; padding: 6px; border-radius: 10px; background: #fffafb; border: 1.5px solid #ffd0dc; cursor: pointer; }
 .bd-cand-single .ph { position: relative; width: 116px; height: 116px; flex: 0 0 116px; border-radius: 8px; overflow: hidden; background: #f3f3f3; }
 .bd-cand-single .ph img { width: 100%; height: 100%; object-fit: cover; }
@@ -610,27 +612,48 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 .bd-cand-single .cs-pr { font-size: 12px; color: #888; }
 .bd-cand-single .cs-spec { font-size: 12px; color: var(--pink); background: #fff0f4; border: 1px solid #ffccd8; border-radius: 12px; padding: 2px 10px; flex-shrink: 0; }
 
-/* 整套上身效果展示區（緊湊高密度，不佔過多首屏高度） */
-.bd-look { display: flex; gap: 9px; padding: 8px 10px; align-items: stretch; background: linear-gradient(180deg, #fffafd 0%, #ffffff 100%); }
-.bd-look-media { position: relative; flex: 0 0 104px; width: 104px; height: 138px; border-radius: 8px; overflow: hidden; background: #ececec; box-shadow: 0 2px 8px rgba(0,0,0,.08); cursor: pointer; }
+/* 上身效果圖共用元件 */
+.bd-look-media { position: relative; flex: 0 0 104px; width: 104px; height: 142px; border-radius: 9px; overflow: hidden; background: #ececec; box-shadow: 0 2px 8px rgba(0,0,0,.08); cursor: pointer; }
+.bd-look-media.is-tile { flex: none; width: 100%; height: 100%; min-height: 184px; border-radius: 10px; }
 .bd-look-media img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
-.bd-look.swap-in .bd-look-media img { animation: bdLookFade .24s ease-out; }
+.bd-look-media.swap-in img { animation: bdLookFade .24s ease-out; }
 @keyframes bdLookFade { from { opacity: .45; transform: scale(1.02); } to { opacity: 1; transform: scale(1); } }
-.look-badge { position: absolute; left: 4px; top: 4px; background: rgba(24,24,28,.68); color: #fff; font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 8px; backdrop-filter: blur(4px); line-height: 1.4; }
-.look-zoom { position: absolute; right: 4px; bottom: 4px; background: rgba(255,255,255,.94); color: #222; font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.18); line-height: 1.4; }
-.bd-look-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-.bd-look-info .look-hd { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: bold; color: #333; line-height: 1.2; }
-.bd-look-info .look-hd a { font-size: 11px; font-weight: normal; color: var(--pink); cursor: pointer; }
-.bd-look-info .look-list { display: flex; flex-direction: column; gap: 4px; }
-.bd-look-info .look-item { display: flex; align-items: center; gap: 5px; padding: 3px 6px; border-radius: 5px; background: #faf7f8; border: 1px solid #f4e6eb; cursor: pointer; min-width: 0; }
-.bd-look-info .li-tag { font-size: 10px; padding: 0 4px; border-radius: 3px; background: #fff0f4; color: var(--pink); border: 1px solid #ffd0dc; flex-shrink: 0; line-height: 1.45; }
-.bd-look-info .li-tag.main { background: var(--pink); color: #fff; border-color: var(--pink); }
-.bd-look-info .li-tag.cart { background: #eef6ff; color: #0969da; border-color: #c5dfff; }
-.bd-look-info .li-t { flex: 1; min-width: 0; font-size: 11px; color: #222; font-weight: 500; line-height: 1.3; }
-.bd-look-info .li-s { flex-shrink: 0; font-size: 10px; color: #888; max-width: 58px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bd-look-info .look-price { margin-top: auto; padding: 4px 8px; border-radius: 6px; background: #fff1f5; display: flex; align-items: baseline; justify-content: space-between; gap: 4px; font-size: 11px; color: #555; white-space: nowrap; }
-.bd-look-info .look-price b { color: var(--pink); font-size: 15px; }
-.bd-look-info .look-price s { color: #999; font-size: 11px; }
+.look-badge { position: absolute; left: 5px; top: 5px; background: rgba(24,24,28,.7); color: #fff; font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 8px; backdrop-filter: blur(4px); line-height: 1.45; }
+.look-zoom { position: absolute; right: 5px; bottom: 5px; background: rgba(255,255,255,.94); color: #222; font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.18); line-height: 1.45; }
+
+/* 模式A（車內已齊 3 件）：2×2 對稱圖文網格，零重複文字 */
+.bd-grid-2x2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 8px 10px 10px; align-items: stretch; }
+.bd-tile { background: #fff; border: 1.5px solid #e4ecf8; border-radius: 10px; padding: 5px; display: flex; flex-direction: column; cursor: pointer; min-width: 0; }
+.bd-tile.is-main { border-color: #ffb8ca; background: #fffcfd; }
+.bd-tile .ph { position: relative; width: 100%; aspect-ratio: 1 / 1; border-radius: 7px; overflow: hidden; background: #f5f5f5; }
+.bd-tile .ph img { width: 100%; height: 100%; object-fit: cover; }
+.bd-tile .ph .tag { position: absolute; left: 5px; top: 5px; background: rgba(9,105,218,.88); color: #fff; font-size: 10px; padding: 1px 6px; border-radius: 8px; line-height: 1.4; }
+.bd-tile.is-main .ph .tag { background: var(--pink); }
+.bd-tile .nm { margin-top: 5px; font-size: 12px; font-weight: 500; color: #222; line-height: 1.25; }
+.bd-tile .sub { margin-top: 2px; font-size: 11px; color: #888; line-height: 1.25; }
+
+/* 模式B/C（缺1件或默認推薦）：左全身試穿圖 + 右直接展示已選或第一槽大圖 */
+.bd-hero-row { display: flex; gap: 9px; padding: 8px 10px 10px; align-items: stretch; }
+.bd-hero-side { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.bd-hero-side .cap { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: bold; color: #333; margin-bottom: 6px; line-height: 1.2; }
+.bd-hero-side .cap small { font-size: 10px; font-weight: normal; color: #999; }
+.bd-hero-side .cap a { font-size: 11px; font-weight: normal; color: var(--pink); cursor: pointer; }
+.bd-hero-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; flex: 1; }
+.bd-tile.compact { padding: 3px; border-radius: 8px; }
+.bd-tile.compact .ph { border-radius: 6px; }
+.bd-tile.compact .nm { font-size: 11px; margin-top: 4px; }
+.bd-tile.compact .sub { font-size: 10px; margin-top: 1px; }
+
+.bd-slot-inline { display: flex; flex-direction: column; flex: 1; }
+.bd-inline-single { flex: 1; display: flex; gap: 8px; align-items: center; padding: 6px; border-radius: 9px; background: #fffafb; border: 1.5px solid #ffd0dc; cursor: pointer; }
+.bd-inline-single .ph { position: relative; width: 102px; height: 102px; flex: 0 0 102px; border-radius: 7px; overflow: hidden; background: #f3f3f3; }
+.bd-inline-single .ph img { width: 100%; height: 100%; object-fit: cover; }
+.bd-inline-single .cs-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.bd-inline-single .cs-title { font-size: 12px; font-weight: 600; color: #222; line-height: 1.35; }
+.bd-inline-single .cs-meta { font-size: 11px; color: #777; }
+.bd-inline-single .cs-pr { font-size: 11px; color: #888; }
+.bd-inline-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.bd-inline-pair .bd-cand .nm { -webkit-line-clamp: 1; min-height: auto; font-size: 11px; margin-top: 3px; }
 
 /* 上身效果全屏放大預覽 */
 .lz-mask { background: rgba(0,0,0,.78); }
@@ -649,18 +672,6 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 .lz-price b { color: var(--pink); font-size: 18px; }
 .lz-price em { font-style: normal; color: var(--pink); font-size: 12px; background: #fff0f4; padding: 1px 8px; border-radius: 10px; }
 
-/* 車內已有搭配商品：放大圖展示 */
-.bd-mini-row { display: flex; align-items: flex-start; gap: 6px; padding: 2px 10px 10px; overflow-x: auto; }
-.bd-mini { flex: 1 1 0; min-width: 0; max-width: 132px; text-align: left; cursor: pointer; }
-.bd-mini .ph { position: relative; width: 100%; aspect-ratio: 1 / 1; border-radius: 10px; overflow: hidden; border: 1.5px solid #e2ecfa; background: #f5f5f5; }
-.bd-mini.is-main .ph { border-color: #ffb8ca; }
-.bd-mini .ph img { width: 100%; height: 100%; object-fit: cover; }
-.bd-mini .ph .tag { position: absolute; left: 5px; top: 5px; background: rgba(9,105,218,.88); color: #fff; font-size: 10px; padding: 1px 6px; border-radius: 8px; }
-.bd-mini.is-main .ph .tag { background: var(--pink); }
-.bd-mini .nm { margin-top: 4px; font-size: 11px; color: #333; }
-.bd-mini .pr { font-size: 11px; color: #888; margin-top: 1px; }
-.bd-plus { color: #bbb; font-size: 15px; font-weight: bold; flex-shrink: 0; align-self: center; margin-top: -28px; }
-.bd-have { font-size: 12px; font-weight: bold; color: #555; padding: 8px 10px 4px; border-top: 1px solid #f7edf0; }
 .bg-item .dot { display: none; }
 .bd-group { scroll-margin-top: 52px; }
 .bd-group.flash { animation: bgFlash 1.4s ease; }
