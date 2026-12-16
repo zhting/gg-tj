@@ -128,9 +128,67 @@
     return '今天 ' + now.getHours().toString().padStart(2, '0') + ':' + now.getMinutes().toString().padStart(2, '0');
   }
 
+  function defaultModels() {
+    return [
+      {
+        id: 'm_01', code: 'M-01', name: '阳光通勤男模 · Alex',
+        photo: '../image/outfits/outfit_249800_250105_250151.jpg',
+        region: '台湾', gender: '男', ageGroup: '25-34岁', height: 178, weight: 70, size: 'L / 42',
+        bodyType: '标准修身', tier: '高频老客 · 中高客单',
+        styles: ['百搭通勤', '商务休闲'], seasons: ['春', '秋', '冬'], enabled: true
+      },
+      {
+        id: 'm_02', code: 'M-02', name: '活力都市女模 · Mia',
+        photo: '../image/outfits/outfit_249800_250151_250358.jpg',
+        region: '台湾', gender: '女', ageGroup: '18-29岁', height: 165, weight: 50, size: 'S / 37',
+        bodyType: '纤瘦高挑', tier: '年轻白领 · 复购主力',
+        styles: ['百搭通勤', '轻运动'], seasons: ['春', '夏', '秋'], enabled: true
+      },
+      {
+        id: 'm_03', code: 'M-03', name: '街头机能男模 · Leo',
+        photo: '../image/outfits/outfit_249802_250105_250151.jpg',
+        region: '日本', gender: '男', ageGroup: '18-25岁', height: 182, weight: 74, size: 'XL / 43',
+        bodyType: '运动健硕', tier: '潮流新客 · 偏好大促套装',
+        styles: ['运动街头', '户外机能'], seasons: ['秋', '冬'], enabled: true
+      },
+      {
+        id: 'm_04', code: 'M-04', name: '户外机能女模 · Chloe',
+        photo: '../image/outfits/outfit_249858_250151_250358.jpg',
+        region: '欧美', gender: '女', ageGroup: '25-38岁', height: 168, weight: 54, size: 'M / 38',
+        bodyType: '匀称标准', tier: '户外露营 · 高毛利客群',
+        styles: ['户外机能', '运动街头'], seasons: ['春', '秋', '冬'], enabled: false
+      }
+    ];
+  }
+  function loadModels() {
+    try {
+      var raw = localStorage.getItem('gg_admin_models_v1');
+      if (raw) {
+        var arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length) return arr;
+      }
+    } catch (e) {}
+    return defaultModels();
+  }
+  function saveModels() {
+    try { localStorage.setItem('gg_admin_models_v1', JSON.stringify(ST.models)); } catch (e) {}
+  }
+  function nextModelCode() {
+    var maxN = 0;
+    ST.models.forEach(function (m) {
+      var mm = String(m.code || '').match(/(\d+)$/);
+      if (mm) {
+        var n = parseInt(mm[1], 10);
+        if (n > maxN) maxN = n;
+      }
+    });
+    var next = maxN + 1;
+    return 'M-' + (next < 10 ? '0' + next : next);
+  }
+
   var meta = loadMeta();
   var ST = {
-    nav: 'bundles', // 'bundles' | 'todo'
+    nav: 'bundles', // 'bundles' | 'todo' | 'models'
     auditTab: 'approved', // 'approved' | 'pending'
     view: 'list', // 'list' | 'pick-main' | 'create'
     detailMainPid: null,
@@ -142,8 +200,11 @@
     listFilter: { kw: '', cat: 'all', minPrice: '', maxPrice: '' },
     libFilter: { kw: '', cat: 'all' },
     todoFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} },
+    modelFilter: { kw: '', region: 'all', gender: 'all', ageGroup: 'all', style: 'all' },
     todoAiScope: 'list', // 'list' | 'extended'
+    todoAiImageMode: 'both', // 'both' | 'flatlay' | 'model'
     pairModal: null,
+    models: loadModels(),
     pairedSets: loadPairedSets(),
     dirty: false,
     publishedAt: meta.publishedAt || null,
@@ -292,6 +353,7 @@
       localStorage.removeItem('gg_admin_bundle_cfg');
       localStorage.removeItem('gg_admin_meta_v2');
       localStorage.removeItem('gg_admin_paired_sets_v1');
+      localStorage.removeItem('gg_admin_models_v1');
     } catch (e) {}
     var def = clone(B_DEF);
     ST.bundle = {
@@ -306,8 +368,10 @@
     ST.justSoldOut = (def.justSoldOut || []).slice();
     ST.outfitLooks = clone(def.outfitLooks || {});
     ST.pairedSets = defaultPairedSets();
+    ST.models = defaultModels();
     ST.listFilter = { kw: '', cat: 'all', minPrice: '', maxPrice: '' };
     ST.todoFilter = { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} };
+    ST.modelFilter = { kw: '', gender: 'all', ageGroup: 'all', style: 'all' };
     ST.pairModal = null;
     ST.nav = 'bundles';
     ST.auditTab = 'approved';
@@ -821,15 +885,36 @@
               var marginPct = bundlePrice > 0 ? ((bundlePrice - costTotal) / bundlePrice) * 100 : 0;
               var look = resolveOutfitLook(pids);
               var discLabel = Math.round(rate * 100) / 10;
+              var genImgs = Array.isArray(r.genImages) && r.genImages.length ? r.genImages : ['model'];
+              var hasFlatlay = genImgs.indexOf('flatlay') > -1;
+              var hasModel = genImgs.indexOf('model') > -1;
+              var flatlayItems = pids.slice(0, 4).map(function (id) { return PM[id]; }).filter(Boolean);
+              var flatlayThumb = hasFlatlay
+                ? '<div class="look-box" title="点击放大查看主品摆拍图" data-act="zoom-look" data-url="' + esc(r.flatlayUrl || prodImg(mp)) + '" data-key="摆拍图 · ' + esc(r.code || '') + '">' +
+                    (flatlayItems.length > 1
+                      ? '<div class="flatlay-collage">' + flatlayItems.map(function (fp) { return '<img src="' + esc(prodImg(fp)) + '" alt="">'; }).join('') + '</div>'
+                      : '<img src="' + esc(r.flatlayUrl || prodImg(mp)) + '" alt="摆拍图">') +
+                    '<span class="look-badge">摆拍图</span>' +
+                  '</div>'
+                : '';
+              var modelThumb = hasModel
+                ? '<div class="look-box" title="点击放大查看模特上身图" data-act="zoom-look" data-url="' + esc(r.modelLookUrl || look.url) + '" data-key="模特图 · ' + esc(r.matchedModel ? r.matchedModel.code + ' ' + r.matchedModel.name : look.key) + '">' +
+                    '<img src="' + esc(r.modelLookUrl || look.url) + '" alt="模特图">' +
+                    '<span class="look-badge is-model">模特图</span>' +
+                  '</div>'
+                : '';
 
               return '<tr class="' + (!isPending && !r.enabled ? 'is-off' : '') + '">' +
                 '<td style="white-space:nowrap"><span class="dp-code">' + esc(r.code || 'DP-1000') + '</span></td>' +
 
                 '<td><div class="pg-look-cell">' +
-                  '<img class="pg-look" src="' + esc(look.url) + '" alt="上身效果" data-act="zoom-look" data-url="' + esc(look.url) + '" data-key="' + esc(look.key) + '">' +
+                  '<div class="dual-looks">' + flatlayThumb + modelThumb + '</div>' +
                   '<div style="min-width:0">' +
                     '<div class="pg-look-t">' + esc(r.name) + (!isPending && r.isLive ? ' <span class="tag tag-ok">前台生效</span>' : '') + '</div>' +
                     '<div class="pg-look-s">' + esc(r.tplName || '運動穿搭三件組') + ' · ' + discLabel + ' 折 · ' + esc(r.updatedAt || '刚刚') + '</div>' +
+                    (r.matchedModel
+                      ? '<div class="pg-look-s" style="color:var(--pink);margin-top:2px">模特：' + esc(r.matchedModel.code + ' · ' + (r.matchedModel.region || '台湾') + ' · ' + r.matchedModel.gender + ' · ' + r.matchedModel.ageGroup) + '</div>'
+                      : '') +
                   '</div>' +
                 '</div></td>' +
 
@@ -857,6 +942,11 @@
                   (r.source === 'ai'
                     ? '<span class="tag tag-purple">✨ AI 搭配</span>'
                     : '<span class="tag tag-gray">✋ 手工搭配</span>') +
+                  (hasFlatlay && hasModel
+                    ? '<div style="margin-top:4px"><span class="tag tag-pink">摆拍图 + 模特图</span></div>'
+                    : (hasFlatlay
+                        ? '<div style="margin-top:4px"><span class="tag tag-gray">仅摆拍图</span></div>'
+                        : '')) +
                   (r.styleLabel ? '<div class="pg-look-s" style="margin-top:4px">' + esc(r.styleLabel) + '</div>' : '') +
                 '</td>' +
 
@@ -969,9 +1059,11 @@
     var pendingTotal = ST.pairedSets.filter(function (r) { return r.auditStatus === 'pending'; }).length;
 
     var scope = ST.todoAiScope || 'list';
-    var scopeHint = scope === 'extended'
-      ? '当前范围「扩展搭配库」：列表商品仅作主搭配商品，扩展搭配库商品仅作为附属搭配，生成至「待审核搭配」'
-      : '当前范围「当前列表商品」：主搭配与附属搭配均从当前列表商品中互相匹配，生成至「待审核搭配」';
+    var imgMode = ST.todoAiImageMode || 'both';
+    var scopeHint = (scope === 'extended'
+      ? '当前范围「扩展搭配库」：列表商品仅作主搭配商品，扩展搭配库商品仅作为附属搭配；'
+      : '当前范围「当前列表商品」：主搭配与附属搭配均从当前列表商品中互相匹配；') +
+      (imgMode === 'both' ? '同步生成「摆拍图 + 模特图」至待审核搭配' : imgMode === 'flatlay' ? '仅生成「摆拍图」至待审核搭配' : '仅生成「模特图」至待审核搭配');
 
     return '<div class="stack">' +
       '<div class="todo-banner">' +
@@ -984,6 +1076,12 @@
             '<span class="scope-lbl">搭配范围</span>' +
             '<button type="button" class="scope-pill' + (scope === 'list' ? ' on' : '') + '" data-act="todo-scope" data-v="list">当前列表商品</button>' +
             '<button type="button" class="scope-pill' + (scope === 'extended' ? ' on' : '') + '" data-act="todo-scope" data-v="extended">扩展搭配库</button>' +
+          '</div>' +
+          '<div class="scope-wrap">' +
+            '<span class="scope-lbl">出图模式</span>' +
+            '<button type="button" class="scope-pill' + (imgMode === 'both' ? ' on' : '') + '" data-act="todo-img-mode" data-v="both">摆拍图 + 模特图</button>' +
+            '<button type="button" class="scope-pill' + (imgMode === 'flatlay' ? ' on' : '') + '" data-act="todo-img-mode" data-v="flatlay">仅摆拍图</button>' +
+            '<button type="button" class="scope-pill' + (imgMode === 'model' ? ' on' : '') + '" data-act="todo-img-mode" data-v="model">仅模特图</button>' +
           '</div>' +
           (pendingTotal > 0
             ? '<button class="btn btn-soft" data-act="nav-bundles" data-audit="pending">查看待审核搭配（' + pendingTotal + '）→</button>'
@@ -1190,10 +1288,197 @@
     '</div>';
   }
 
+  var MODEL_STYLES = ['百搭通勤', '商务休闲', '运动街头', '户外机能', '轻运动'];
+  var MODEL_SEASONS = ['春', '夏', '秋', '冬'];
+  var MODEL_AGES = ['18-25岁', '18-29岁', '25-34岁', '25-38岁', '35岁+'];
+  var MODEL_BODIES = ['纤瘦高挑', '标准修身', '匀称标准', '运动健硕', '大码宽松'];
+  var MODEL_TIERS = ['高频老客 · 中高客单', '年轻白领 · 复购主力', '潮流新客 · 偏好大促套装', '户外露营 · 高毛利客群', '全量通用客群'];
+  var MODEL_REGIONS = ['台湾', '中国大陆', '日本', '韩国', '东南亚', '欧美', '全球通用'];
+
+  function renderModelsView() {
+    var f = ST.modelFilter;
+    var kw = (f.kw || '').trim().toLowerCase();
+    var list = ST.models.filter(function (m) {
+      if (f.region && f.region !== 'all' && (m.region || '台湾') !== f.region) return false;
+      if (f.gender !== 'all' && m.gender !== f.gender) return false;
+      if (f.ageGroup !== 'all' && m.ageGroup !== f.ageGroup) return false;
+      if (f.style !== 'all' && (!m.styles || m.styles.indexOf(f.style) < 0)) return false;
+      if (kw) {
+        var hay = [m.code, m.name, m.region || '', m.gender, m.ageGroup, m.size, m.bodyType, m.tier, (m.styles || []).join(' ')].join(' ').toLowerCase();
+        if (hay.indexOf(kw) < 0) return false;
+      }
+      return true;
+    });
+
+    var activeCnt = ST.models.filter(function (m) { return m.enabled; }).length;
+
+    return '<div class="stack">' +
+      '<div class="list-bar">' +
+        '<div class="list-stats">' +
+          '<span class="stat-pill pink">已配置模特 <b>' + ST.models.length + '</b> 位</span>' +
+          '<span class="stat-pill">启用中 <b>' + activeCnt + '</b> 位</span>' +
+        '</div>' +
+        '<div class="list-filters">' +
+          '<select class="sel" data-model-filter="region">' +
+            '<option value="all"' + ((f.region || 'all') === 'all' ? ' selected' : '') + '>全部地区/市场</option>' +
+            MODEL_REGIONS.map(function (rg) {
+              return '<option value="' + esc(rg) + '"' + (f.region === rg ? ' selected' : '') + '>' + esc(rg) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="sel" data-model-filter="gender">' +
+            '<option value="all"' + (f.gender === 'all' ? ' selected' : '') + '>全部受众性别</option>' +
+            '<option value="男"' + (f.gender === '男' ? ' selected' : '') + '>男</option>' +
+            '<option value="女"' + (f.gender === '女' ? ' selected' : '') + '>女</option>' +
+            '<option value="中性"' + (f.gender === '中性' ? ' selected' : '') + '>中性</option>' +
+          '</select>' +
+          '<select class="sel" data-model-filter="ageGroup">' +
+            '<option value="all"' + (f.ageGroup === 'all' ? ' selected' : '') + '>全部年龄段</option>' +
+            MODEL_AGES.map(function (a) {
+              return '<option value="' + esc(a) + '"' + (f.ageGroup === a ? ' selected' : '') + '>' + esc(a) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="sel" data-model-filter="style">' +
+            '<option value="all"' + (f.style === 'all' ? ' selected' : '') + '>全部风格偏好</option>' +
+            MODEL_STYLES.map(function (s) {
+              return '<option value="' + esc(s) + '"' + (f.style === s ? ' selected' : '') + '>' + esc(s) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<input class="inp" id="model_kw" style="width:200px" placeholder="搜索地区 / 模特名 / 客群..." value="' + esc(f.kw) + '">' +
+        '</div>' +
+      '</div>' +
+
+      (list.length
+        ? '<div class="model-grid">' +
+            list.map(function (m) {
+              return '<div class="model-card' + (m.enabled ? '' : ' is-off') + '">' +
+                '<div class="model-photo" data-act="zoom-look" data-url="' + esc(m.photo) + '" data-key="' + esc(m.code + ' · ' + m.name) + '">' +
+                  '<img src="' + esc(m.photo) + '" alt="' + esc(m.name) + '">' +
+                  '<span class="mp-code">' + esc(m.code) + '</span>' +
+                '</div>' +
+                '<div class="model-body">' +
+                  '<div class="model-hd">' +
+                    '<div class="model-title">' +
+                      '<span>' + esc(m.name) + '</span>' +
+                      '<span class="tag tag-purple">' + esc(m.region || '台湾') + '</span>' +
+                      '<span class="tag ' + (m.gender === '女' ? 'tag-pink' : 'tag-gray') + '">' + esc(m.gender) + '模</span>' +
+                    '</div>' +
+                    '<label class="switch"><input type="checkbox"' + (m.enabled ? ' checked' : '') + ' data-model-toggle="' + esc(m.id) + '"><span class="track"></span><span>' + (m.enabled ? '启用' : '停用') + '</span></label>' +
+                  '</div>' +
+                  '<div class="cond-list">' +
+                    '<div class="cond-row"><span class="cond-k">受众条件</span><span class="cond-v">' +
+                      '<span class="tag tag-purple">' + esc(m.region || '台湾') + '市场</span>' +
+                      '<span class="tag tag-gray">' + esc(m.ageGroup) + '</span>' +
+                      '<span class="tag tag-gray">' + esc(m.bodyType) + '</span>' +
+                      '<span class="tag tag-ok">' + esc(m.tier) + '</span>' +
+                    '</span></div>' +
+                    '<div class="cond-row"><span class="cond-k">身材尺码</span><span class="cond-v">' +
+                      '<span>身高 <b>' + esc(m.height) + 'cm</b> · 体重 <b>' + esc(m.weight) + 'kg</b> · 常穿 <b>' + esc(m.size) + '</b></span>' +
+                    '</span></div>' +
+                    '<div class="cond-row"><span class="cond-k">适用风格</span><span class="cond-v">' +
+                      (m.styles || []).map(function (s) { return '<span class="tag tag-pink">' + esc(s) + '</span>'; }).join('') +
+                    '</span></div>' +
+                    '<div class="cond-row"><span class="cond-k">适用季节</span><span class="cond-v">' +
+                      (m.seasons || []).map(function (ss) { return '<span class="tag tag-gray">' + esc(ss) + '</span>'; }).join('') +
+                    '</span></div>' +
+                  '</div>' +
+                  '<div class="model-ft">' +
+                    '<span style="font-size:11px;color:var(--ink-3)">按受众条件自动匹配全身试穿图</span>' +
+                    '<div class="pg-ops">' +
+                      '<button class="btn btn-soft btn-xs" data-act="edit-model" data-id="' + esc(m.id) + '">编辑受众条件</button>' +
+                      '<button class="btn btn-ghost btn-xs" style="color:var(--danger)" data-act="del-model" data-id="' + esc(m.id) + '">删除</button>' +
+                    '</div>' +
+                  '</div>' +
+                '</div>' +
+              '</div>';
+            }).join('') +
+          '</div>'
+        : '<div class="card"><div class="card-bd" style="text-align:center;padding:42px 20px">' +
+            '<div style="font-size:14px;font-weight:700;color:var(--ink);margin-bottom:6px">未找到符合受众条件的模特</div>' +
+            '<div style="font-size:12px;color:var(--ink-3);margin-bottom:14px">试试清空筛选条件或点击右上角「＋ 新增模特」</div>' +
+            '<button class="btn btn-primary" data-act="open-model-modal">＋ 新增模特</button>' +
+          '</div></div>') +
+    '</div>';
+  }
+
+  function openModelModal(modelId) {
+    var m = modelId ? ST.models.filter(function (x) { return x.id === modelId; })[0] : null;
+    var isEdit = !!m;
+    var cur = m || {
+      id: '', code: nextModelCode(), name: '',
+      photo: '../image/outfits/outfit_249800_250105_250151.jpg',
+      region: '台湾', gender: '女', ageGroup: '25-34岁', height: 166, weight: 52, size: 'M / 37',
+      bodyType: '标准修身', tier: '年轻白领 · 复购主力',
+      styles: ['百搭通勤'], seasons: ['春', '秋'], enabled: true
+    };
+    var lookOpts = Object.keys(ST.outfitLooks || {}).map(function (k) {
+      return { label: k, url: ST.outfitLooks[k] };
+    });
+
+    openModal(
+      '<div class="modal-hd"><h3>' + (isEdit ? '编辑模特与受众条件 · ' + esc(cur.code) : '新增模特（定义受众条件）') + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="modal-bd stack" style="gap:12px">' +
+        '<input type="hidden" id="md_id" value="' + esc(cur.id) + '">' +
+        '<div class="form-grid-3">' +
+          '<div class="field"><label>模特名称</label><input class="inp" id="md_name" placeholder="如：台北轻熟通勤女模 · Annie" value="' + esc(cur.name) + '"></div>' +
+          '<div class="field"><label>受众地区 / 市场</label><select class="sel" id="md_region">' +
+            MODEL_REGIONS.map(function (rg) { return '<option value="' + esc(rg) + '"' + ((cur.region || '台湾') === rg ? ' selected' : '') + '>' + esc(rg) + '</option>'; }).join('') +
+          '</select></div>' +
+          '<div class="field"><label>受众性别</label><select class="sel" id="md_gender">' +
+            ['男', '女', '中性'].map(function (g) { return '<option value="' + g + '"' + (cur.gender === g ? ' selected' : '') + '>' + g + '</option>'; }).join('') +
+          '</select></div>' +
+        '</div>' +
+
+        '<div class="form-grid-3">' +
+          '<div class="field"><label>受众年龄段</label><select class="sel" id="md_age">' +
+            MODEL_AGES.map(function (a) { return '<option value="' + esc(a) + '"' + (cur.ageGroup === a ? ' selected' : '') + '>' + esc(a) + '</option>'; }).join('') +
+          '</select></div>' +
+          '<div class="field"><label>受众体型</label><select class="sel" id="md_body">' +
+            MODEL_BODIES.map(function (b) { return '<option value="' + esc(b) + '"' + (cur.bodyType === b ? ' selected' : '') + '>' + esc(b) + '</option>'; }).join('') +
+          '</select></div>' +
+          '<div class="field"><label>身高 (cm) / 体重 (kg)</label>' +
+            '<div style="display:flex;gap:6px">' +
+              '<input class="inp" id="md_h" type="number" value="' + esc(cur.height) + '" placeholder="身高">' +
+              '<input class="inp" id="md_w" type="number" value="' + esc(cur.weight) + '" placeholder="体重">' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="form-grid-3">' +
+          '<div class="field"><label>常穿尺码（服装 / 鞋）</label><input class="inp" id="md_size" value="' + esc(cur.size) + '" placeholder="如：M / 37"></div>' +
+          '<div class="field"><label>目标客群层级</label><select class="sel" id="md_tier">' +
+            MODEL_TIERS.map(function (t) { return '<option value="' + esc(t) + '"' + (cur.tier === t ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') +
+          '</select></div>' +
+          '<div class="field"><label>参考形象图</label><select class="sel" id="md_photo">' +
+            lookOpts.map(function (lo) { return '<option value="' + esc(lo.url) + '"' + (cur.photo === lo.url ? ' selected' : '') + '>' + esc(lo.label) + '</option>'; }).join('') +
+          '</select></div>' +
+        '</div>' +
+
+        '<div class="field"><label>适用穿搭风格（多选）</label><div class="pill-checks">' +
+          MODEL_STYLES.map(function (s) {
+            var chk = (cur.styles || []).indexOf(s) > -1;
+            return '<label class="pill-chk"><input type="checkbox" name="md_styles" value="' + esc(s) + '"' + (chk ? ' checked' : '') + '><span>' + esc(s) + '</span></label>';
+          }).join('') +
+        '</div></div>' +
+
+        '<div class="field"><label>适用季节（多选）</label><div class="pill-checks">' +
+          MODEL_SEASONS.map(function (ss) {
+            var chk = (cur.seasons || []).indexOf(ss) > -1;
+            return '<label class="pill-chk"><input type="checkbox" name="md_seasons" value="' + esc(ss) + '"' + (chk ? ' checked' : '') + '><span>' + esc(ss) + '</span></label>';
+          }).join('') +
+        '</div></div>' +
+      '</div>' +
+      '<div class="modal-ft">' +
+        '<button class="btn btn-ghost" data-act="close-modal">取消</button>' +
+        '<button class="btn btn-primary" data-act="save-model">保存模特受众定义</button>' +
+      '</div>'
+    );
+  }
+
   function render() {
     var isTodo = ST.nav === 'todo';
-    var isCreate = !isTodo && ST.view === 'create';
-    var isPickMain = !isTodo && ST.view === 'pick-main';
+    var isModels = ST.nav === 'models';
+    var isCreate = !isTodo && !isModels && ST.view === 'create';
+    var isPickMain = !isTodo && !isModels && ST.view === 'pick-main';
     var combo = isCreate ? computePreviewCombo() : null;
     var pendingCount = ST.pairedSets.filter(function (r) { return r.auditStatus === 'pending' && PM[r.mainPid]; }).length;
     var syncPill = ST.dirty
@@ -1201,7 +1486,18 @@
       : '<span class="sync-pill"><i></i>' + (ST.publishedAt ? '已于 ' + ST.publishedAt + ' 同步前台' : '与前台默认配置一致') + '</span>';
 
     var topLeft, topRight, bodyHtml;
-    if (isTodo) {
+    if (isModels) {
+      topLeft = '<div class="adm-top-l">' +
+        '<h1>模特管理</h1>' +
+        '<p>按受众性别、年龄段、身高体型、穿搭风格与客群层级定义模特档案，供 AI 搭配自动匹配全身试穿效果图</p>' +
+      '</div>';
+      topRight = '<div class="adm-top-r">' +
+        syncPill +
+        '<a class="btn btn-soft" href="../shop/index.html#/cart?demo=basic" target="_blank">打开前台原型 ↗</a>' +
+        '<button class="btn btn-primary" data-act="open-model-modal">＋ 新增模特</button>' +
+      '</div>';
+      bodyHtml = renderModelsView();
+    } else if (isTodo) {
       topLeft = '<div class="adm-top-l">' +
         '<h1>待搭配商品</h1>' +
         '<p>列出所有参与本次搭配的商品，支持单品独立选择搭配商品库或 AI 一键搭配列表商品，生成至「待审核搭配」</p>' +
@@ -1273,15 +1569,18 @@
       '<aside class="adm-side">' +
         '<div class="adm-brand"><img src="../image/logo-72.png" alt=""><div><div class="bt1">逛逛运动 · 搭配后台</div><div class="bt2">老客套装运营台</div></div></div>' +
         '<nav class="adm-nav">' +
-          '<button class="adm-nav-item' + (!isTodo && ST.auditTab === 'approved' ? ' on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
+          '<button class="adm-nav-item' + (!isTodo && !isModels && ST.auditTab === 'approved' ? ' on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
             '<span class="ico">✨</span><span>套装搭配管理</span>' +
           '</button>' +
-          '<button class="adm-sub-item' + (!isTodo && ST.auditTab === 'pending' ? ' on' : '') + '" data-act="nav-bundles" data-audit="pending">' +
+          '<button class="adm-sub-item' + (!isTodo && !isModels && ST.auditTab === 'pending' ? ' on' : '') + '" data-act="nav-bundles" data-audit="pending">' +
             '<span>↳ 待审核搭配</span>' +
             (pendingCount > 0 ? '<span class="adm-nav-badge">' + pendingCount + '</span>' : '') +
           '</button>' +
           '<button class="adm-nav-item' + (isTodo ? ' on' : '') + '" data-act="nav-todo">' +
             '<span class="ico">🧩</span><span>待搭配商品</span><span class="adm-nav-badge">' + D.products.length + '</span>' +
+          '</button>' +
+          '<button class="adm-nav-item' + (isModels ? ' on' : '') + '" data-act="nav-models">' +
+            '<span class="ico">💃</span><span>模特管理</span><span class="adm-nav-badge">' + ST.models.length + '</span>' +
           '</button>' +
         '</nav>' +
         '<div class="adm-side-foot">' +
@@ -1297,7 +1596,23 @@
     '</div>';
   }
 
-  function buildAiPairForProduct(mainPid, scope, listPids) {
+  function pickModelForProduct(mainPid) {
+    var active = ST.models.filter(function (m) { return m.enabled; });
+    if (!active.length) active = ST.models.slice();
+    if (!active.length) return null;
+    var mp = PM[mainPid];
+    var title = mp ? mp.title : '';
+    var wantFemale = /女|裙|淑女/.test(title);
+    var wantMale = /男/.test(title);
+    var matched = active.filter(function (m) {
+      if (wantFemale) return m.gender === '女';
+      if (wantMale) return m.gender === '男';
+      return true;
+    });
+    return (matched[0] || active[0]);
+  }
+
+  function buildAiPairForProduct(mainPid, scope, listPids, imageMode) {
     var mp = PM[mainPid];
     if (!mp) return null;
     var cat = catOf(mainPid);
@@ -1331,6 +1646,11 @@
       matchPids = matchPids.filter(function (id) { return id !== mainPid && PM[id]; });
     }
     if (!matchPids.length) return null;
+    var mode = imageMode || ST.todoAiImageMode || 'both';
+    var genImages = mode === 'both' ? ['flatlay', 'model'] : (mode === 'flatlay' ? ['flatlay'] : ['model']);
+    var pids = [mainPid].concat(matchPids);
+    var look = resolveOutfitLook(pids);
+    var mod = pickModelForProduct(mainPid);
     return {
       id: 'ps_' + mainPid + '_' + matchPids.join('_') + '_' + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5),
       code: nextPairCode(),
@@ -1341,6 +1661,10 @@
       tplName: ST.bundle.name,
       rate: ST.bundle.rate,
       source: 'ai',
+      genImages: genImages,
+      flatlayUrl: prodImg(mp),
+      modelLookUrl: (mod && mod.photo) ? mod.photo : look.url,
+      matchedModel: mod ? { code: mod.code, name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
       styleLabel: scope === 'extended' ? 'AI 一键搭配 · 扩展搭配库' : 'AI 一键搭配 · 当前列表',
       enabled: true,
       isLive: false,
@@ -1434,6 +1758,62 @@
         render();
         window.scrollTo(0, 0);
         break;
+      case 'nav-models':
+        ST.nav = 'models';
+        render();
+        window.scrollTo(0, 0);
+        break;
+      case 'open-model-modal':
+        openModelModal(null);
+        break;
+      case 'edit-model':
+        openModelModal(recId);
+        break;
+      case 'del-model':
+        ST.models = ST.models.filter(function (x) { return x.id !== recId; });
+        saveModels();
+        render();
+        toast('已删除该模特档案');
+        break;
+      case 'save-model':
+        var mdId = document.getElementById('md_id').value;
+        var mdName = document.getElementById('md_name').value.trim();
+        if (!mdName) { toast('请填写模特名称 / 昵称'); break; }
+        var mdStyles = Array.prototype.slice.call(document.querySelectorAll('input[name="md_styles"]:checked')).map(function (c) { return c.value; });
+        var mdSeasons = Array.prototype.slice.call(document.querySelectorAll('input[name="md_seasons"]:checked')).map(function (c) { return c.value; });
+        var mdPayload = {
+          name: mdName,
+          region: document.getElementById('md_region').value,
+          gender: document.getElementById('md_gender').value,
+          ageGroup: document.getElementById('md_age').value,
+          bodyType: document.getElementById('md_body').value,
+          height: +document.getElementById('md_h').value || 170,
+          weight: +document.getElementById('md_w').value || 55,
+          size: document.getElementById('md_size').value,
+          tier: document.getElementById('md_tier').value,
+          photo: document.getElementById('md_photo').value.trim() || '../image/outfits/outfit_249800_250105_250151.jpg',
+          styles: mdStyles.length ? mdStyles : ['日常休闲'],
+          seasons: mdSeasons.length ? mdSeasons : ['秋']
+        };
+        if (mdId) {
+          var existMd = ST.models.filter(function (x) { return x.id === mdId; })[0];
+          if (existMd) {
+            Object.keys(mdPayload).forEach(function (k) { existMd[k] = mdPayload[k]; });
+          }
+          toast('已更新模特受众定义「' + mdName + '」');
+        } else {
+          var newMd = Object.assign({
+            id: 'mod_' + Date.now(),
+            code: nextModelCode(),
+            enabled: true
+          }, mdPayload);
+          ST.models.unshift(newMd);
+          toast('已新增模特档案「' + newMd.code + ' · ' + mdName + '」');
+        }
+        saveModels();
+        closeModal();
+        render();
+        break;
       case 'switch-audit':
         ST.auditTab = v === 'pending' ? 'pending' : 'approved';
         render();
@@ -1526,18 +1906,17 @@
         ST.todoAiScope = v === 'extended' ? 'extended' : 'list';
         render();
         break;
+      case 'todo-img-mode':
+        ST.todoAiImageMode = (v === 'flatlay' || v === 'model') ? v : 'both';
+        render();
+        break;
       case 'ai-batch-todo':
-        var kwT = ST.todoFilter.kw || '';
-        var catT = ST.todoFilter.cat || 'all';
-        var curList = D.products.filter(function (p) {
-          if (catT !== 'all' && catOf(p.id) !== catT) return false;
-          var hay = String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + catOf(p.id);
-          return matchMultiIdsOrText([p.id], hay, kwT);
-        });
+        var curList = filteredTodoProducts();
         var checkedMap = ST.todoFilter.checked || {};
         var checkedProds = curList.filter(function (p) { return !!checkedMap[p.id]; });
         var targets = checkedProds.length ? checkedProds : curList;
         var scope = ST.todoAiScope || 'list';
+        var imgMode = ST.todoAiImageMode || 'both';
         var listPids = curList.map(function (p) { return p.id; });
         if (!targets.length) { toast('当前列表没有可搭配的商品'); break; }
         if (scope === 'list' && listPids.length < 2) {
@@ -1546,7 +1925,7 @@
         }
         var created = 0;
         targets.forEach(function (p) {
-          var rec = buildAiPairForProduct(p.id, scope, listPids);
+          var rec = buildAiPairForProduct(p.id, scope, listPids, imgMode);
           if (rec) {
             ST.pairedSets.unshift(rec);
             created++;
@@ -1555,7 +1934,8 @@
         ST.todoFilter.checked = {};
         savePairedSets();
         render();
-        toast('AI（' + (scope === 'extended' ? '扩展搭配库' : '当前列表商品') + '）已为 ' + created + ' 款商品生成搭配至「待审核搭配」');
+        var modeLbl = imgMode === 'both' ? '摆拍图 + 模特图' : (imgMode === 'flatlay' ? '摆拍图' : '模特图');
+        toast('AI（' + (scope === 'extended' ? '扩展搭配库' : '当前列表商品') + ' · ' + modeLbl + '）已为 ' + created + ' 款商品生成搭配至「待审核搭配」');
         break;
       case 'open-create':
         ST.nav = 'bundles';
@@ -1759,6 +2139,14 @@
       if (ntk) { ntk.focus(); ntk.setSelectionRange(tv.length, tv.length); }
       return;
     }
+    if (t.id === 'model_kw') {
+      var mv = t.value;
+      ST.modelFilter.kw = mv;
+      render();
+      var nmk = document.getElementById('model_kw');
+      if (nmk) { nmk.focus(); nmk.setSelectionRange(mv.length, mv.length); }
+      return;
+    }
     if (t.id === 'pm_kw') {
       if (ST.pairModal) {
         var pv = t.value;
@@ -1792,6 +2180,23 @@
       var fk = t.getAttribute('data-list-filter');
       ST.listFilter[fk] = t.value;
       render();
+      return;
+    }
+    if (t.hasAttribute('data-model-filter')) {
+      var mfk = t.getAttribute('data-model-filter');
+      ST.modelFilter[mfk] = t.value;
+      render();
+      return;
+    }
+    if (t.hasAttribute('data-model-toggle')) {
+      var mid = t.getAttribute('data-model-toggle');
+      var mrec = ST.models.filter(function (x) { return x.id === mid; })[0];
+      if (mrec) {
+        mrec.enabled = t.checked;
+        saveModels();
+        render();
+        toast(mrec.enabled ? '已启用模特「' + mrec.name + '」' : '已停用模特「' + mrec.name + '」');
+      }
       return;
     }
     if (t.hasAttribute('data-todo-filter')) {

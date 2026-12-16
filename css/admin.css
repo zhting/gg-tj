@@ -706,6 +706,68 @@ img { display: block; max-width: 100%; }
 }
 .pick-card.on .pick-chk { background: var(--pink); border-color: var(--pink); }
 
+/* 模特管理页 */
+.model-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+}
+.model-card {
+  display: flex; gap: 14px; padding: 14px;
+  background: #fff; border: 1px solid var(--line); border-radius: 11px;
+  box-shadow: 0 1px 4px rgba(15,23,42,.03); transition: border-color .14s;
+}
+.model-card:hover { border-color: #cbd5e1; }
+.model-card.is-off { opacity: .66; }
+.model-photo {
+  position: relative; width: 116px; height: 154px; flex-shrink: 0;
+  border-radius: 9px; overflow: hidden; background: #ececec;
+  border: 1px solid var(--line); cursor: pointer;
+}
+.model-photo img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+.model-photo .mp-code {
+  position: absolute; left: 6px; top: 6px;
+  padding: 2px 6px; border-radius: 5px;
+  background: rgba(24,28,37,.78); color: #fff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px; font-weight: 700;
+}
+.model-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.model-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.model-title { font-size: 15px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cond-list { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--ink-2); }
+.cond-row { display: flex; align-items: flex-start; gap: 6px; }
+.cond-k { color: var(--ink-3); width: 62px; flex-shrink: 0; font-size: 11.5px; }
+.cond-v { flex: 1; min-width: 0; display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.model-ft {
+  margin-top: auto; padding-top: 8px; border-top: 1px solid #f1f5f9;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.pill-checks { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill-chk {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--line); background: #fff;
+  font-size: 12px; color: var(--ink-2); cursor: pointer;
+}
+.pill-chk input { accent-color: var(--pink); }
+.dual-looks { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.look-box {
+  position: relative; width: 46px; height: 60px; border-radius: 8px; overflow: hidden;
+  border: 1px solid var(--line); background: #f3f4f6; cursor: pointer; flex-shrink: 0;
+}
+.look-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.look-badge {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  background: rgba(17, 24, 39, .78); color: #fff;
+  font-size: 9px; font-weight: 700; text-align: center; line-height: 15px;
+}
+.look-badge.is-model { background: rgba(230, 0, 126, .88); }
+.flatlay-collage {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px;
+  width: 100%; height: 100%; background: #e5e7eb;
+}
+.flatlay-collage img { width: 100%; height: 100%; object-fit: cover; display: block; }
+@media (max-width: 1020px) { .model-grid { grid-template-columns: 1fr; } }
+
 @media (max-width: 1120px) {
   .grid-2 { grid-template-columns: 1fr; }
   .phone-wrap { position: static; max-width: 390px; }
