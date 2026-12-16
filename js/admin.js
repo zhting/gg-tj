@@ -126,6 +126,7 @@
     listFilter: { kw: '', cat: 'all' },
     libFilter: { kw: '', cat: 'all' },
     todoFilter: { kw: '', cat: 'all', checked: {} },
+    todoAiScope: 'list', // 'list' | 'extended'
     pairModal: null,
     pairedSets: loadPairedSets(),
     dirty: false,
@@ -907,13 +908,23 @@
     var allChecked = list.length > 0 && checkedIds.length === list.length;
     var pendingTotal = ST.pairedSets.filter(function (r) { return r.auditStatus === 'pending'; }).length;
 
+    var scope = ST.todoAiScope || 'list';
+    var scopeHint = scope === 'extended'
+      ? '当前范围「扩展搭配库」：列表商品仅作主搭配商品，扩展搭配库商品仅作为附属搭配，生成至「待审核搭配」'
+      : '当前范围「当前列表商品」：主搭配与附属搭配均从当前列表商品中互相匹配，生成至「待审核搭配」';
+
     return '<div class="stack">' +
       '<div class="todo-banner">' +
         '<div>' +
           '<h2>参与本次搭配的商品（共 ' + D.products.length + ' 款）</h2>' +
-          '<p>可点击每行「＋ 单独搭配」打开搭配商品库选品，或使用右侧 AI 一键搭配列表商品，生成的搭配方案将进入「套装搭配管理 → 待审核搭配」</p>' +
+          '<p>' + scopeHint + '</p>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+          '<div class="scope-wrap">' +
+            '<span class="scope-lbl">搭配范围</span>' +
+            '<button type="button" class="scope-pill' + (scope === 'list' ? ' on' : '') + '" data-act="todo-scope" data-v="list">当前列表商品</button>' +
+            '<button type="button" class="scope-pill' + (scope === 'extended' ? ' on' : '') + '" data-act="todo-scope" data-v="extended">扩展搭配库</button>' +
+          '</div>' +
           (pendingTotal > 0
             ? '<button class="btn btn-soft" data-act="nav-bundles" data-audit="pending">查看待审核搭配（' + pendingTotal + '）→</button>'
             : '') +
@@ -1209,19 +1220,40 @@
     '</div>';
   }
 
-  function buildAiPairForProduct(mainPid) {
+  function buildAiPairForProduct(mainPid, scope, listPids) {
     var mp = PM[mainPid];
     if (!mp) return null;
     var cat = catOf(mainPid);
-    var matchPids;
-    if (cat === '服裝') {
-      matchPids = [mainPid === 250151 ? 250105 : 250151, 249800];
-    } else if (cat === '運動鞋') {
-      matchPids = [250151, 250105];
+    var matchPids = [];
+    if (scope === 'list') {
+      var pool = (listPids || []).filter(function (id) { return id !== mainPid && PM[id]; });
+      if (!pool.length) return null;
+      var diffCat = pool.filter(function (id) { return catOf(id) !== cat; });
+      var sameCat = pool.filter(function (id) { return catOf(id) === cat; });
+      var picked = [];
+      var seenCats = {};
+      diffCat.forEach(function (id) {
+        var c = catOf(id);
+        if (picked.length < 2 && !seenCats[c]) {
+          picked.push(id);
+          seenCats[c] = true;
+        }
+      });
+      diffCat.concat(sameCat).forEach(function (id) {
+        if (picked.length < 2 && picked.indexOf(id) < 0) picked.push(id);
+      });
+      matchPids = picked;
     } else {
-      matchPids = [250151, 249800];
+      if (cat === '服裝') {
+        matchPids = [mainPid === 250151 ? 250105 : 250151, 249800];
+      } else if (cat === '運動鞋') {
+        matchPids = [250151, 250105];
+      } else {
+        matchPids = [250151, 249800];
+      }
+      matchPids = matchPids.filter(function (id) { return id !== mainPid && PM[id]; });
     }
-    matchPids = matchPids.filter(function (id) { return id !== mainPid && PM[id]; });
+    if (!matchPids.length) return null;
     return {
       id: 'ps_' + mainPid + '_' + matchPids.join('_') + '_' + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5),
       code: nextPairCode(),
@@ -1232,7 +1264,7 @@
       tplName: ST.bundle.name,
       rate: ST.bundle.rate,
       source: 'ai',
-      styleLabel: 'AI 一键搭配',
+      styleLabel: scope === 'extended' ? 'AI 一键搭配 · 扩展搭配库' : 'AI 一键搭配 · 当前列表',
       enabled: true,
       isLive: false,
       updatedAt: nowTimeLabel()
@@ -1413,6 +1445,10 @@
         render();
         toast('已生成搭配 ' + newRec.code + ' 至「套装搭配管理 → 待审核搭配」');
         break;
+      case 'todo-scope':
+        ST.todoAiScope = v === 'extended' ? 'extended' : 'list';
+        render();
+        break;
       case 'ai-batch-todo':
         var kwT = ST.todoFilter.kw || '';
         var catT = ST.todoFilter.cat || 'all';
@@ -1424,10 +1460,16 @@
         var checkedMap = ST.todoFilter.checked || {};
         var checkedProds = curList.filter(function (p) { return !!checkedMap[p.id]; });
         var targets = checkedProds.length ? checkedProds : curList;
+        var scope = ST.todoAiScope || 'list';
+        var listPids = curList.map(function (p) { return p.id; });
         if (!targets.length) { toast('当前列表没有可搭配的商品'); break; }
+        if (scope === 'list' && listPids.length < 2) {
+          toast('「当前列表商品」至少需要 2 款商品才能互相搭配，请放宽筛选或切换为「扩展搭配库」');
+          break;
+        }
         var created = 0;
         targets.forEach(function (p) {
-          var rec = buildAiPairForProduct(p.id);
+          var rec = buildAiPairForProduct(p.id, scope, listPids);
           if (rec) {
             ST.pairedSets.unshift(rec);
             created++;
@@ -1436,7 +1478,7 @@
         ST.todoFilter.checked = {};
         savePairedSets();
         render();
-        toast('AI 已为 ' + created + ' 款商品一键生成搭配至「待审核搭配」');
+        toast('AI（' + (scope === 'extended' ? '扩展搭配库' : '当前列表商品') + '）已为 ' + created + ' 款商品生成搭配至「待审核搭配」');
         break;
       case 'open-create':
         ST.nav = 'bundles';
