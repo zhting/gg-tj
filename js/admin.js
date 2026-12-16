@@ -139,7 +139,7 @@
     draftName: '',
     draftSource: 'ai',
     draftStyleLabel: '百搭通勤',
-    listFilter: { kw: '', cat: 'all' },
+    listFilter: { kw: '', cat: 'all', minPrice: '', maxPrice: '' },
     libFilter: { kw: '', cat: 'all' },
     todoFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} },
     todoAiScope: 'list', // 'list' | 'extended'
@@ -306,7 +306,7 @@
     ST.justSoldOut = (def.justSoldOut || []).slice();
     ST.outfitLooks = clone(def.outfitLooks || {});
     ST.pairedSets = defaultPairedSets();
-    ST.listFilter = { kw: '', cat: 'all' };
+    ST.listFilter = { kw: '', cat: 'all', minPrice: '', maxPrice: '' };
     ST.todoFilter = { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} };
     ST.pairModal = null;
     ST.nav = 'bundles';
@@ -743,10 +743,24 @@
     return textHay.toLowerCase().indexOf(q.toLowerCase()) > -1;
   }
 
+  function pairBundlePrice(r) {
+    var mp = PM[r.mainPid];
+    if (!mp) return 0;
+    var listTotal = (mp.minPrice || listPrice(mp)) + r.matchPids.reduce(function (sum, id) {
+      return sum + (PM[id] ? listPrice(PM[id]) : 0);
+    }, 0);
+    var rate = typeof r.rate === 'number' ? r.rate : 0.8;
+    return Math.round(listTotal * rate / 10) * 10;
+  }
+
   function renderBundlesListView() {
     var isPending = ST.auditTab === 'pending';
     var kw = ST.listFilter.kw || '';
     var cat = ST.listFilter.cat || 'all';
+    var minPStr = ST.listFilter.minPrice || '';
+    var maxPStr = ST.listFilter.maxPrice || '';
+    var minP = minPStr !== '' && !isNaN(Number(minPStr)) ? Number(minPStr) : null;
+    var maxP = maxPStr !== '' && !isNaN(Number(maxPStr)) ? Number(maxPStr) : null;
     var cats = allCategories();
 
     var approvedCount = 0;
@@ -766,6 +780,9 @@
         var hasCat = pids.some(function (id) { return catOf(id) === cat; });
         if (!hasCat) return false;
       }
+      var bp = pairBundlePrice(r);
+      if (minP !== null && bp < minP) return false;
+      if (maxP !== null && bp > maxP) return false;
       var mp = PM[r.mainPid];
       var textHay = [
         r.code || '',
@@ -865,9 +882,9 @@
         '</table></div></div>'
       : '<div class="card"><div class="card-bd" style="text-align:center;padding:42px 20px">' +
           '<div style="font-size:14px;font-weight:700;color:var(--ink);margin-bottom:6px">' + (isPending ? '暂无符合条件的待审核搭配' : '暂无符合条件的已审核搭配方案') + '</div>' +
-          '<div style="font-size:12px;color:var(--ink-3);margin-bottom:14px">' + (isPending ? '可在左侧「待搭配商品」中单独搭配或使用 AI 一键搭配生成' : '试试切换品类或清空商品ID搜索条件') + '</div>' +
+          '<div style="font-size:12px;color:var(--ink-3);margin-bottom:14px">' + (isPending ? '可在左侧「待搭配商品」中单独搭配或使用 AI 一键搭配生成，或重置筛选条件' : '试试切换品类、价格范围或清空商品ID搜索条件') + '</div>' +
           '<div style="display:inline-flex;gap:8px">' +
-            (kw || cat !== 'all' ? '<button class="btn btn-soft" data-act="clear-filter">重置筛选条件</button>' : '') +
+            (kw || cat !== 'all' || minP !== null || maxP !== null ? '<button class="btn btn-soft" data-act="clear-filter">重置筛选条件</button>' : '') +
             (isPending ? '<button class="btn btn-primary" data-act="nav-todo">前往待搭配商品 →</button>' : '') +
           '</div>' +
         '</div></div>';
@@ -886,7 +903,7 @@
       '<div class="list-bar">' +
         '<div class="list-stats">' +
           '<span class="stat-pill pink">' + (isPending ? '待审核' : '已审核') + ' <b>' + rows.length + '</b> 套</span>' +
-          '<span class="stat-pill">支持按品类筛选与多商品 ID 查询</span>' +
+          '<span class="stat-pill">支持品类、价格范围与多ID查询</span>' +
         '</div>' +
         '<div class="list-filters">' +
           '<select class="sel" data-list-filter="cat">' +
@@ -894,7 +911,13 @@
               return '<option value="' + esc(c) + '"' + (cat === c ? ' selected' : '') + '>' + (c === 'all' ? '全部品类' : esc(c)) + '</option>';
             }).join('') +
           '</select>' +
-          '<input class="inp" id="list_kw" style="width:310px" placeholder="按商品ID查询（多ID用逗号/空格分隔，如 250151, 250358）或编号..." value="' + esc(kw) + '">' +
+          '<div style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--ink-2)">' +
+            '<span>套装价 NT$</span>' +
+            '<input class="inp" id="list_min_p" type="number" min="0" style="width:86px" placeholder="最低价" value="' + esc(minPStr) + '">' +
+            '<span>-</span>' +
+            '<input class="inp" id="list_max_p" type="number" min="0" style="width:86px" placeholder="最高价" value="' + esc(maxPStr) + '">' +
+          '</div>' +
+          '<input class="inp" id="list_kw" style="width:270px" placeholder="按商品ID（多ID逗号/空格分隔）或编号..." value="' + esc(kw) + '">' +
         '</div>' +
       '</div>' +
       tableHtml +
@@ -1599,7 +1622,7 @@
         toast('已删除该条搭配记录');
         break;
       case 'clear-filter':
-        ST.listFilter = { kw: '', cat: 'all' };
+        ST.listFilter = { kw: '', cat: 'all', minPrice: '', maxPrice: '' };
         render();
         break;
       case 'mode': ST.mode = v; render(); break;
@@ -1709,6 +1732,15 @@
       render();
       var nli = document.getElementById('list_kw');
       if (nli) { nli.focus(); nli.setSelectionRange(lv.length, lv.length); }
+      return;
+    }
+    if (t.id === 'list_min_p' || t.id === 'list_max_p') {
+      var pvKey = t.id === 'list_min_p' ? 'minPrice' : 'maxPrice';
+      ST.listFilter[pvKey] = t.value;
+      var curId = t.id;
+      render();
+      var npEl = document.getElementById(curId);
+      if (npEl) npEl.focus();
       return;
     }
     if (t.id === 'lib_kw') {
