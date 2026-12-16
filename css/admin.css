@@ -70,15 +70,46 @@ img { display: block; max-width: 100%; }
   gap: 10px;
   padding: 10px 12px;
   border-radius: 9px;
-  background: var(--pink-grad);
-  color: #fff;
+  background: transparent;
+  color: #cbd5e1;
   font-size: 13px;
   font-weight: 600;
-  box-shadow: 0 4px 12px rgba(253,32,88,.28);
   width: 100%;
   text-align: left;
+  transition: all .14s;
 }
-.adm-nav-item .ico { width: 18px; text-align: center; font-size: 14px; }
+.adm-nav-item:hover { background: rgba(255,255,255,.07); color: #fff; }
+.adm-nav-item.on {
+  background: var(--pink-grad);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(253,32,88,.28);
+}
+.adm-nav-item .ico { width: 18px; text-align: center; font-size: 14px; flex-shrink: 0; }
+.adm-nav-badge {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(253,32,88,.22);
+  color: #fda4af;
+}
+.adm-nav-item.on .adm-nav-badge { background: rgba(255,255,255,.24); color: #fff; }
+.adm-sub-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px 7px 36px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+  width: 100%;
+  text-align: left;
+  transition: all .14s;
+}
+.adm-sub-item:hover { background: rgba(255,255,255,.06); color: #fff; }
+.adm-sub-item.on { background: rgba(253,32,88,.18); color: #fff; }
 
 .adm-side-foot {
   padding: 12px 14px 16px;
@@ -597,6 +628,63 @@ img { display: block; max-width: 100%; }
 
 .pg-tbl .switch { white-space: nowrap; }
 .pg-ops { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; white-space: nowrap; }
+
+/* 套装搭配管理子页切换（已审核 / 待审核搭配） */
+.sub-tabs {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px; border-radius: 10px;
+  background: #fff; border: 1px solid var(--line);
+}
+.sub-tab {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 14px; border-radius: 7px;
+  font-size: 13px; font-weight: 600; color: var(--ink-2);
+  transition: all .14s;
+}
+.sub-tab:hover { color: var(--ink); background: #f8fafc; }
+.sub-tab.on { background: var(--pink-soft); color: var(--pink); }
+.sub-tab .cnt {
+  padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: #f1f5f9; color: var(--ink-2);
+}
+.sub-tab.on .cnt { background: var(--pink); color: #fff; }
+
+.dp-code {
+  display: inline-flex; align-items: center;
+  padding: 2px 7px; border-radius: 5px;
+  background: #f1f5f9; border: 1px solid #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px; font-weight: 700; color: #334155;
+}
+
+/* 待搭配商品页 & 单独选择搭配商品库 */
+.todo-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  padding: 14px 18px; border-radius: 11px;
+  background: linear-gradient(135deg, #f5f3ff 0%, #fff1f5 100%);
+  border: 1px solid #e9d5ff;
+}
+.todo-banner h2 { font-size: 14px; font-weight: 700; color: var(--ink); }
+.todo-banner p { font-size: 12px; color: var(--ink-2); margin-top: 2px; }
+
+.pick-card {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 11px; border-radius: 9px;
+  border: 1.5px solid var(--line); background: #fff;
+  cursor: pointer; transition: all .12s; text-align: left;
+}
+.pick-card:hover { border-color: #cbd5e1; background: #fafbfd; }
+.pick-card.on { border-color: var(--pink); background: var(--pink-soft); }
+.pick-card img { width: 42px; height: 42px; border-radius: 7px; object-fit: cover; flex-shrink: 0; border: 1px solid var(--line); }
+.pick-card-info { flex: 1; min-width: 0; }
+.pick-card-t { font-size: 12px; font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pick-card-s { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
+.pick-chk {
+  width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid #cbd5e1;
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  font-size: 11px; font-weight: 700; color: #fff; background: #fff;
+}
+.pick-card.on .pick-chk { background: var(--pink); border-color: var(--pink); }
 
 @media (max-width: 1120px) {
   .grid-2 { grid-template-columns: 1fr; }
