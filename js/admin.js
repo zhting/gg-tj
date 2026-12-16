@@ -186,10 +186,30 @@
     return 'M-' + (next < 10 ? '0' + next : next);
   }
 
+  function defaultExtLibPids() {
+    var preferred = [250151, 250105, 249800, 249858, 249878];
+    var valid = preferred.filter(function (id) { return D.products.some(function (p) { return p.id === id; }); });
+    return valid.length ? valid : D.products.slice(0, 5).map(function (p) { return p.id; });
+  }
+  function loadExtLibPids() {
+    try {
+      var raw = localStorage.getItem('gg_admin_ext_lib_v1');
+      if (raw) {
+        var arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return arr;
+      }
+    } catch (e) {}
+    return defaultExtLibPids();
+  }
+  function saveExtLibPids() {
+    try { localStorage.setItem('gg_admin_ext_lib_v1', JSON.stringify(ST.extLibPids)); } catch (e) {}
+  }
+
   var meta = loadMeta();
   var ST = {
     nav: 'bundles', // 'bundles' | 'todo' | 'models'
     auditTab: 'approved', // 'approved' | 'pending'
+    todoTab: 'main', // 'main' | 'extended'
     view: 'list', // 'list' | 'pick-main' | 'create'
     detailMainPid: null,
     mode: 'ai', // 'ai' | 'manual'
@@ -200,10 +220,12 @@
     listFilter: { kw: '', cat: 'all', minPrice: '', maxPrice: '' },
     libFilter: { kw: '', cat: 'all' },
     todoFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} },
+    extFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all' },
     modelFilter: { kw: '', region: 'all', gender: 'all', ageGroup: 'all', style: 'all' },
     todoAiScope: 'list', // 'list' | 'extended'
     todoAiImageMode: 'both', // 'both' | 'flatlay' | 'model'
     pairModal: null,
+    extLibPids: loadExtLibPids(),
     models: loadModels(),
     pairedSets: loadPairedSets(),
     dirty: false,
@@ -369,12 +391,16 @@
     ST.outfitLooks = clone(def.outfitLooks || {});
     ST.pairedSets = defaultPairedSets();
     ST.models = defaultModels();
+    ST.extLibPids = defaultExtLibPids();
+    try { localStorage.removeItem('gg_admin_ext_lib_v1'); } catch (e) {}
     ST.listFilter = { kw: '', cat: 'all', minPrice: '', maxPrice: '' };
     ST.todoFilter = { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} };
-    ST.modelFilter = { kw: '', gender: 'all', ageGroup: 'all', style: 'all' };
+    ST.extFilter = { kw: '', cat1: 'all', cat2: 'all', cat3: 'all' };
+    ST.modelFilter = { kw: '', region: 'all', gender: 'all', ageGroup: 'all', style: 'all' };
     ST.pairModal = null;
     ST.nav = 'bundles';
     ST.auditTab = 'approved';
+    ST.todoTab = 'main';
     ST.view = 'list';
     ST.detailMainPid = null;
     ST.editingId = null;
@@ -1029,7 +1055,140 @@
     });
   }
 
+  function filteredExtProducts() {
+    var kw = ST.extFilter.kw || '';
+    var c1 = ST.extFilter.cat1 || 'all';
+    var c2 = ST.extFilter.cat2 || 'all';
+    var c3 = ST.extFilter.cat3 || 'all';
+    var extSet = {};
+    ST.extLibPids.forEach(function (id) { extSet[id] = true; });
+    return D.products.filter(function (p) {
+      if (!extSet[p.id]) return false;
+      var path = catPathOf(p.id);
+      if (c1 !== 'all' && path[0] !== c1) return false;
+      if (c2 !== 'all' && path[1] !== c2) return false;
+      if (c3 !== 'all' && path[2] !== c3) return false;
+      var hay = String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + path.join(' ');
+      return matchMultiIdsOrText([p.id], hay, kw);
+    });
+  }
+
+  function renderTodoSubTabs() {
+    var isExt = ST.todoTab === 'extended';
+    return '<div class="sub-tabs">' +
+      '<button type="button" class="sub-tab' + (!isExt ? ' on' : '') + '" data-act="switch-todo-tab" data-v="main">' +
+        '<span>🧩 当前列表商品库</span>' +
+        '<span class="st-cnt">' + D.products.length + '</span>' +
+      '</button>' +
+      '<button type="button" class="sub-tab' + (isExt ? ' on' : '') + '" data-act="switch-todo-tab" data-v="extended">' +
+        '<span>📦 搭配扩展库商品列表</span>' +
+        '<span class="st-cnt">' + ST.extLibPids.length + '</span>' +
+      '</button>' +
+    '</div>';
+  }
+
+  function renderExtendedLibView() {
+    var kw = ST.extFilter.kw || '';
+    var c1 = ST.extFilter.cat1 || 'all';
+    var c2 = ST.extFilter.cat2 || 'all';
+    var c3 = ST.extFilter.cat3 || 'all';
+    var extSet = {};
+    ST.extLibPids.forEach(function (id) { extSet[id] = true; });
+
+    var cat1Opts = ['all'];
+    var cat2Opts = ['all'];
+    var cat3Opts = ['all'];
+    D.products.forEach(function (p) {
+      if (!extSet[p.id]) return;
+      var path = catPathOf(p.id);
+      if (cat1Opts.indexOf(path[0]) < 0) cat1Opts.push(path[0]);
+      if ((c1 === 'all' || path[0] === c1) && cat2Opts.indexOf(path[1]) < 0) cat2Opts.push(path[1]);
+      if ((c1 === 'all' || path[0] === c1) && (c2 === 'all' || path[1] === c2) && cat3Opts.indexOf(path[2]) < 0) cat3Opts.push(path[2]);
+    });
+
+    var list = filteredExtProducts();
+
+    return '<div class="stack">' +
+      renderTodoSubTabs() +
+      '<div class="todo-banner">' +
+        '<div>' +
+          '<h2>搭配扩展库商品列表（共 ' + ST.extLibPids.length + ' 款）</h2>' +
+          '<p>与「当前列表商品库」平行；当 AI 一键搭配选择「扩展搭配库」范围时，将从本列表挑选商品作为附属搭配单品</p>' +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+          '<button class="btn btn-soft" data-act="switch-todo-tab" data-v="main">← 返回当前列表商品库</button>' +
+          '<button class="btn btn-primary" data-act="open-add-ext-modal">＋ 添加商品到扩展库</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="list-bar">' +
+        '<div class="list-stats">' +
+          '<span class="stat-pill pink">扩展库商品 <b>' + list.length + '</b> 款</span>' +
+          '<span class="stat-pill">搭配角色 <b>仅作附属搭配</b></span>' +
+        '</div>' +
+        '<div class="list-filters">' +
+          '<select class="sel" data-ext-filter="cat1">' +
+            cat1Opts.map(function (c) {
+              return '<option value="' + esc(c) + '"' + (c1 === c ? ' selected' : '') + '>' + (c === 'all' ? '全部一级品类' : esc(c)) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="sel" data-ext-filter="cat2">' +
+            cat2Opts.map(function (c) {
+              return '<option value="' + esc(c) + '"' + (c2 === c ? ' selected' : '') + '>' + (c === 'all' ? '全部二级品类' : esc(c)) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="sel" data-ext-filter="cat3">' +
+            cat3Opts.map(function (c) {
+              return '<option value="' + esc(c) + '"' + (c3 === c ? ' selected' : '') + '>' + (c === 'all' ? '全部三级品类' : esc(c)) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<input class="inp" id="ext_kw" style="width:240px" placeholder="按商品ID（支持多ID）或名称..." value="' + esc(kw) + '">' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+        '<thead><tr>' +
+          '<th>商品信息</th>' +
+          '<th>品类（1级 › 2级 › 3级） / 品牌</th>' +
+          '<th>商品售价</th>' +
+          '<th>扩展库角色</th>' +
+          '<th>操作</th>' +
+        '</tr></thead>' +
+        '<tbody>' +
+          (list.length
+            ? list.map(function (p) {
+                var path = catPathOf(p.id);
+                return '<tr>' +
+                  '<td><div class="pg-prod" style="gap:10px">' +
+                    '<img src="' + esc(prodImg(p)) + '" style="width:44px;height:44px" alt="">' +
+                    '<div style="min-width:0">' +
+                      '<div class="pg-t" style="font-size:13px">' + esc(p.title) + '</div>' +
+                      '<div class="pg-m">SPU #' + p.id + '</div>' +
+                    '</div>' +
+                  '</div></td>' +
+                  '<td><div class="cat-crumb">' +
+                    '<span class="tag tag-gray">' + esc(path[0]) + '</span>' +
+                    '<span class="cat-sep">›</span>' +
+                    '<span class="tag tag-gray">' + esc(path[1]) + '</span>' +
+                    '<span class="cat-sep">›</span>' +
+                    '<span class="tag tag-pink">' + esc(path[2]) + '</span>' +
+                  '</div><div class="pg-m" style="margin-top:3px">品牌：' + esc(brandOf(p.id)) + '</div></td>' +
+                  '<td style="white-space:nowrap"><b>NT$' + money(p.minPrice || listPrice(p)) + '</b></td>' +
+                  '<td style="white-space:nowrap"><span class="tag tag-purple">附属搭配商品</span></td>' +
+                  '<td><div class="pg-ops">' +
+                    '<button class="btn btn-ghost btn-xs" style="color:var(--danger)" data-act="ext-remove" data-pid="' + p.id + '">移出扩展库</button>' +
+                  '</div></td>' +
+                '</tr>';
+              }).join('')
+            : '<tr><td colspan="5" style="text-align:center;padding:34px;color:var(--ink-3)">扩展搭配库暂无符合条件的商品，可点击右上角「＋ 添加商品到扩展库」</td></tr>') +
+        '</tbody>' +
+      '</table></div></div>' +
+    '</div>';
+  }
+
   function renderTodoProductsView() {
+    if (ST.todoTab === 'extended') return renderExtendedLibView();
+
     var kw = ST.todoFilter.kw || '';
     var c1 = ST.todoFilter.cat1 || 'all';
     var c2 = ST.todoFilter.cat2 || 'all';
@@ -1061,14 +1220,15 @@
     var scope = ST.todoAiScope || 'list';
     var imgMode = ST.todoAiImageMode || 'both';
     var scopeHint = (scope === 'extended'
-      ? '当前范围「扩展搭配库」：列表商品仅作主搭配商品，扩展搭配库商品仅作为附属搭配；'
+      ? '当前范围「扩展搭配库（' + ST.extLibPids.length + ' 款）」：列表商品仅作主搭配商品，扩展搭配库商品仅作为附属搭配；'
       : '当前范围「当前列表商品」：主搭配与附属搭配均从当前列表商品中互相匹配；') +
       (imgMode === 'both' ? '同步生成「摆拍图 + 模特图」至待审核搭配' : imgMode === 'flatlay' ? '仅生成「摆拍图」至待审核搭配' : '仅生成「模特图」至待审核搭配');
 
     return '<div class="stack">' +
+      renderTodoSubTabs() +
       '<div class="todo-banner">' +
         '<div>' +
-          '<h2>参与本次搭配的商品（共 ' + D.products.length + ' 款）</h2>' +
+          '<h2>当前列表商品库（共 ' + D.products.length + ' 款）</h2>' +
           '<p>' + scopeHint + '</p>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
@@ -1129,6 +1289,7 @@
             ? list.map(function (p) {
                 var c = countsByProd[p.id] || { approved: 0, pending: 0 };
                 var isOn = !!checkedMap[p.id];
+                var inExt = ST.extLibPids.indexOf(p.id) > -1;
                 var path = catPathOf(p.id);
                 return '<tr>' +
                   '<td><input type="checkbox"' + (isOn ? ' checked' : '') + ' data-todo-chk="' + p.id + '"></td>' +
@@ -1154,6 +1315,7 @@
                   '</td>' +
                   '<td><div class="pg-ops">' +
                     '<button class="btn btn-primary btn-xs" data-act="open-pair-lib" data-pid="' + p.id + '">＋ 单独搭配</button>' +
+                    '<button class="btn ' + (inExt ? 'btn-soft' : 'btn-ghost') + ' btn-xs" data-act="ext-toggle" data-pid="' + p.id + '">' + (inExt ? '✓ 已在扩展库' : '＋ 加入扩展库') + '</button>' +
                   '</div></td>' +
                 '</tr>';
               }).join('')
@@ -1498,9 +1660,12 @@
       '</div>';
       bodyHtml = renderModelsView();
     } else if (isTodo) {
+      var isExtTab = ST.todoTab === 'extended';
       topLeft = '<div class="adm-top-l">' +
-        '<h1>待搭配商品</h1>' +
-        '<p>列出所有参与本次搭配的商品，支持单品独立选择搭配商品库或 AI 一键搭配列表商品，生成至「待审核搭配」</p>' +
+        '<h1>待搭配商品' + (isExtTab ? ' · 搭配扩展库' : '') + '</h1>' +
+        '<p>' + (isExtTab
+          ? '管理「搭配扩展库」商品列表（仅作附属搭配商品使用），与当前列表商品库平行'
+          : '列出所有参与本次搭配的商品，支持单品独立选择搭配商品库或 AI 一键搭配列表商品，生成至「待审核搭配」') + '</p>' +
       '</div>';
       topRight = '<div class="adm-top-r">' +
         syncPill +
@@ -1576,8 +1741,12 @@
             '<span>↳ 待审核搭配</span>' +
             (pendingCount > 0 ? '<span class="adm-nav-badge">' + pendingCount + '</span>' : '') +
           '</button>' +
-          '<button class="adm-nav-item' + (isTodo ? ' on' : '') + '" data-act="nav-todo">' +
+          '<button class="adm-nav-item' + (isTodo && ST.todoTab !== 'extended' ? ' on' : '') + '" data-act="nav-todo" data-todotab="main">' +
             '<span class="ico">🧩</span><span>待搭配商品</span><span class="adm-nav-badge">' + D.products.length + '</span>' +
+          '</button>' +
+          '<button class="adm-sub-item' + (isTodo && ST.todoTab === 'extended' ? ' on' : '') + '" data-act="nav-todo" data-todotab="extended">' +
+            '<span>↳ 搭配扩展库</span>' +
+            '<span class="adm-nav-badge">' + ST.extLibPids.length + '</span>' +
           '</button>' +
           '<button class="adm-nav-item' + (isModels ? ' on' : '') + '" data-act="nav-models">' +
             '<span class="ico">💃</span><span>模特管理</span><span class="adm-nav-badge">' + ST.models.length + '</span>' +
@@ -1636,14 +1805,25 @@
       });
       matchPids = picked;
     } else {
-      if (cat === '服裝') {
-        matchPids = [mainPid === 250151 ? 250105 : 250151, 249800];
-      } else if (cat === '運動鞋') {
-        matchPids = [250151, 250105];
-      } else {
-        matchPids = [250151, 249800];
+      var extPool = ST.extLibPids.filter(function (id) { return id !== mainPid && PM[id]; });
+      if (!extPool.length) {
+        extPool = D.products.map(function (p) { return p.id; }).filter(function (id) { return id !== mainPid; });
       }
-      matchPids = matchPids.filter(function (id) { return id !== mainPid && PM[id]; });
+      var extDiff = extPool.filter(function (id) { return catOf(id) !== cat; });
+      var extSame = extPool.filter(function (id) { return catOf(id) === cat; });
+      var extPicked = [];
+      var extSeen = {};
+      extDiff.forEach(function (id) {
+        var c = catOf(id);
+        if (extPicked.length < 2 && !extSeen[c]) {
+          extPicked.push(id);
+          extSeen[c] = true;
+        }
+      });
+      extDiff.concat(extSame).forEach(function (id) {
+        if (extPicked.length < 2 && extPicked.indexOf(id) < 0) extPicked.push(id);
+      });
+      matchPids = extPicked;
     }
     if (!matchPids.length) return null;
     var mode = imageMode || ST.todoAiImageMode || 'both';
@@ -1734,6 +1914,37 @@
     );
   }
 
+  function openAddExtLibModal(kw) {
+    var k = (kw || '').trim();
+    var list = D.products.filter(function (p) {
+      var hay = String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + catPathOf(p.id).join(' ');
+      return matchMultiIdsOrText([p.id], hay, k);
+    });
+    openModal(
+      '<div class="modal-hd"><h3>添加商品到搭配扩展库（当前已选 ' + ST.extLibPids.length + ' 款）</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="modal-bd">' +
+        '<input class="inp" id="ext_m_kw" placeholder="搜索商品ID（支持多ID）或名称、品类..." value="' + esc(k) + '">' +
+        '<div class="pick-list">' +
+          list.map(function (p) {
+            var inExt = ST.extLibPids.indexOf(p.id) > -1;
+            var path = catPathOf(p.id);
+            return '<div class="pick-item">' +
+              '<img src="' + esc(prodImg(p)) + '" alt="">' +
+              '<div class="pi-m">' +
+                '<div class="pi-t">#' + p.id + ' · ' + esc(p.title) + '</div>' +
+                '<div class="pi-s">' + esc(path.join(' › ')) + ' · NT$' + money(p.minPrice || listPrice(p)) + '</div>' +
+              '</div>' +
+              (inExt
+                ? '<button class="btn btn-soft btn-xs" data-act="ext-modal-toggle" data-pid="' + p.id + '">✓ 已加入 · 移出</button>'
+                : '<button class="btn btn-primary btn-xs" data-act="ext-modal-toggle" data-pid="' + p.id + '">+ 加入扩展库</button>') +
+            '</div>';
+          }).join('') +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-ft"><button class="btn btn-primary" data-act="close-modal">完成</button></div>'
+    );
+  }
+
   /* ---------- 事件委派 ---------- */
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-act]');
@@ -1755,8 +1966,45 @@
         break;
       case 'nav-todo':
         ST.nav = 'todo';
+        ST.todoTab = el.getAttribute('data-todotab') || 'main';
         render();
         window.scrollTo(0, 0);
+        break;
+      case 'switch-todo-tab':
+        ST.todoTab = v === 'extended' ? 'extended' : 'main';
+        render();
+        break;
+      case 'ext-toggle':
+        if (ST.extLibPids.indexOf(pid) > -1) {
+          ST.extLibPids = ST.extLibPids.filter(function (x) { return x !== pid; });
+          toast('已从搭配扩展库移出 #' + pid);
+        } else {
+          ST.extLibPids.push(pid);
+          toast('已加入搭配扩展库 #' + pid);
+        }
+        saveExtLibPids();
+        render();
+        break;
+      case 'ext-remove':
+        ST.extLibPids = ST.extLibPids.filter(function (x) { return x !== pid; });
+        saveExtLibPids();
+        render();
+        toast('已从搭配扩展库移出 #' + pid);
+        break;
+      case 'open-add-ext-modal':
+        openAddExtLibModal('');
+        break;
+      case 'ext-modal-toggle':
+        if (ST.extLibPids.indexOf(pid) > -1) {
+          ST.extLibPids = ST.extLibPids.filter(function (x) { return x !== pid; });
+        } else {
+          ST.extLibPids.push(pid);
+        }
+        saveExtLibPids();
+        var ekEl = document.getElementById('ext_m_kw');
+        var curEk = ekEl ? ekEl.value : '';
+        render();
+        openAddExtLibModal(curEk);
         break;
       case 'nav-models':
         ST.nav = 'models';
@@ -2139,6 +2387,21 @@
       if (ntk) { ntk.focus(); ntk.setSelectionRange(tv.length, tv.length); }
       return;
     }
+    if (t.id === 'ext_kw') {
+      var ev = t.value;
+      ST.extFilter.kw = ev;
+      render();
+      var nek = document.getElementById('ext_kw');
+      if (nek) { nek.focus(); nek.setSelectionRange(ev.length, ev.length); }
+      return;
+    }
+    if (t.id === 'ext_m_kw') {
+      var emv = t.value;
+      openAddExtLibModal(emv);
+      var nemk = document.getElementById('ext_m_kw');
+      if (nemk) { nemk.focus(); nemk.setSelectionRange(emv.length, emv.length); }
+      return;
+    }
     if (t.id === 'model_kw') {
       var mv = t.value;
       ST.modelFilter.kw = mv;
@@ -2204,6 +2467,14 @@
       ST.todoFilter[tfk] = t.value;
       if (tfk === 'cat1') { ST.todoFilter.cat2 = 'all'; ST.todoFilter.cat3 = 'all'; }
       if (tfk === 'cat2') { ST.todoFilter.cat3 = 'all'; }
+      render();
+      return;
+    }
+    if (t.hasAttribute('data-ext-filter')) {
+      var efk = t.getAttribute('data-ext-filter');
+      ST.extFilter[efk] = t.value;
+      if (efk === 'cat1') { ST.extFilter.cat2 = 'all'; ST.extFilter.cat3 = 'all'; }
+      if (efk === 'cat2') { ST.extFilter.cat3 = 'all'; }
       render();
       return;
     }
