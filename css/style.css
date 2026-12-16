@@ -432,6 +432,26 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 .bd-rec .meta .brand.pref:after { content: " · 你常買"; color: #C2410C; }
 .bd-rec .meta .size { flex-shrink: 0; border: 1px solid #d9d9d9; background: #fafafa; border-radius: 3px; padding: 0 5px; color: #333; font-size: 11px; cursor: pointer; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bd-rec .lp { font-size: 12px; color: #999; margin-top: 1px; }
+.bd-recs.is-sm { padding: 6px 10px 4px; gap: 5px; overflow-x: auto; }
+.bd-recs.is-sm .plus { margin-top: -38px; font-size: 14px; color: #ccc; }
+.bd-rec.is-sm { flex: 0 0 88px; width: 88px; }
+.bd-rec.is-sm .pic { border-radius: 7px; border: 1px solid #f0f0f0; }
+.bd-rec.is-sm .pic .cat { left: 4px; top: 4px; font-size: 9px; padding: 1px 5px; }
+.bd-rec.is-sm .pic .swap { right: 4px; bottom: 4px; font-size: 10px; padding: 2px 6px; border-radius: 10px; }
+.bd-rec.is-sm .pic .swap small { font-size: 9px; }
+.bd-rec.is-sm .meta { margin-top: 4px; gap: 3px; font-size: 10px; min-height: 15px; }
+.bd-rec.is-sm .meta .size { font-size: 9px; padding: 0 3px; }
+.bd-rec.is-sm .lp { font-size: 10px; }
+.bd-rec.is-main .pic { border: 1.5px solid #ff9eb5; }
+.bd-rec.is-main .pic .cat { background: var(--pink); }
+.bd-swap-set {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 2px 9px; border-radius: 999px;
+  background: #fff; border: 1px solid #ffbfd0; color: var(--pink);
+  font-size: 11px; font-weight: bold; cursor: pointer;
+  box-shadow: 0 1px 3px rgba(253,32,88,.1);
+}
+.bd-swap-set:active { background: #fff0f4; }
 .bd-rec.swap-out { animation: bdOut .12s ease-in forwards; }
 .bd-rec.swap-in { animation: bdIn .12s ease-out; }
 @keyframes bdOut { to { transform: translateX(-30%); opacity: 0; } }
