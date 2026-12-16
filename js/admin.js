@@ -1625,8 +1625,18 @@
     });
 
     openModal(
-      '<div class="modal-hd"><h3>' + (isEdit ? '编辑模特人口统计与受众条件 · ' + esc(cur.code) : '新增模特（人口统计与受众条件）') + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="modal-hd"><h3>' + (isEdit ? '编辑模特人口统计与受众条件 · ' + esc(cur.code) : '新增模特（支持 AI 一键生成）') + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
       '<div class="modal-bd stack" style="gap:12px">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:10px;background:linear-gradient(135deg,#fff0f7,#f5f3ff);border:1px solid #fbcfe8">' +
+          '<div style="display:flex;align-items:center;gap:10px;min-width:0">' +
+            '<img id="md_photo_preview" src="' + esc(cur.photo) + '" alt="参考形象" style="width:44px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--line);flex-shrink:0">' +
+            '<div style="min-width:0">' +
+              '<div style="font-size:13px;font-weight:700;color:var(--ink)">✨ AI 智能生成模特档案 <span id="md_ai_badge"></span></div>' +
+              '<div style="font-size:11.5px;color:var(--ink-3)">按当前所选地区、性别、年龄段与职业等条件，自动生成模特画像、身材参数与试穿形象</div>' +
+            '</div>' +
+          '</div>' +
+          '<button type="button" class="btn btn-ai btn-sm" style="flex-shrink:0" data-act="ai-gen-model">✨ AI 生成模特</button>' +
+        '</div>' +
         '<input type="hidden" id="md_id" value="' + esc(cur.id) + '">' +
         '<div class="form-grid-3">' +
           '<div class="field"><label>模特名称</label><input class="inp" id="md_name" placeholder="如：台北轻熟通勤女模 · Annie" value="' + esc(cur.name) + '"></div>' +
@@ -2087,6 +2097,62 @@
         render();
         toast('已删除该模特档案');
         break;
+      case 'ai-gen-model':
+        var rg = document.getElementById('md_region').value || '台湾';
+        var gd = document.getElementById('md_gender').value || '女';
+        var ag = document.getElementById('md_age').value || '25-34岁';
+        var oc = document.getElementById('md_occ').value || '金融/白领';
+        var fNames = ['Vivian', 'Chloe', 'Claire', 'Yuna', 'Sophie', 'Iris'];
+        var mNames = ['Ethan', 'Lucas', 'Kevin', 'Ren', 'Ryan', 'Noah'];
+        var rPrefix = rg === '台湾' ? '台北' : rg === '日本' ? '东京' : rg === '韩国' ? '首尔' : rg === '欧美' ? '纽约' : rg;
+        var oTag = oc.split('/')[0];
+        var pickName = gd === '女'
+          ? rPrefix + oTag + '女模 · ' + fNames[Math.floor(Math.random() * fNames.length)]
+          : rPrefix + oTag + '男模 · ' + mNames[Math.floor(Math.random() * mNames.length)];
+        document.getElementById('md_name').value = pickName;
+        if (gd === '女') {
+          document.getElementById('md_hrange').value = '163-169cm (标准女)';
+          document.getElementById('md_body').value = oc === '户外运动从业者' ? '匀称标准' : '纤瘦高挑';
+          document.getElementById('md_h').value = 165 + Math.floor(Math.random() * 5);
+          document.getElementById('md_w').value = 49 + Math.floor(Math.random() * 5);
+          document.getElementById('md_size').value = 'M / 37';
+          document.getElementById('md_tier').value = '年轻白领 · 复购主力';
+        } else {
+          document.getElementById('md_hrange').value = '177-183cm (高大)';
+          document.getElementById('md_body').value = oc === '户外运动从业者' || oc === '学生/校园' ? '运动健硕' : '标准修身';
+          document.getElementById('md_h').value = 177 + Math.floor(Math.random() * 6);
+          document.getElementById('md_w').value = 69 + Math.floor(Math.random() * 6);
+          document.getElementById('md_size').value = 'L / 42';
+          document.getElementById('md_tier').value = oc === '学生/校园' ? '潮流新客 · 偏好大促套装' : '高频老客 · 中高客单';
+        }
+        var lookUrls = Object.keys(ST.outfitLooks || {}).map(function (k) { return ST.outfitLooks[k]; });
+        var targetPhoto = gd === '女'
+          ? (lookUrls.filter(function (u) { return /250358/.test(u); })[0] || lookUrls[0])
+          : (lookUrls.filter(function (u) { return /250105/.test(u); })[0] || lookUrls[0]);
+        if (targetPhoto) {
+          document.getElementById('md_photo').value = targetPhoto;
+          var prv = document.getElementById('md_photo_preview');
+          if (prv) prv.src = targetPhoto;
+        }
+        var aiInts = oc === '户外运动从业者' ? ['露营徒步', '摄影旅行']
+          : oc === '学生/校园' ? ['街头潮流', '城市骑行']
+          : gd === '女' ? ['健身瑜伽', '咖啡探店'] : ['城市骑行', '差旅出行'];
+        Array.prototype.slice.call(document.querySelectorAll('input[name="md_interests"]')).forEach(function (c) {
+          c.checked = aiInts.indexOf(c.value) > -1;
+        });
+        var aiStys = oc === '户外运动从业者' ? ['户外机能', '运动街头']
+          : oc === '学生/校园' ? ['运动街头', '轻运动']
+          : ['百搭通勤', '商务休闲'];
+        Array.prototype.slice.call(document.querySelectorAll('input[name="md_styles"]')).forEach(function (c) {
+          c.checked = aiStys.indexOf(c.value) > -1;
+        });
+        Array.prototype.slice.call(document.querySelectorAll('input[name="md_seasons"]')).forEach(function (c) {
+          c.checked = ['春', '秋'].indexOf(c.value) > -1;
+        });
+        var badgeEl = document.getElementById('md_ai_badge');
+        if (badgeEl) badgeEl.innerHTML = '<span class="tag tag-purple">AI 已生成</span>';
+        toast('✨ AI 已根据「' + rg + ' · ' + gd + ' · ' + ag + ' · ' + oc + '」生成模特档案');
+        break;
       case 'save-model':
         var mdId = document.getElementById('md_id').value;
         var mdName = document.getElementById('md_name').value.trim();
@@ -2511,6 +2577,11 @@
       var fk = t.getAttribute('data-list-filter');
       ST.listFilter[fk] = t.value;
       render();
+      return;
+    }
+    if (t.id === 'md_photo') {
+      var mpv = document.getElementById('md_photo_preview');
+      if (mpv) mpv.src = t.value;
       return;
     }
     if (t.hasAttribute('data-model-filter')) {
