@@ -14,6 +14,12 @@
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function money(n) { return Number(n).toLocaleString('en-US'); }
 
+  var ALLOWED_CATS = { '服裝': 1, '運動鞋': 1, '包袋': 1 };
+  var ALLOWED_NAV = { 2509: 1, 2510: 1, 2511: 1, 2537: 1, 2552: 1, 2569: 1, 2748: 1, 2757: 1 };
+  var CATS_MAP = (window.GG_BUNDLE && window.GG_BUNDLE.categories) || {};
+  D.products = (D.products || []).filter(function (p) { return !!ALLOWED_CATS[CATS_MAP[p.id]]; });
+  if (D.nav) D.nav = D.nav.filter(function (n) { return !!ALLOWED_NAV[n.id]; });
+
   var PM = {};
   D.products.forEach(function (p) { PM[p.id] = p; });
 
@@ -43,6 +49,9 @@
     targetKey: null,
     demoSnaps: load('demoSnaps', {})
   };
+  S.cart = (S.cart || []).filter(function (c) { return !!PM[c.pid]; });
+  S.footprints = (S.footprints || []).filter(function (id) { return !!PM[id]; });
+  S.favs = (S.favs || []).filter(function (id) { return !!PM[id]; });
   function persist() { save('cart', S.cart); save('address', S.address); save('fp', S.footprints); save('favs', S.favs); save('coupon', S.coupon); save('bundles', S.bundles); save('order', S.lastOrder); save('demo', S.demo); save('manySub', S.manySub); save('demoSnaps', S.demoSnaps); }
 
   function clone(x) { return JSON.parse(JSON.stringify(x)); }

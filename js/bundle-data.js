@@ -66,7 +66,6 @@ window.GG_BUNDLE = {
     ],
     apparel: [
       { key: '5972409_sea', pid: 250151, skuId: 5972409, ship: 'sea', qty: 1, checked: true }, // 服裝，較早加入（可改為「為這件搭配」）
-      { key: '5874903_sea', pid: 246027, skuId: 5874903, ship: 'sea', qty: 1, checked: true }, // 健身器材（不參與）
       { key: '5966622_sea', pid: 249878, skuId: 5966622, ship: 'sea', qty: 1, checked: true }, // 包袋（不參與）
       { key: '5977302_sea', pid: 250358, skuId: 5977302, ship: 'sea', qty: 1, checked: true }  // 服裝，最近加入（默認搭配主商品）
     ],
@@ -74,16 +73,14 @@ window.GG_BUNDLE = {
       { key: '5971477_sea', pid: 250105, skuId: 5971477, ship: 'sea', qty: 1, checked: true }, // 服裝：男士雙面穿馬甲（主商品，不重複放入外套槽）
       { key: '5972409_sea', pid: 250151, skuId: 5972409, ship: 'sea', qty: 1, checked: true }, // 外套：新款秋季夾克（車內已有槽位1）
       { key: '5964912_sea', pid: 249800, skuId: 5964912, ship: 'sea', qty: 1, checked: true }, // 運動鞋：情侶運動小白鞋（車內已有槽位2）
-      { key: '5908203_sea', pid: 247442, skuId: 5908203, ship: 'sea', qty: 1, checked: true }, // 健身器材：計數握力器
-      { key: '5957620_sea', pid: 249453, skuId: 5957620, ship: 'sea', qty: 1, checked: true }, // 包袋：潮流單肩托特包
-      { key: '5941130_sea', pid: 248755, skuId: 5941130, ship: 'sea', qty: 1, checked: true }  // 健身器材：開肩矯姿帶
+      { key: '5966622_sea', pid: 249878, skuId: 5966622, ship: 'sea', qty: 1, checked: true }, // 包袋：百搭旅行大容量月牙包
+      { key: '5957620_sea', pid: 249453, skuId: 5957620, ship: 'sea', qty: 1, checked: true }  // 包袋：潮流單肩托特包
     ],
     many_lack1: [
       { key: '5971477_sea', pid: 250105, skuId: 5971477, ship: 'sea', qty: 1, checked: true }, // 服裝：男士雙面穿馬甲（主商品，不重複放入外套槽）
       { key: '5972409_sea', pid: 250151, skuId: 5972409, ship: 'sea', qty: 1, checked: true }, // 外套：新款秋季夾克（車內已有槽位1，僅缺運動鞋）
-      { key: '5908203_sea', pid: 247442, skuId: 5908203, ship: 'sea', qty: 1, checked: true }, // 健身器材：計數握力器
-      { key: '5957620_sea', pid: 249453, skuId: 5957620, ship: 'sea', qty: 1, checked: true }, // 包袋：潮流單肩托特包
-      { key: '5941130_sea', pid: 248755, skuId: 5941130, ship: 'sea', qty: 1, checked: true }  // 健身器材：開肩矯姿帶
+      { key: '5966622_sea', pid: 249878, skuId: 5966622, ship: 'sea', qty: 1, checked: true }, // 包袋：百搭旅行大容量月牙包
+      { key: '5957620_sea', pid: 249453, skuId: 5957620, ship: 'sea', qty: 1, checked: true }  // 包袋：潮流單肩托特包
     ]
   }
 };

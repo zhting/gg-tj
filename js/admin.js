@@ -13,6 +13,11 @@
   var B_DEF = window.GG_BUNDLE_DEFAULT || JSON.parse(JSON.stringify(B));
   var root = document.getElementById('admin-root');
 
+  var ALLOWED_CATS = { '服裝': 1, '運動鞋': 1, '包袋': 1 };
+  D.products = (D.products || []).filter(function (p) {
+    return !!ALLOWED_CATS[(B.categories && B.categories[p.id]) || ''];
+  });
+
   var PM = {};
   D.products.forEach(function (p) { PM[p.id] = p; });
 
