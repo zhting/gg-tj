@@ -133,29 +133,37 @@
       {
         id: 'm_01', code: 'M-01', name: '阳光通勤男模 · Alex',
         photo: '../image/outfits/outfit_249800_250105_250151.jpg',
-        region: '台湾', gender: '男', ageGroup: '25-34岁', height: 178, weight: 70, size: 'L / 42',
+        region: '台湾', gender: '男', ageGroup: '25-34岁',
+        occupation: '金融/白领', heightRange: '177-183cm (高大)', height: 178, weight: 70, size: 'L / 42',
         bodyType: '标准修身', tier: '高频老客 · 中高客单',
+        interests: ['城市骑行', '咖啡探店', '差旅出行'],
         styles: ['百搭通勤', '商务休闲'], seasons: ['春', '秋', '冬'], enabled: true
       },
       {
         id: 'm_02', code: 'M-02', name: '活力都市女模 · Mia',
         photo: '../image/outfits/outfit_249800_250151_250358.jpg',
-        region: '台湾', gender: '女', ageGroup: '18-29岁', height: 165, weight: 50, size: 'S / 37',
+        region: '台湾', gender: '女', ageGroup: '18-29岁',
+        occupation: '设计/创意', heightRange: '163-169cm (标准女)', height: 165, weight: 50, size: 'S / 37',
         bodyType: '纤瘦高挑', tier: '年轻白领 · 复购主力',
+        interests: ['健身瑜伽', '咖啡探店', '摄影旅行'],
         styles: ['百搭通勤', '轻运动'], seasons: ['春', '夏', '秋'], enabled: true
       },
       {
         id: 'm_03', code: 'M-03', name: '街头机能男模 · Leo',
         photo: '../image/outfits/outfit_249802_250105_250151.jpg',
-        region: '日本', gender: '男', ageGroup: '18-25岁', height: 182, weight: 74, size: 'XL / 43',
+        region: '日本', gender: '男', ageGroup: '18-25岁',
+        occupation: '学生/校园', heightRange: '177-183cm (高大)', height: 182, weight: 74, size: 'XL / 43',
         bodyType: '运动健硕', tier: '潮流新客 · 偏好大促套装',
+        interests: ['街头潮流', '城市骑行'],
         styles: ['运动街头', '户外机能'], seasons: ['秋', '冬'], enabled: true
       },
       {
         id: 'm_04', code: 'M-04', name: '户外机能女模 · Chloe',
         photo: '../image/outfits/outfit_249858_250151_250358.jpg',
-        region: '欧美', gender: '女', ageGroup: '25-38岁', height: 168, weight: 54, size: 'M / 38',
+        region: '欧美', gender: '女', ageGroup: '25-38岁',
+        occupation: '户外运动从业者', heightRange: '163-169cm (标准女)', height: 168, weight: 54, size: 'M / 38',
         bodyType: '匀称标准', tier: '户外露营 · 高毛利客群',
+        interests: ['露营徒步', '摄影旅行'],
         styles: ['户外机能', '运动街头'], seasons: ['春', '秋', '冬'], enabled: false
       }
     ];
@@ -221,7 +229,7 @@
     libFilter: { kw: '', cat: 'all' },
     todoFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} },
     extFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all' },
-    modelFilter: { kw: '', region: 'all', gender: 'all', ageGroup: 'all', style: 'all' },
+    modelFilter: { kw: '', region: 'all', gender: 'all', ageGroup: 'all', occupation: 'all', heightRange: 'all', bodyType: 'all', interest: 'all', style: 'all' },
     todoAiScope: 'list', // 'list' | 'extended'
     todoAiImageMode: 'both', // 'both' | 'flatlay' | 'model'
     pairModal: null,
@@ -396,7 +404,7 @@
     ST.listFilter = { kw: '', cat: 'all', minPrice: '', maxPrice: '' };
     ST.todoFilter = { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} };
     ST.extFilter = { kw: '', cat1: 'all', cat2: 'all', cat3: 'all' };
-    ST.modelFilter = { kw: '', region: 'all', gender: 'all', ageGroup: 'all', style: 'all' };
+    ST.modelFilter = { kw: '', region: 'all', gender: 'all', ageGroup: 'all', occupation: 'all', heightRange: 'all', bodyType: 'all', interest: 'all', style: 'all' };
     ST.pairModal = null;
     ST.nav = 'bundles';
     ST.auditTab = 'approved';
@@ -1456,6 +1464,9 @@
   var MODEL_BODIES = ['纤瘦高挑', '标准修身', '匀称标准', '运动健硕', '大码宽松'];
   var MODEL_TIERS = ['高频老客 · 中高客单', '年轻白领 · 复购主力', '潮流新客 · 偏好大促套装', '户外露营 · 高毛利客群', '全量通用客群'];
   var MODEL_REGIONS = ['台湾', '中国大陆', '日本', '韩国', '东南亚', '欧美', '全球通用'];
+  var MODEL_OCCUPATIONS = ['互联网/科技', '金融/白领', '设计/创意', '学生/校园', '自由职业', '户外运动从业者', '全职/居家'];
+  var MODEL_INTERESTS = ['露营徒步', '城市骑行', '健身瑜伽', '街头潮流', '咖啡探店', '差旅出行', '摄影旅行'];
+  var MODEL_HEIGHT_RANGES = ['155-162cm (娇小)', '163-169cm (标准女)', '170-176cm (高挑女/标准男)', '177-183cm (高大)', '184cm+'];
 
   function renderModelsView() {
     var f = ST.modelFilter;
@@ -1464,9 +1475,13 @@
       if (f.region && f.region !== 'all' && (m.region || '台湾') !== f.region) return false;
       if (f.gender !== 'all' && m.gender !== f.gender) return false;
       if (f.ageGroup !== 'all' && m.ageGroup !== f.ageGroup) return false;
+      if (f.occupation && f.occupation !== 'all' && (m.occupation || '') !== f.occupation) return false;
+      if (f.heightRange && f.heightRange !== 'all' && (m.heightRange || '') !== f.heightRange) return false;
+      if (f.bodyType && f.bodyType !== 'all' && (m.bodyType || '') !== f.bodyType) return false;
+      if (f.interest && f.interest !== 'all' && (!m.interests || m.interests.indexOf(f.interest) < 0)) return false;
       if (f.style !== 'all' && (!m.styles || m.styles.indexOf(f.style) < 0)) return false;
       if (kw) {
-        var hay = [m.code, m.name, m.region || '', m.gender, m.ageGroup, m.size, m.bodyType, m.tier, (m.styles || []).join(' ')].join(' ').toLowerCase();
+        var hay = [m.code, m.name, m.region || '', m.gender, m.ageGroup, m.occupation || '', m.heightRange || '', m.size, m.bodyType, m.tier, (m.interests || []).join(' '), (m.styles || []).join(' ')].join(' ').toLowerCase();
         if (hay.indexOf(kw) < 0) return false;
       }
       return true;
@@ -1479,6 +1494,7 @@
         '<div class="list-stats">' +
           '<span class="stat-pill pink">已配置模特 <b>' + ST.models.length + '</b> 位</span>' +
           '<span class="stat-pill">启用中 <b>' + activeCnt + '</b> 位</span>' +
+          '<span class="stat-pill">当前筛选 <b>' + list.length + '</b> 位</span>' +
         '</div>' +
         '<div class="list-filters">' +
           '<select class="sel" data-model-filter="region">' +
@@ -1488,7 +1504,7 @@
             }).join('') +
           '</select>' +
           '<select class="sel" data-model-filter="gender">' +
-            '<option value="all"' + (f.gender === 'all' ? ' selected' : '') + '>全部受众性别</option>' +
+            '<option value="all"' + (f.gender === 'all' ? ' selected' : '') + '>全部性别</option>' +
             '<option value="男"' + (f.gender === '男' ? ' selected' : '') + '>男</option>' +
             '<option value="女"' + (f.gender === '女' ? ' selected' : '') + '>女</option>' +
             '<option value="中性"' + (f.gender === '中性' ? ' selected' : '') + '>中性</option>' +
@@ -1499,13 +1515,37 @@
               return '<option value="' + esc(a) + '"' + (f.ageGroup === a ? ' selected' : '') + '>' + esc(a) + '</option>';
             }).join('') +
           '</select>' +
+          '<select class="sel" data-model-filter="occupation">' +
+            '<option value="all"' + ((f.occupation || 'all') === 'all' ? ' selected' : '') + '>全部职业</option>' +
+            MODEL_OCCUPATIONS.map(function (oc) {
+              return '<option value="' + esc(oc) + '"' + (f.occupation === oc ? ' selected' : '') + '>' + esc(oc) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="sel" data-model-filter="heightRange">' +
+            '<option value="all"' + ((f.heightRange || 'all') === 'all' ? ' selected' : '') + '>全部身高段</option>' +
+            MODEL_HEIGHT_RANGES.map(function (hr) {
+              return '<option value="' + esc(hr) + '"' + (f.heightRange === hr ? ' selected' : '') + '>' + esc(hr) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="sel" data-model-filter="bodyType">' +
+            '<option value="all"' + ((f.bodyType || 'all') === 'all' ? ' selected' : '') + '>全部身材</option>' +
+            MODEL_BODIES.map(function (b) {
+              return '<option value="' + esc(b) + '"' + (f.bodyType === b ? ' selected' : '') + '>' + esc(b) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="sel" data-model-filter="interest">' +
+            '<option value="all"' + ((f.interest || 'all') === 'all' ? ' selected' : '') + '>全部兴趣</option>' +
+            MODEL_INTERESTS.map(function (it) {
+              return '<option value="' + esc(it) + '"' + (f.interest === it ? ' selected' : '') + '>' + esc(it) + '</option>';
+            }).join('') +
+          '</select>' +
           '<select class="sel" data-model-filter="style">' +
             '<option value="all"' + (f.style === 'all' ? ' selected' : '') + '>全部风格偏好</option>' +
             MODEL_STYLES.map(function (s) {
               return '<option value="' + esc(s) + '"' + (f.style === s ? ' selected' : '') + '>' + esc(s) + '</option>';
             }).join('') +
           '</select>' +
-          '<input class="inp" id="model_kw" style="width:200px" placeholder="搜索地区 / 模特名 / 客群..." value="' + esc(f.kw) + '">' +
+          '<input class="inp" id="model_kw" style="width:190px" placeholder="搜索职业 / 兴趣 / 地区..." value="' + esc(f.kw) + '">' +
         '</div>' +
       '</div>' +
 
@@ -1527,24 +1567,29 @@
                     '<label class="switch"><input type="checkbox"' + (m.enabled ? ' checked' : '') + ' data-model-toggle="' + esc(m.id) + '"><span class="track"></span><span>' + (m.enabled ? '启用' : '停用') + '</span></label>' +
                   '</div>' +
                   '<div class="cond-list">' +
-                    '<div class="cond-row"><span class="cond-k">受众条件</span><span class="cond-v">' +
+                    '<div class="cond-row"><span class="cond-k">人口统计</span><span class="cond-v">' +
                       '<span class="tag tag-purple">' + esc(m.region || '台湾') + '市场</span>' +
                       '<span class="tag tag-gray">' + esc(m.ageGroup) + '</span>' +
-                      '<span class="tag tag-gray">' + esc(m.bodyType) + '</span>' +
-                      '<span class="tag tag-ok">' + esc(m.tier) + '</span>' +
+                      '<span class="tag tag-ok">' + esc(m.occupation || '金融/白领') + '</span>' +
+                      '<span class="tag tag-gray">' + esc(m.tier) + '</span>' +
                     '</span></div>' +
-                    '<div class="cond-row"><span class="cond-k">身材尺码</span><span class="cond-v">' +
-                      '<span>身高 <b>' + esc(m.height) + 'cm</b> · 体重 <b>' + esc(m.weight) + 'kg</b> · 常穿 <b>' + esc(m.size) + '</b></span>' +
+                    '<div class="cond-row"><span class="cond-k">身高身材</span><span class="cond-v">' +
+                      '<span class="tag tag-gray">' + esc(m.heightRange || (m.height + 'cm')) + '</span>' +
+                      '<span class="tag tag-gray">' + esc(m.bodyType) + '</span>' +
+                      '<span><b>' + esc(m.height) + 'cm</b> · <b>' + esc(m.weight) + 'kg</b> · <b>' + esc(m.size) + '</b></span>' +
+                    '</span></div>' +
+                    '<div class="cond-row"><span class="cond-k">兴趣偏好</span><span class="cond-v">' +
+                      ((m.interests && m.interests.length)
+                        ? m.interests.map(function (it) { return '<span class="tag tag-warn">' + esc(it) + '</span>'; }).join('')
+                        : '<span class="tag tag-gray">未设置</span>') +
                     '</span></div>' +
                     '<div class="cond-row"><span class="cond-k">适用风格</span><span class="cond-v">' +
                       (m.styles || []).map(function (s) { return '<span class="tag tag-pink">' + esc(s) + '</span>'; }).join('') +
-                    '</span></div>' +
-                    '<div class="cond-row"><span class="cond-k">适用季节</span><span class="cond-v">' +
                       (m.seasons || []).map(function (ss) { return '<span class="tag tag-gray">' + esc(ss) + '</span>'; }).join('') +
                     '</span></div>' +
                   '</div>' +
                   '<div class="model-ft">' +
-                    '<span style="font-size:11px;color:var(--ink-3)">按受众条件自动匹配全身试穿图</span>' +
+                    '<span style="font-size:11px;color:var(--ink-3)">按人口统计与受众条件自动匹配全身试穿图</span>' +
                     '<div class="pg-ops">' +
                       '<button class="btn btn-soft btn-xs" data-act="edit-model" data-id="' + esc(m.id) + '">编辑受众条件</button>' +
                       '<button class="btn btn-ghost btn-xs" style="color:var(--danger)" data-act="del-model" data-id="' + esc(m.id) + '">删除</button>' +
@@ -1555,7 +1600,7 @@
             }).join('') +
           '</div>'
         : '<div class="card"><div class="card-bd" style="text-align:center;padding:42px 20px">' +
-            '<div style="font-size:14px;font-weight:700;color:var(--ink);margin-bottom:6px">未找到符合受众条件的模特</div>' +
+            '<div style="font-size:14px;font-weight:700;color:var(--ink);margin-bottom:6px">未找到符合人口统计与受众条件的模特</div>' +
             '<div style="font-size:12px;color:var(--ink-3);margin-bottom:14px">试试清空筛选条件或点击右上角「＋ 新增模特」</div>' +
             '<button class="btn btn-primary" data-act="open-model-modal">＋ 新增模特</button>' +
           '</div></div>') +
@@ -1568,8 +1613,11 @@
     var cur = m || {
       id: '', code: nextModelCode(), name: '',
       photo: '../image/outfits/outfit_249800_250105_250151.jpg',
-      region: '台湾', gender: '女', ageGroup: '25-34岁', height: 166, weight: 52, size: 'M / 37',
+      region: '台湾', gender: '女', ageGroup: '25-34岁',
+      occupation: '金融/白领', heightRange: '163-169cm (标准女)',
+      height: 166, weight: 52, size: 'M / 37',
       bodyType: '标准修身', tier: '年轻白领 · 复购主力',
+      interests: ['咖啡探店', '健身瑜伽'],
       styles: ['百搭通勤'], seasons: ['春', '秋'], enabled: true
     };
     var lookOpts = Object.keys(ST.outfitLooks || {}).map(function (k) {
@@ -1577,7 +1625,7 @@
     });
 
     openModal(
-      '<div class="modal-hd"><h3>' + (isEdit ? '编辑模特与受众条件 · ' + esc(cur.code) : '新增模特（定义受众条件）') + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="modal-hd"><h3>' + (isEdit ? '编辑模特人口统计与受众条件 · ' + esc(cur.code) : '新增模特（人口统计与受众条件）') + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
       '<div class="modal-bd stack" style="gap:12px">' +
         '<input type="hidden" id="md_id" value="' + esc(cur.id) + '">' +
         '<div class="form-grid-3">' +
@@ -1594,10 +1642,22 @@
           '<div class="field"><label>受众年龄段</label><select class="sel" id="md_age">' +
             MODEL_AGES.map(function (a) { return '<option value="' + esc(a) + '"' + (cur.ageGroup === a ? ' selected' : '') + '>' + esc(a) + '</option>'; }).join('') +
           '</select></div>' +
-          '<div class="field"><label>受众体型</label><select class="sel" id="md_body">' +
+          '<div class="field"><label>职业（人口统计）</label><select class="sel" id="md_occ">' +
+            MODEL_OCCUPATIONS.map(function (oc) { return '<option value="' + esc(oc) + '"' + ((cur.occupation || '金融/白领') === oc ? ' selected' : '') + '>' + esc(oc) + '</option>'; }).join('') +
+          '</select></div>' +
+          '<div class="field"><label>目标客群层级</label><select class="sel" id="md_tier">' +
+            MODEL_TIERS.map(function (t) { return '<option value="' + esc(t) + '"' + (cur.tier === t ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') +
+          '</select></div>' +
+        '</div>' +
+
+        '<div class="form-grid-3">' +
+          '<div class="field"><label>身高段（人口统计）</label><select class="sel" id="md_hrange">' +
+            MODEL_HEIGHT_RANGES.map(function (hr) { return '<option value="' + esc(hr) + '"' + ((cur.heightRange || '163-169cm (标准女)') === hr ? ' selected' : '') + '>' + esc(hr) + '</option>'; }).join('') +
+          '</select></div>' +
+          '<div class="field"><label>身材 / 体型</label><select class="sel" id="md_body">' +
             MODEL_BODIES.map(function (b) { return '<option value="' + esc(b) + '"' + (cur.bodyType === b ? ' selected' : '') + '>' + esc(b) + '</option>'; }).join('') +
           '</select></div>' +
-          '<div class="field"><label>身高 (cm) / 体重 (kg)</label>' +
+          '<div class="field"><label>精确身高 (cm) / 体重 (kg)</label>' +
             '<div style="display:flex;gap:6px">' +
               '<input class="inp" id="md_h" type="number" value="' + esc(cur.height) + '" placeholder="身高">' +
               '<input class="inp" id="md_w" type="number" value="' + esc(cur.weight) + '" placeholder="体重">' +
@@ -1607,13 +1667,17 @@
 
         '<div class="form-grid-3">' +
           '<div class="field"><label>常穿尺码（服装 / 鞋）</label><input class="inp" id="md_size" value="' + esc(cur.size) + '" placeholder="如：M / 37"></div>' +
-          '<div class="field"><label>目标客群层级</label><select class="sel" id="md_tier">' +
-            MODEL_TIERS.map(function (t) { return '<option value="' + esc(t) + '"' + (cur.tier === t ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') +
-          '</select></div>' +
-          '<div class="field"><label>参考形象图</label><select class="sel" id="md_photo">' +
+          '<div class="field" style="grid-column:span 2"><label>参考形象图</label><select class="sel" id="md_photo">' +
             lookOpts.map(function (lo) { return '<option value="' + esc(lo.url) + '"' + (cur.photo === lo.url ? ' selected' : '') + '>' + esc(lo.label) + '</option>'; }).join('') +
           '</select></div>' +
         '</div>' +
+
+        '<div class="field"><label>兴趣偏好（人口统计 · 多选）</label><div class="pill-checks">' +
+          MODEL_INTERESTS.map(function (it) {
+            var chk = (cur.interests || []).indexOf(it) > -1;
+            return '<label class="pill-chk"><input type="checkbox" name="md_interests" value="' + esc(it) + '"' + (chk ? ' checked' : '') + '><span>' + esc(it) + '</span></label>';
+          }).join('') +
+        '</div></div>' +
 
         '<div class="field"><label>适用穿搭风格（多选）</label><div class="pill-checks">' +
           MODEL_STYLES.map(function (s) {
@@ -2027,6 +2091,7 @@
         var mdId = document.getElementById('md_id').value;
         var mdName = document.getElementById('md_name').value.trim();
         if (!mdName) { toast('请填写模特名称 / 昵称'); break; }
+        var mdInterests = Array.prototype.slice.call(document.querySelectorAll('input[name="md_interests"]:checked')).map(function (c) { return c.value; });
         var mdStyles = Array.prototype.slice.call(document.querySelectorAll('input[name="md_styles"]:checked')).map(function (c) { return c.value; });
         var mdSeasons = Array.prototype.slice.call(document.querySelectorAll('input[name="md_seasons"]:checked')).map(function (c) { return c.value; });
         var mdPayload = {
@@ -2034,12 +2099,15 @@
           region: document.getElementById('md_region').value,
           gender: document.getElementById('md_gender').value,
           ageGroup: document.getElementById('md_age').value,
+          occupation: document.getElementById('md_occ').value,
+          heightRange: document.getElementById('md_hrange').value,
           bodyType: document.getElementById('md_body').value,
           height: +document.getElementById('md_h').value || 170,
           weight: +document.getElementById('md_w').value || 55,
           size: document.getElementById('md_size').value,
           tier: document.getElementById('md_tier').value,
           photo: document.getElementById('md_photo').value.trim() || '../image/outfits/outfit_249800_250105_250151.jpg',
+          interests: mdInterests.length ? mdInterests : ['咖啡探店'],
           styles: mdStyles.length ? mdStyles : ['日常休闲'],
           seasons: mdSeasons.length ? mdSeasons : ['秋']
         };
