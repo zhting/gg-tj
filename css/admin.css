@@ -682,6 +682,10 @@ img { display: block; max-width: 100%; }
   background: var(--pink-soft); color: var(--pink);
   box-shadow: 0 1px 3px rgba(253,32,88,.14);
 }
+.cat-crumb {
+  display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
+}
+.cat-sep { color: #cbd5e1; font-weight: 700; }
 
 .pick-card {
   display: flex; align-items: center; gap: 10px;

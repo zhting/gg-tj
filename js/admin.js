@@ -30,6 +30,22 @@
   function money(n) { return Math.round(Number(n) || 0).toLocaleString('en-US'); }
   function listPrice(p) { return Math.max(p.originalPrice || 0, p.maxPrice || 0); }
   function catOf(pid) { return (B.categories && B.categories[pid]) || '其他'; }
+  var CAT_TREE_MAP = {
+    250358: ['服裝', '女裝', '短袖T恤'],
+    250151: ['服裝', '男裝', '夾克外套'],
+    250105: ['服裝', '男裝', '馬甲背心'],
+    247941: ['服裝', '女裝', '休閑西裝外套'],
+    249858: ['運動鞋', '男鞋', '戶外工裝鞋'],
+    249802: ['運動鞋', '男鞋', '飛織運動鞋'],
+    249800: ['運動鞋', '情侶鞋', '厚底小白鞋'],
+    249878: ['包袋', '休閒包', '斜跨月牙包'],
+    249453: ['包袋', '女包', '單肩托特包']
+  };
+  function catPathOf(pid) {
+    if (CAT_TREE_MAP[pid]) return CAT_TREE_MAP[pid];
+    var c1 = catOf(pid);
+    return [c1, c1, c1];
+  }
   function brandOf(pid) { return (B.brands && B.brands[pid]) || '逛逛自營'; }
   function prodImg(p) {
     if (!p) return '';
@@ -125,7 +141,7 @@
     draftStyleLabel: '百搭通勤',
     listFilter: { kw: '', cat: 'all' },
     libFilter: { kw: '', cat: 'all' },
-    todoFilter: { kw: '', cat: 'all', checked: {} },
+    todoFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} },
     todoAiScope: 'list', // 'list' | 'extended'
     pairModal: null,
     pairedSets: loadPairedSets(),
@@ -291,7 +307,7 @@
     ST.outfitLooks = clone(def.outfitLooks || {});
     ST.pairedSets = defaultPairedSets();
     ST.listFilter = { kw: '', cat: 'all' };
-    ST.todoFilter = { kw: '', cat: 'all', checked: {} };
+    ST.todoFilter = { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} };
     ST.pairModal = null;
     ST.nav = 'bundles';
     ST.auditTab = 'approved';
@@ -885,11 +901,37 @@
     '</div>';
   }
 
+  function filteredTodoProducts() {
+    var kw = ST.todoFilter.kw || '';
+    var c1 = ST.todoFilter.cat1 || 'all';
+    var c2 = ST.todoFilter.cat2 || 'all';
+    var c3 = ST.todoFilter.cat3 || 'all';
+    return D.products.filter(function (p) {
+      var path = catPathOf(p.id);
+      if (c1 !== 'all' && path[0] !== c1) return false;
+      if (c2 !== 'all' && path[1] !== c2) return false;
+      if (c3 !== 'all' && path[2] !== c3) return false;
+      var hay = String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + path.join(' ');
+      return matchMultiIdsOrText([p.id], hay, kw);
+    });
+  }
+
   function renderTodoProductsView() {
     var kw = ST.todoFilter.kw || '';
-    var cat = ST.todoFilter.cat || 'all';
-    var cats = allCategories();
+    var c1 = ST.todoFilter.cat1 || 'all';
+    var c2 = ST.todoFilter.cat2 || 'all';
+    var c3 = ST.todoFilter.cat3 || 'all';
     var checkedMap = ST.todoFilter.checked || {};
+
+    var cat1Opts = ['all'];
+    var cat2Opts = ['all'];
+    var cat3Opts = ['all'];
+    D.products.forEach(function (p) {
+      var path = catPathOf(p.id);
+      if (cat1Opts.indexOf(path[0]) < 0) cat1Opts.push(path[0]);
+      if ((c1 === 'all' || path[0] === c1) && cat2Opts.indexOf(path[1]) < 0) cat2Opts.push(path[1]);
+      if ((c1 === 'all' || path[0] === c1) && (c2 === 'all' || path[1] === c2) && cat3Opts.indexOf(path[2]) < 0) cat3Opts.push(path[2]);
+    });
 
     var countsByProd = {};
     ST.pairedSets.forEach(function (r) {
@@ -898,12 +940,7 @@
       else countsByProd[r.mainPid].approved++;
     });
 
-    var list = D.products.filter(function (p) {
-      if (cat !== 'all' && catOf(p.id) !== cat) return false;
-      var hay = String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + catOf(p.id);
-      return matchMultiIdsOrText([p.id], hay, kw);
-    });
-
+    var list = filteredTodoProducts();
     var checkedIds = list.filter(function (p) { return !!checkedMap[p.id]; }).map(function (p) { return p.id; });
     var allChecked = list.length > 0 && checkedIds.length === list.length;
     var pendingTotal = ST.pairedSets.filter(function (r) { return r.auditStatus === 'pending'; }).length;
@@ -938,12 +975,22 @@
           '<span class="stat-pill">已勾选 <b>' + checkedIds.length + '</b> 款</span>' +
         '</div>' +
         '<div class="list-filters">' +
-          '<select class="sel" data-todo-filter="cat">' +
-            cats.map(function (c) {
-              return '<option value="' + esc(c) + '"' + (cat === c ? ' selected' : '') + '>' + (c === 'all' ? '全部品类' : esc(c)) + '</option>';
+          '<select class="sel" data-todo-filter="cat1">' +
+            cat1Opts.map(function (c) {
+              return '<option value="' + esc(c) + '"' + (c1 === c ? ' selected' : '') + '>' + (c === 'all' ? '全部一级品类' : esc(c)) + '</option>';
             }).join('') +
           '</select>' +
-          '<input class="inp" id="todo_kw" style="width:290px" placeholder="按商品ID（支持多ID逗号/空格分隔）或名称查询..." value="' + esc(kw) + '">' +
+          '<select class="sel" data-todo-filter="cat2">' +
+            cat2Opts.map(function (c) {
+              return '<option value="' + esc(c) + '"' + (c2 === c ? ' selected' : '') + '>' + (c === 'all' ? '全部二级品类' : esc(c)) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="sel" data-todo-filter="cat3">' +
+            cat3Opts.map(function (c) {
+              return '<option value="' + esc(c) + '"' + (c3 === c ? ' selected' : '') + '>' + (c === 'all' ? '全部三级品类' : esc(c)) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<input class="inp" id="todo_kw" style="width:240px" placeholder="按商品ID（支持多ID）或名称..." value="' + esc(kw) + '">' +
         '</div>' +
       '</div>' +
 
@@ -951,7 +998,7 @@
         '<thead><tr>' +
           '<th style="width:36px"><input type="checkbox"' + (allChecked ? ' checked' : '') + ' data-todo-chk-all="1"></th>' +
           '<th>商品信息</th>' +
-          '<th>品类 / 品牌</th>' +
+          '<th>品类（1级 › 2级 › 3级） / 品牌</th>' +
           '<th>商品售价</th>' +
           '<th>已有搭配记录</th>' +
           '<th>操作</th>' +
@@ -961,6 +1008,7 @@
             ? list.map(function (p) {
                 var c = countsByProd[p.id] || { approved: 0, pending: 0 };
                 var isOn = !!checkedMap[p.id];
+                var path = catPathOf(p.id);
                 return '<tr>' +
                   '<td><input type="checkbox"' + (isOn ? ' checked' : '') + ' data-todo-chk="' + p.id + '"></td>' +
                   '<td><div class="pg-prod" style="gap:10px">' +
@@ -970,7 +1018,13 @@
                       '<div class="pg-m">SPU #' + p.id + '</div>' +
                     '</div>' +
                   '</div></td>' +
-                  '<td><span class="tag tag-gray">' + esc(catOf(p.id)) + '</span> <span style="color:var(--ink-3);margin-left:4px">' + esc(brandOf(p.id)) + '</span></td>' +
+                  '<td><div class="cat-crumb">' +
+                    '<span class="tag tag-gray">' + esc(path[0]) + '</span>' +
+                    '<span class="cat-sep">›</span>' +
+                    '<span class="tag tag-gray">' + esc(path[1]) + '</span>' +
+                    '<span class="cat-sep">›</span>' +
+                    '<span class="tag tag-pink">' + esc(path[2]) + '</span>' +
+                  '</div><div class="pg-m" style="margin-top:3px">品牌：' + esc(brandOf(p.id)) + '</div></td>' +
                   '<td style="white-space:nowrap"><b>NT$' + money(p.minPrice || listPrice(p)) + '</b></td>' +
                   '<td style="white-space:nowrap">' +
                     (c.approved ? '<span class="tag tag-ok">已审核 ' + c.approved + '</span> ' : '') +
@@ -1711,6 +1765,8 @@
     if (t.hasAttribute('data-todo-filter')) {
       var tfk = t.getAttribute('data-todo-filter');
       ST.todoFilter[tfk] = t.value;
+      if (tfk === 'cat1') { ST.todoFilter.cat2 = 'all'; ST.todoFilter.cat3 = 'all'; }
+      if (tfk === 'cat2') { ST.todoFilter.cat3 = 'all'; }
       render();
       return;
     }
@@ -1723,13 +1779,8 @@
       return;
     }
     if (t.hasAttribute('data-todo-chk-all')) {
-      var kwA = ST.todoFilter.kw || '';
-      var catA = ST.todoFilter.cat || 'all';
       if (!ST.todoFilter.checked) ST.todoFilter.checked = {};
-      D.products.forEach(function (p) {
-        if (catA !== 'all' && catOf(p.id) !== catA) return;
-        var hay = String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + catOf(p.id);
-        if (!matchMultiIdsOrText([p.id], hay, kwA)) return;
+      filteredTodoProducts().forEach(function (p) {
         if (t.checked) ST.todoFilter.checked[p.id] = true;
         else delete ST.todoFilter.checked[p.id];
       });
