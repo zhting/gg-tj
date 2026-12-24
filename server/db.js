@@ -3,8 +3,10 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 const woniugou = require('./woniugou');
+const auth = require('./auth');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DEFAULT_DB_PATH = path.resolve(ROOT_DIR, process.env.DB_PATH || 'data/ggtj.db');
@@ -280,6 +282,61 @@ function initSchema(d) {
       detail TEXT DEFAULT '',
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS admin_users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT UNIQUE NOT NULL,
+      password_salt TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'admin',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      username TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES admin_users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS shop_carts (
+      visitor_id TEXT PRIMARY KEY,
+      cart_json TEXT DEFAULT '[]',
+      bundles_json TEXT DEFAULT '[]',
+      address_json TEXT DEFAULT 'null',
+      coupon INTEGER DEFAULT 0,
+      note TEXT DEFAULT '',
+      favs_json TEXT DEFAULT '[]',
+      footprints_json TEXT DEFAULT '[]',
+      demo TEXT DEFAULT 'basic',
+      many_sub TEXT DEFAULT 'full',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS shop_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_no TEXT UNIQUE NOT NULL,
+      visitor_id TEXT DEFAULT '',
+      pay_method TEXT NOT NULL DEFAULT 'cod',
+      status TEXT NOT NULL DEFAULT 'pending_shipment',
+      address_json TEXT NOT NULL,
+      note TEXT DEFAULT '',
+      lines_json TEXT DEFAULT '[]',
+      bundles_json TEXT DEFAULT '[]',
+      totals_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS shop_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      visitor_id TEXT DEFAULT '',
+      event_name TEXT NOT NULL,
+      payload_json TEXT DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
   `);
 
   const ensureCol = (table, col, ddl) => {
@@ -292,6 +349,8 @@ function initSchema(d) {
   ensureCol('paired_sets', 'is_mock', 'INTEGER DEFAULT 1');
   ensureCol('paired_sets', 'main_color_json', 'TEXT DEFAULT NULL');
   ensureCol('paired_sets', 'match_colors_json', "TEXT DEFAULT '{}'");
+  ensureCol('paired_sets', 'ai_mode', "TEXT DEFAULT ''");
+  ensureCol('paired_sets', 'ai_note', "TEXT DEFAULT ''");
   ensureCol('models', 'is_mock', 'INTEGER DEFAULT 1');
 }
 
@@ -499,6 +558,22 @@ function seedIfEmpty(d) {
       bundle: B.bundle || { id: 'T01', name: '運動穿搭三件組', enabled: true, rate: 0.8, slots: [] },
       outfitLooks: B.outfitLooks || {}
     }));
+  }
+  if (!getSetting(d, 'freight_rules', '')) {
+    const fRules = (legacy.mockData && legacy.mockData.freightConfig && legacy.mockData.freightConfig.freightRules) || [];
+    setSetting(d, 'freight_rules', JSON.stringify(fRules));
+  }
+
+  const adminCount = d.prepare('SELECT COUNT(*) AS c FROM admin_users').get().c;
+  if (adminCount === 0) {
+    const initUser = String(process.env.ADMIN_USERNAME || 'admin').trim() || 'admin';
+    const initPass = process.env.ADMIN_PASSWORD || 'gg202612';
+    const { salt, hash } = auth.hashPassword(initPass);
+    const ts = nowIso();
+    d.prepare(`
+      INSERT INTO admin_users (username, password_salt, password_hash, role, created_at, updated_at)
+      VALUES (?, ?, ?, 'admin', ?, ?)
+    `).run(initUser, salt, hash, ts, ts);
   }
 
   const dictCount = d.prepare('SELECT COUNT(*) AS c FROM wn_dictionaries').get().c;
@@ -792,9 +867,21 @@ function listPairedSets() {
       enabled: Boolean(r.enabled),
       isLive: Boolean(r.is_live),
       isMock: r.is_mock !== 0,
+      aiMode: r.ai_mode || '',
+      aiNote: r.ai_note || '',
       updatedAt: r.updated_at
     };
   });
+}
+
+function nextPairCode() {
+  const rows = getDb().prepare('SELECT code FROM paired_sets').all();
+  let maxNum = 1000;
+  for (const r of rows) {
+    const m = String(r.code || '').match(/DP-(\d+)/);
+    if (m) maxNum = Math.max(maxNum, Number(m[1]));
+  }
+  return `DP-${maxNum + 1}`;
 }
 
 function upsertPairedSet(r) {
@@ -807,8 +894,8 @@ function upsertPairedSet(r) {
     INSERT INTO paired_sets (
       id, code, audit_status, main_pid, main_color_json, match_pids_json, match_colors_json, name, tpl_name, rate,
       source, gen_images_json, flatlay_url, model_look_url, matched_model_json,
-      style_label, enabled, is_live, is_mock, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      style_label, enabled, is_live, is_mock, ai_mode, ai_note, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       code = excluded.code,
       audit_status = excluded.audit_status,
@@ -828,6 +915,8 @@ function upsertPairedSet(r) {
       enabled = excluded.enabled,
       is_live = excluded.is_live,
       is_mock = excluded.is_mock,
+      ai_mode = excluded.ai_mode,
+      ai_note = excluded.ai_note,
       updated_at = excluded.updated_at
   `).run(
     r.id, r.code, r.auditStatus || 'pending', Number(r.mainPid),
@@ -837,7 +926,8 @@ function upsertPairedSet(r) {
     r.name || '未命名套装', r.tplName || '運動穿搭三件組', typeof r.rate === 'number' ? r.rate : 0.8,
     r.source || 'ai', JSON.stringify(r.genImages || ['model']), r.flatlayUrl || '', r.modelLookUrl || '',
     r.matchedModel ? JSON.stringify(r.matchedModel) : null, r.styleLabel || '',
-    r.enabled === false ? 0 : 1, r.isLive ? 1 : 0, isMock, r.updatedAt || nowShort()
+    r.enabled === false ? 0 : 1, r.isLive ? 1 : 0, isMock,
+    String(r.aiMode || ''), String(r.aiNote || ''), r.updatedAt || nowShort()
   );
 }
 
@@ -1045,7 +1135,420 @@ function resetDemoData() {
   const d = getDb();
   d.exec('DELETE FROM product_skus; DELETE FROM products; DELETE FROM paired_sets; DELETE FROM models;');
   seedIfEmpty(d);
-  addSyncLog('重置数据', 'local', '演示业务数据', 0, 'ok', '保留 API 令牌、AI 中转站配置与字典，已重置本地模拟商品/搭配/模特数据');
+  addSyncLog('重置数据', 'local', '演示业务数据', 0, 'ok', '保留管理员账号、API 令牌、AI 中转站配置与字典，已重置本地模拟商品/搭配/模特数据');
+}
+
+function saveBundleCfgAndPublish(cfg, fromListId) {
+  const d = getDb();
+  d.exec('BEGIN');
+  try {
+    if (fromListId) {
+      d.prepare('UPDATE paired_sets SET is_live = 0').run();
+      d.prepare('UPDATE paired_sets SET is_live = 1, updated_at = ? WHERE id = ?').run(nowShort(), String(fromListId));
+    }
+    setSetting(d, 'bundle_cfg', JSON.stringify(cfg));
+    setSetting(d, 'published_at', nowIso());
+    d.exec('COMMIT');
+  } catch (err) {
+    d.exec('ROLLBACK');
+    throw err;
+  }
+  return getBundleCfg();
+}
+
+function verifyAdminCredentials(username, password) {
+  const d = getDb();
+  const uname = String(username || '').trim();
+  if (!uname || !password) return null;
+  const user = d.prepare('SELECT id, username, password_salt, password_hash, role FROM admin_users WHERE username = ?').get(uname);
+  if (!user) return null;
+  if (!auth.verifyPasswordHash(password, user.password_salt, user.password_hash)) return null;
+  return { id: user.id, username: user.username, role: user.role };
+}
+
+function pruneExpiredSessions() {
+  getDb().prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(Date.now());
+}
+
+function createAdminSession(user, ttlHours) {
+  pruneExpiredSessions();
+  const hours = Math.max(1, Math.min(720, Number(ttlHours) || Number(process.env.SESSION_TTL_HOURS) || 24));
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = auth.hashSessionToken(rawToken);
+  const expiresAt = Date.now() + hours * 3600 * 1000;
+  getDb().prepare(`
+    INSERT INTO admin_sessions (token_hash, user_id, username, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(tokenHash, user.id, user.username, expiresAt, nowIso());
+  return { token: rawToken, maxAgeSec: hours * 3600, expiresAt };
+}
+
+function getAdminSession(rawToken) {
+  if (!rawToken) return null;
+  const tokenHash = auth.hashSessionToken(rawToken);
+  const row = getDb().prepare('SELECT token_hash, user_id, username, expires_at FROM admin_sessions WHERE token_hash = ?').get(tokenHash);
+  if (!row) return null;
+  if (row.expires_at <= Date.now()) {
+    getDb().prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(tokenHash);
+    return null;
+  }
+  return { userId: row.user_id, username: row.username, expiresAt: row.expires_at };
+}
+
+function deleteAdminSession(rawToken) {
+  if (!rawToken) return;
+  const tokenHash = auth.hashSessionToken(rawToken);
+  getDb().prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(tokenHash);
+}
+
+function getFreightRules() {
+  const d = getDb();
+  return safeJsonParse(getSetting(d, 'freight_rules', '[]'), []);
+}
+
+function freightOfAmount(total) {
+  const rules = getFreightRules();
+  for (const r of rules) {
+    if (total >= Number(r.minPrice || 0) && (r.maxPrice == null || total < Number(r.maxPrice))) {
+      return Number(r.freight || 0);
+    }
+  }
+  return 0;
+}
+
+function getShopState(visitorId) {
+  if (!visitorId) return null;
+  const row = getDb().prepare('SELECT * FROM shop_carts WHERE visitor_id = ?').get(String(visitorId).slice(0, 80));
+  if (!row) return null;
+  return {
+    cart: safeJsonParse(row.cart_json, []),
+    bundles: safeJsonParse(row.bundles_json, []),
+    address: safeJsonParse(row.address_json, null),
+    coupon: Boolean(row.coupon),
+    note: row.note || '',
+    favs: safeJsonParse(row.favs_json, []),
+    footprints: safeJsonParse(row.footprints_json, []),
+    demo: row.demo || 'basic',
+    manySub: row.many_sub || 'full',
+    updatedAt: row.updated_at
+  };
+}
+
+function saveShopState(visitorId, payload) {
+  if (!visitorId) throw new Error('Missing visitorId');
+  const vid = String(visitorId).slice(0, 80);
+  const d = getDb();
+  d.prepare(`
+    INSERT INTO shop_carts (
+      visitor_id, cart_json, bundles_json, address_json, coupon, note,
+      favs_json, footprints_json, demo, many_sub, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(visitor_id) DO UPDATE SET
+      cart_json = excluded.cart_json,
+      bundles_json = excluded.bundles_json,
+      address_json = excluded.address_json,
+      coupon = excluded.coupon,
+      note = excluded.note,
+      favs_json = excluded.favs_json,
+      footprints_json = excluded.footprints_json,
+      demo = excluded.demo,
+      many_sub = excluded.many_sub,
+      updated_at = excluded.updated_at
+  `).run(
+    vid,
+    JSON.stringify(Array.isArray(payload.cart) ? payload.cart : []),
+    JSON.stringify(Array.isArray(payload.bundles) ? payload.bundles : []),
+    JSON.stringify(payload.address || null),
+    payload.coupon ? 1 : 0,
+    String(payload.note || '').slice(0, 300),
+    JSON.stringify(Array.isArray(payload.favs) ? payload.favs.slice(0, 100) : []),
+    JSON.stringify(Array.isArray(payload.footprints) ? payload.footprints.slice(0, 100) : []),
+    String(payload.demo || 'basic').slice(0, 20),
+    String(payload.manySub || 'full').slice(0, 20),
+    nowIso()
+  );
+  return getShopState(vid);
+}
+
+function createShopOrder(visitorId, input) {
+  const d = getDb();
+  const address = input && input.address;
+  if (!address || !address.name || !address.phone) {
+    const err = new Error('请先填写完整的收货人信息');
+    err.status = 400;
+    throw err;
+  }
+  const reqLines = Array.isArray(input.lines) ? input.lines : [];
+  const reqBundles = Array.isArray(input.bundles) ? input.bundles : [];
+  if (!reqLines.length && !reqBundles.length) {
+    const err = new Error('请至少选择一件商品或套装再提交订单');
+    err.status = 400;
+    throw err;
+  }
+
+  const bundleCfg = getBundleCfg();
+  const rate = (bundleCfg && bundleCfg.bundle && typeof bundleCfg.bundle.rate === 'number') ? bundleCfg.bundle.rate : 0.8;
+  const maxPerOrder = (bundleCfg && typeof bundleCfg.maxPerOrder === 'number') ? bundleCfg.maxPerOrder : 2;
+  const payMethod = ['cod', 'card', 'jko'].includes(input.pay) ? input.pay : 'cod';
+
+  const getProd = d.prepare('SELECT id, title, min_price, max_price, original_price FROM products WHERE id = ?');
+  const getSku = d.prepare('SELECT * FROM product_skus WHERE id = ? AND product_id = ?');
+  const decSku = d.prepare('UPDATE product_skus SET inventory = inventory - ? WHERE id = ? AND inventory >= ?');
+
+  const resolvedLines = [];
+  const resolvedBundles = [];
+  let normalSum = 0;
+  let bListSum = 0;
+  let bPaySum = 0;
+
+  d.exec('BEGIN');
+  try {
+    for (const l of reqLines) {
+      const pid = Number(l.pid);
+      const skuId = Number(l.skuId);
+      const qty = Math.max(1, Math.min(99, Math.floor(Number(l.qty) || 1)));
+      const ship = l.ship === 'air' ? 'air' : 'sea';
+      const prod = getProd.get(pid);
+      if (!prod) {
+        const err = new Error(`商品 #${pid} 不存在或已下架`);
+        err.status = 400;
+        throw err;
+      }
+      const sku = skuId ? getSku.get(skuId, pid) : null;
+      if (sku) {
+        if (Number(sku.inventory) < qty) {
+          const err = new Error(`商品「${prod.title}」所选规格库存不足（剩余 ${sku.inventory}）`);
+          err.status = 409;
+          throw err;
+        }
+        const upd = decSku.run(qty, sku.id, qty);
+        if (!upd.changes) {
+          const err = new Error(`商品「${prod.title}」库存已被抢购，请刷新重试`);
+          err.status = 409;
+          throw err;
+        }
+      }
+      const unitPrice = sku
+        ? (ship === 'air' ? (Number(sku.price) || Number(prod.max_price)) : (Number(sku.depletion_price) || Number(sku.app_price) || Number(prod.min_price)))
+        : (ship === 'air' ? Number(prod.max_price) : Number(prod.min_price));
+      normalSum += unitPrice * qty;
+      resolvedLines.push({
+        pid,
+        title: prod.title,
+        skuId: sku ? sku.id : null,
+        skuName: sku ? (sku.name || `${sku.attr_val_1 || ''} ${sku.attr_val_2 || ''}`.trim()) : '',
+        ship,
+        qty,
+        price: unitPrice
+      });
+    }
+
+    for (const b of reqBundles) {
+      const bQty = Math.max(1, Math.min(maxPerOrder, Math.floor(Number(b.qty) || 1)));
+      const items = Array.isArray(b.items) ? b.items : [];
+      if (items.length < 2) {
+        const err = new Error('套装商品明细无效');
+        err.status = 400;
+        throw err;
+      }
+      let listSingle = 0;
+      const resolvedItems = [];
+      for (const it of items) {
+        const pid = Number(it.pid);
+        const skuId = Number(it.skuId);
+        const prod = getProd.get(pid);
+        if (!prod) {
+          const err = new Error(`套装内商品 #${pid} 不存在或已下架`);
+          err.status = 400;
+          throw err;
+        }
+        const sku = skuId ? getSku.get(skuId, pid) : null;
+        if (sku) {
+          if (Number(sku.inventory) < bQty) {
+            const err = new Error(`套装内「${prod.title}」库存不足（剩余 ${sku.inventory}）`);
+            err.status = 409;
+            throw err;
+          }
+          const upd = decSku.run(bQty, sku.id, bQty);
+          if (!upd.changes) {
+            const err = new Error(`套装内「${prod.title}」库存不足`);
+            err.status = 409;
+            throw err;
+          }
+        }
+        const listPrice = sku
+          ? (Number(sku.depletion_price) || Number(sku.app_price) || Number(sku.price) || Number(prod.min_price))
+          : Number(prod.min_price);
+        listSingle += listPrice;
+        resolvedItems.push({
+          pid,
+          title: prod.title,
+          skuId: sku ? sku.id : null,
+          skuName: sku ? (sku.name || `${sku.attr_val_1 || ''} ${sku.attr_val_2 || ''}`.trim()) : '',
+          list: listPrice
+        });
+      }
+      const bRate = (typeof b.rate === 'number' && b.rate > 0.3 && b.rate <= 1) ? b.rate : rate;
+      const bundleUnitPay = Math.round((listSingle * bRate) / 10) * 10;
+      let allocRem = bundleUnitPay;
+      resolvedItems.forEach((it, idx) => {
+        if (idx === resolvedItems.length - 1) it.alloc = allocRem;
+        else {
+          it.alloc = listSingle > 0 ? Math.round((bundleUnitPay * it.list) / listSingle) : 0;
+          allocRem -= it.alloc;
+        }
+      });
+      bListSum += listSingle * bQty;
+      bPaySum += bundleUnitPay * bQty;
+      resolvedBundles.push({
+        name: String(b.name || (bundleCfg.bundle && bundleCfg.bundle.name) || '運動穿搭套裝').slice(0, 60),
+        rate: bRate,
+        qty: bQty,
+        list: listSingle,
+        price: bundleUnitPay,
+        items: resolvedItems
+      });
+    }
+
+    const couponDiscount = input.coupon && normalSum > 0 ? Math.round(normalSum * 0.2) : 0;
+    const payGoods = normalSum + bPaySum;
+    const freight = freightOfAmount(payGoods);
+    const total = Math.max(0, payGoods + freight - couponDiscount);
+    const totals = {
+      goods: Math.round(normalSum + bListSum),
+      bSave: Math.round(bListSum - bPaySum),
+      coupon: couponDiscount,
+      freight,
+      total: Math.round(total)
+    };
+
+    const orderNo = `GG${Date.now().toString().slice(-8)}${crypto.randomInt(10, 99)}`;
+    const status = payMethod === 'cod' ? 'pending_shipment' : 'pending_payment';
+    const createdAt = nowIso();
+    d.prepare(`
+      INSERT INTO shop_orders (
+        order_no, visitor_id, pay_method, status, address_json, note,
+        lines_json, bundles_json, totals_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      orderNo,
+      String(visitorId || '').slice(0, 80),
+      payMethod,
+      status,
+      JSON.stringify(address),
+      String(input.note || '').slice(0, 300),
+      JSON.stringify(resolvedLines),
+      JSON.stringify(resolvedBundles),
+      JSON.stringify(totals),
+      createdAt
+    );
+
+    if (visitorId) {
+      const vid = String(visitorId).slice(0, 80);
+      const existingRow = d.prepare('SELECT cart_json, bundles_json FROM shop_carts WHERE visitor_id = ?').get(vid);
+      if (existingRow) {
+        const curCart = safeJsonParse(existingRow.cart_json, []);
+        const curBundles = safeJsonParse(existingRow.bundles_json, []);
+        const soldLineKeys = new Set(reqLines.map((l) => l.key).filter(Boolean));
+        const soldBundleIds = new Set(reqBundles.map((b) => b.id).filter(Boolean));
+        const nextCart = soldLineKeys.size
+          ? curCart.filter((c) => !soldLineKeys.has(c.key))
+          : (reqLines.length ? [] : curCart);
+        const nextBundles = soldBundleIds.size
+          ? curBundles.filter((b) => !soldBundleIds.has(b.id))
+          : (reqBundles.length ? [] : curBundles);
+        d.prepare('UPDATE shop_carts SET cart_json = ?, bundles_json = ?, note = ?, updated_at = ? WHERE visitor_id = ?')
+          .run(JSON.stringify(nextCart), JSON.stringify(nextBundles), '', createdAt, vid);
+      }
+    }
+
+    d.prepare(`
+      INSERT INTO shop_events (visitor_id, event_name, payload_json, created_at)
+      VALUES (?, ?, ?, ?)
+    `).run(
+      String(visitorId || '').slice(0, 80),
+      'order_submitted',
+      JSON.stringify({ orderNo, payMethod, status, bundleCount: resolvedBundles.length, total: totals.total }),
+      createdAt
+    );
+
+    d.exec('COMMIT');
+    return {
+      no: orderNo,
+      orderNo,
+      pay: payMethod,
+      status,
+      address,
+      note: String(input.note || '').slice(0, 300),
+      lines: resolvedLines,
+      bundles: resolvedBundles,
+      totals,
+      createdAt
+    };
+  } catch (err) {
+    d.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function hydrateOrderRow(r) {
+  return {
+    id: r.id,
+    no: r.order_no,
+    orderNo: r.order_no,
+    visitorId: r.visitor_id,
+    pay: r.pay_method,
+    status: r.status,
+    address: safeJsonParse(r.address_json, {}),
+    note: r.note || '',
+    lines: safeJsonParse(r.lines_json, []),
+    bundles: safeJsonParse(r.bundles_json, []),
+    totals: safeJsonParse(r.totals_json, {}),
+    createdAt: r.created_at
+  };
+}
+
+function listShopOrders(limit = 50, visitorId = '') {
+  const d = getDb();
+  const lim = Math.max(1, Math.min(200, Number(limit) || 50));
+  if (visitorId) {
+    return d.prepare('SELECT * FROM shop_orders WHERE visitor_id = ? ORDER BY id DESC LIMIT ?')
+      .all(String(visitorId).slice(0, 80), lim)
+      .map(hydrateOrderRow);
+  }
+  return d.prepare('SELECT * FROM shop_orders ORDER BY id DESC LIMIT ?').all(lim).map(hydrateOrderRow);
+}
+
+function recordShopEvent(visitorId, eventName, payload) {
+  const name = String(eventName || '').trim().slice(0, 60);
+  if (!name) return;
+  getDb().prepare(`
+    INSERT INTO shop_events (visitor_id, event_name, payload_json, created_at)
+    VALUES (?, ?, ?, ?)
+  `).run(
+    String(visitorId || '').slice(0, 80),
+    name,
+    JSON.stringify(payload && typeof payload === 'object' ? payload : {}),
+    nowIso()
+  );
+}
+
+function getShopAnalytics() {
+  const d = getDb();
+  const counts = d.prepare('SELECT event_name, COUNT(*) AS cnt FROM shop_events GROUP BY event_name ORDER BY cnt DESC').all();
+  const orderRow = d.prepare('SELECT COUNT(*) AS cnt FROM shop_orders').get();
+  const recentOrders = listShopOrders(100);
+  const gmv = recentOrders.reduce((s, o) => s + (Number(o.totals && o.totals.total) || 0), 0);
+  const bundleOrderCount = recentOrders.filter((o) => Array.isArray(o.bundles) && o.bundles.length > 0).length;
+  const recentEvents = d.prepare('SELECT id, visitor_id, event_name, payload_json, created_at FROM shop_events ORDER BY id DESC LIMIT 30').all()
+    .map((e) => ({ id: e.id, visitorId: e.visitor_id, eventName: e.event_name, payload: safeJsonParse(e.payload_json, {}), createdAt: e.created_at }));
+  return {
+    orderCount: orderRow.cnt,
+    bundleOrderCount,
+    gmv,
+    eventCounts: counts.reduce((acc, r) => { acc[r.event_name] = r.cnt; return acc; }, {}),
+    recentEvents
+  };
 }
 
 module.exports = {
@@ -1053,6 +1556,7 @@ module.exports = {
   initDb: getDb,
   getDb,
   nowIso,
+  nowShort,
   upsertProduct,
   listAllProducts,
   setProductExtLib,
@@ -1060,6 +1564,7 @@ module.exports = {
   saveDictionaries,
   getDictionaries,
   listPairedSets,
+  nextPairCode,
   upsertPairedSet,
   deletePairedSet,
   bulkApprovePending,
@@ -1073,8 +1578,20 @@ module.exports = {
   updateAiRelayConfig,
   getBundleCfg,
   saveBundleCfg,
+  saveBundleCfgAndPublish,
   getPublishedAt: () => getSetting(getDb(), 'published_at', ''),
   addSyncLog,
   getSyncLogs,
-  resetDemoData
+  resetDemoData,
+  verifyAdminCredentials,
+  createAdminSession,
+  getAdminSession,
+  deleteAdminSession,
+  getFreightRules,
+  getShopState,
+  saveShopState,
+  createShopOrder,
+  listShopOrders,
+  recordShopEvent,
+  getShopAnalytics
 };

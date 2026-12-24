@@ -1,10 +1,27 @@
 /* ==========================================================
    逛逛运动 · 生产后端 REST API 客户端
-   - 本地生产部署下直连 /api/* (Node.js + SQLite + 蜗牛购 API)
+   - 本地/生产部署直连 /api/* (Node.js + SQLite + 蜗牛购 API + AI 中转)
+   - 管理端先校验登录态（账号 + 密码 + 图形验证码）
    - 若直接作为静态页打开（如 GitHub Pages），自动降级使用本地 mock 数据
    ========================================================== */
 (function () {
   'use strict';
+
+  function getVisitorId() {
+    var key = 'gg_visitor_id';
+    try {
+      var id = localStorage.getItem(key);
+      if (!id) {
+        id = (window.crypto && crypto.randomUUID)
+          ? 'v_' + crypto.randomUUID().replace(/-/g, '')
+          : 'v_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem(key, id);
+      }
+      return id;
+    } catch (e) {
+      return 'v_session';
+    }
+  }
 
   function buildUrl(path, query) {
     if (!query) return path;
@@ -21,7 +38,11 @@
   function req(method, path, body, query) {
     var opts = {
       method: method,
-      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        'X-Visitor-Id': getVisitorId()
+      },
       cache: 'no-store'
     };
     if (body !== undefined) {
@@ -36,6 +57,9 @@
           var err = new Error((data && data.error) || ('HTTP ' + resp.status));
           err.status = resp.status;
           err.data = data;
+          if (resp.status === 401 && data && data.code === 'AUTH_REQUIRED' && typeof api.onAuthRequired === 'function') {
+            api.onAuthRequired(err);
+          }
           throw err;
         }
         return data;
@@ -73,33 +97,46 @@
       if (data.brands) B.brands = Object.assign({}, B.brands || {}, data.brands);
       applyBundleCfgToGlobal(data.bundleCfg);
     }
-    if (role === 'shop' && window.GG_DATA && Array.isArray(data.products)) {
-      var byId = {};
-      (window.GG_DATA.products || []).forEach(function (p) { byId[p.id] = p; });
-      var merged = [];
-      var seen = {};
-      data.products.forEach(function (p) {
-        if (seen[p.id]) return;
-        seen[p.id] = true;
-        var base = byId[p.id];
-        if (base && p.source !== 'woniugou') {
-          merged.push(base);
-        } else {
+    if (role === 'shop' && window.GG_DATA) {
+      if (Array.isArray(data.freightRules) && data.freightRules.length) {
+        window.GG_DATA.freightConfig = { freightRules: data.freightRules };
+      }
+      if (Array.isArray(data.products)) {
+        var byId = {};
+        (window.GG_DATA.products || []).forEach(function (p) { byId[p.id] = p; });
+        var merged = [];
+        var seen = {};
+        data.products.forEach(function (p) {
+          if (seen[p.id]) return;
+          seen[p.id] = true;
+          var base = byId[p.id];
           var skus = (p.productSkus || []).map(function (s) {
             return Object.assign({}, s, {
               productAttributeValueId1: s.productAttributeValueId1 || s.attrValId1 || null,
               productAttributeValueId2: s.productAttributeValueId2 || s.attrValId2 || null,
               price: Number(s.price) || Number(p.maxPrice) || Number(p.minPrice) || 0,
-              depletionPrice: Number(s.depletionPrice) || Number(s.appPrice) || Number(p.minPrice) || 0
+              depletionPrice: Number(s.depletionPrice) || Number(s.appPrice) || Number(p.minPrice) || 0,
+              inventory: s.inventory != null ? Number(s.inventory) : 0
             });
           });
-          merged.push(Object.assign({}, p, {
-            productAttributes: Array.isArray(p.productAttributes) ? p.productAttributes : [],
-            productSkus: skus
-          }));
-        }
-      });
-      window.GG_DATA.products = merged;
+          if (base && p.source !== 'woniugou') {
+            // Merge live SKU inventory & prices from SQLite while keeping local rich assets
+            var skuMap = {};
+            skus.forEach(function (s) { skuMap[s.id] = s; });
+            var updatedSkus = (base.productSkus || []).map(function (bs) {
+              var live = skuMap[bs.id];
+              return live ? Object.assign({}, bs, { inventory: live.inventory, price: live.price || bs.price, depletionPrice: live.depletionPrice || bs.depletionPrice }) : bs;
+            });
+            merged.push(Object.assign({}, base, { productSkus: updatedSkus }));
+          } else {
+            merged.push(Object.assign({}, p, {
+              productAttributes: Array.isArray(p.productAttributes) ? p.productAttributes : [],
+              productSkus: skus
+            }));
+          }
+        });
+        window.GG_DATA.products = merged;
+      }
     }
   }
 
@@ -109,11 +146,137 @@
     document.body.appendChild(s);
   }
 
+  function renderAdminLogin(scriptSrc, noticeMsg) {
+    var root = document.getElementById('admin-root');
+    if (!root) return;
+    var captchaId = '';
+    var busy = false;
+
+    root.innerHTML =
+      '<div class="adm-login-wrap">' +
+        '<div class="adm-login-card">' +
+          '<div class="adm-login-brand">' +
+            '<div class="adm-login-logo">GG</div>' +
+            '<div>' +
+              '<h1>逛逛运动 · 管理后台</h1>' +
+              '<p>老客套装搭配与商品运营控制台</p>' +
+            '</div>' +
+          '</div>' +
+          '<div id="login-err" class="adm-login-err" style="' + (noticeMsg ? '' : 'display:none') + '">' + (noticeMsg || '') + '</div>' +
+          '<form id="adm-login-form" class="adm-login-form" autocomplete="on">' +
+            '<div class="adm-login-field">' +
+              '<label for="lg_user">管理员账号</label>' +
+              '<input class="inp" id="lg_user" name="username" type="text" placeholder="请输入账号" autocomplete="username" required autofocus>' +
+            '</div>' +
+            '<div class="adm-login-field">' +
+              '<label for="lg_pass">登录密码</label>' +
+              '<div class="adm-pass-wrap">' +
+                '<input class="inp" id="lg_pass" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" required>' +
+                '<button type="button" class="adm-pass-eye" id="lg_eye" title="显示/隐藏密码">显示</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="adm-login-field">' +
+              '<label for="lg_cap">验证码</label>' +
+              '<div class="adm-captcha-row">' +
+                '<input class="inp" id="lg_cap" name="captcha" type="text" maxlength="6" placeholder="请输入右侧验证码" autocomplete="off" required>' +
+                '<button type="button" class="adm-captcha-box" id="lg_cap_btn" title="点击刷新验证码">加载中…</button>' +
+              '</div>' +
+              '<div class="adm-captcha-tip">点击图形可换一张（不区分大小写）</div>' +
+            '</div>' +
+            '<button type="submit" class="btn btn-primary adm-login-submit" id="lg_submit">登录管理后台</button>' +
+          '</form>' +
+          '<div class="adm-login-foot">' +
+            '<span>服务端 Session + 图形验证码校验</span>' +
+            '<a href="../shop/index.html#/cart?demo=basic" target="_blank">前往前台商城 ↗</a>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    var errEl = document.getElementById('login-err');
+    var capBtn = document.getElementById('lg_cap_btn');
+    var capInp = document.getElementById('lg_cap');
+    var eyeBtn = document.getElementById('lg_eye');
+    var passInp = document.getElementById('lg_pass');
+    var submitBtn = document.getElementById('lg_submit');
+    var form = document.getElementById('adm-login-form');
+
+    function showErr(msg) {
+      if (!errEl) return;
+      if (!msg) { errEl.style.display = 'none'; errEl.textContent = ''; return; }
+      errEl.style.display = 'block';
+      errEl.textContent = msg;
+    }
+
+    function loadCaptcha() {
+      capBtn.textContent = '刷新中…';
+      return api.getCaptcha().then(function (res) {
+        captchaId = res.captchaId || '';
+        capBtn.innerHTML = res.svg || '重试';
+        if (capInp) capInp.value = '';
+      }).catch(function () {
+        capBtn.textContent = '点击重试';
+      });
+    }
+
+    capBtn.addEventListener('click', loadCaptcha);
+    eyeBtn.addEventListener('click', function () {
+      var show = passInp.type === 'password';
+      passInp.type = show ? 'text' : 'password';
+      eyeBtn.textContent = show ? '隐藏' : '显示';
+    });
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (busy) return;
+      var username = (document.getElementById('lg_user').value || '').trim();
+      var password = passInp.value || '';
+      var captchaCode = (capInp.value || '').trim();
+      if (!username || !password) { showErr('请输入账号和密码'); return; }
+      if (!captchaCode) { showErr('请输入图形验证码'); return; }
+
+      busy = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = '验证中…';
+      showErr('');
+
+      api.login({
+        username: username,
+        password: password,
+        captchaId: captchaId,
+        captchaCode: captchaCode
+      }).then(function () {
+        return api.bootstrap();
+      }).then(function (data) {
+        api.available = true;
+        applyBootstrapToGlobals(data, 'admin');
+        root.innerHTML = '';
+        injectScript(scriptSrc);
+      }).catch(function (err) {
+        busy = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = '登录管理后台';
+        showErr((err && err.message) || '登录失败，请重试');
+        loadCaptcha();
+      });
+    });
+
+    loadCaptcha();
+  }
+
   var api = {
     available: false,
     bootError: null,
+    onAuthRequired: null,
+    getVisitorId: getVisitorId,
+    // Auth
+    getCaptcha: function () { return req('GET', '/api/auth/captcha'); },
+    authMe: function () { return req('GET', '/api/auth/me'); },
+    login: function (payload) { return req('POST', '/api/auth/login', payload); },
+    logout: function () { return req('POST', '/api/auth/logout', {}); },
+    // Bootstrap
     bootstrap: function () { return req('GET', '/api/bootstrap'); },
     shopBootstrap: function () { return req('GET', '/api/shop/bootstrap'); },
+    // Settings & AI
     getSettings: function () { return req('GET', '/api/settings'); },
     saveSettings: function (payload) { return req('PUT', '/api/settings', payload); },
     getAiConfig: function () { return req('GET', '/api/ai-config'); },
@@ -122,6 +285,10 @@
     runAiScene: function (scene, prompt, context) {
       return req('POST', '/api/ai/run', { scene: scene, prompt: prompt, context: context });
     },
+    recommendPlans: function (payload) { return req('POST', '/api/ai/recommend-plans', payload); },
+    batchPair: function (payload) { return req('POST', '/api/ai/batch-pair', payload); },
+    generateModel: function (payload) { return req('POST', '/api/ai/generate-model', payload); },
+    // Woniugou
     getDictionaries: function () { return req('GET', '/api/woniugou/dictionaries'); },
     syncDictionaries: function () { return req('POST', '/api/woniugou/dictionaries/sync', {}); },
     listWoniugouProducts: function (query) { return req('GET', '/api/woniugou/products', undefined, query); },
@@ -130,6 +297,7 @@
       return req('POST', '/api/woniugou/products/pull', { ids: ids, addToExt: Boolean(addToExt) });
     },
     getUpDownLogs: function (query) { return req('GET', '/api/woniugou/updown-logs', undefined, query); },
+    // Admin domain data
     setExtLib: function (pid, inExtLib) {
       return req('PATCH', '/api/products/' + encodeURIComponent(pid) + '/ext', { inExtLib: Boolean(inExtLib) });
     },
@@ -149,11 +317,42 @@
     deleteModel: function (id) { return req('DELETE', '/api/models/' + encodeURIComponent(id)); },
     saveBundleCfg: function (cfg) { return req('PUT', '/api/bundle-config', cfg); },
     getSyncLogs: function () { return req('GET', '/api/sync-logs'); },
+    getAdminOrders: function (limit) { return req('GET', '/api/admin/orders', undefined, { limit: limit || 100 }); },
+    getAdminAnalytics: function () { return req('GET', '/api/admin/analytics'); },
     resetDemoData: function () { return req('POST', '/api/admin/reset', {}); },
+    // Public Shop persistence
+    getShopState: function () { return req('GET', '/api/shop/state'); },
+    saveShopState: function (state) { return req('PUT', '/api/shop/state', state); },
+    listShopOrders: function () { return req('GET', '/api/shop/orders'); },
+    createOrder: function (payload) { return req('POST', '/api/shop/orders', payload); },
+    trackEvent: function (event, params) {
+      return req('POST', '/api/shop/events', { event: event, params: params || {} }).catch(function () {});
+    },
     applyBootstrapToGlobals: applyBootstrapToGlobals,
+    renderAdminLogin: renderAdminLogin,
     bootApp: function (scriptSrc, role) {
-      var endpoint = role === 'shop' ? '/api/shop/bootstrap' : '/api/bootstrap';
-      req('GET', endpoint).then(function (data) {
+      if (role === 'admin') {
+        api.onAuthRequired = function () {
+          window.location.reload();
+        };
+        req('GET', '/api/auth/me').then(function (me) {
+          api.available = true;
+          if (!me || !me.authenticated) {
+            renderAdminLogin(scriptSrc, '');
+            return null;
+          }
+          return req('GET', '/api/bootstrap').then(function (data) {
+            applyBootstrapToGlobals(data, 'admin');
+            injectScript(scriptSrc);
+          });
+        }).catch(function (err) {
+          api.available = false;
+          api.bootError = err && err.message;
+          injectScript(scriptSrc);
+        });
+        return;
+      }
+      req('GET', '/api/shop/bootstrap').then(function (data) {
         api.available = true;
         applyBootstrapToGlobals(data, role);
         injectScript(scriptSrc);
