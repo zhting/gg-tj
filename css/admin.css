@@ -940,6 +940,43 @@ img { display: block; max-width: 100%; }
   margin-top: auto; padding-top: 8px; border-top: 1px solid #f1f5f9;
   display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
 }
+/* 商品管理 · 蜗牛购商城拉取 */
+.snail-banner {
+  background: linear-gradient(135deg, #f0fdf4 0%, #eff6ff 55%, #fff5f9 100%);
+  border: 1px solid #d1e9ff;
+  border-radius: 12px;
+  padding: 15px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.snail-banner-l { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.snail-banner-hd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.snail-banner-hd h2 { font-size: 15px; font-weight: 700; color: var(--ink); }
+.snail-banner-l p { font-size: 12px; color: var(--ink-2); }
+.snail-conn-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; border-radius: 999px;
+  background: #ecfdf5; border: 1px solid #a7f3d0;
+  color: #047857; font-size: 11px; font-weight: 700;
+}
+.snail-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, .24);
+}
+.snail-banner-r { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.snail-opt-chk {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: 8px;
+  background: #fff; border: 1px solid var(--line);
+  font-size: 12px; color: var(--ink-2); cursor: pointer; user-select: none;
+}
+.snail-opt-chk input { accent-color: var(--pink); }
+.tag-snail { background: #ecfeff; color: #0e7490; border: 1px solid #a5f3fc; }
+.tag-native { background: #f3f4f6; color: #4b5563; }
+
 @media (max-width: 1180px) { .bundle-grid { grid-template-columns: 1fr; } }
 @media (max-width: 1020px) { .model-grid { grid-template-columns: 1fr; } }
 

@@ -14,9 +14,10 @@
   var root = document.getElementById('admin-root');
 
   var ALLOWED_CATS = { '服裝': 1, '運動鞋': 1, '包袋': 1 };
-  D.products = (D.products || []).filter(function (p) {
+  var NATIVE_PRODUCTS = (D.products || []).filter(function (p) {
     return !!ALLOWED_CATS[(B.categories && B.categories[p.id]) || ''];
   });
+  D.products = NATIVE_PRODUCTS.slice();
 
   var PM = {};
   D.products.forEach(function (p) { PM[p.id] = p; });
@@ -213,12 +214,113 @@
     try { localStorage.setItem('gg_admin_ext_lib_v1', JSON.stringify(ST.extLibPids)); } catch (e) {}
   }
 
+  var SNAIL_MALL_CATALOG = [
+    {
+      id: 30101, snailCode: 'WN-88101', channel: '蜗牛购 · 台湾站',
+      title: '蜗牛购 · 轻机能防风立领冲锋夹克',
+      catPath: ['服裝', '男裝', '夾克外套'], brand: 'Urban Trail',
+      minPrice: 890, originalPrice: 1280, maxPrice: 1280, cost: 410, stock: 168,
+      skuDesc: '黑 / 军绿 / 藏青 · M-2XL',
+      productImageUrl: '../image/products/p250151_sku1.jpg',
+      productSkus: [{ id: 930101, specName: '军绿 L', price: 890, productImageUrl: '../image/products/p250151_sku1.jpg' }]
+    },
+    {
+      id: 30102, snailCode: 'WN-88102', channel: '蜗牛购 · 应季新品',
+      title: '蜗牛购 · 城市通勤轻量双面羽绒马甲',
+      catPath: ['服裝', '男裝', '馬甲背心'], brand: 'Urban Move',
+      minPrice: 760, originalPrice: 1120, maxPrice: 1120, cost: 340, stock: 94,
+      skuDesc: '深灰 / 卡其 · M-XL',
+      productImageUrl: '../image/products/p250105_sku2.jpg',
+      productSkus: [{ id: 930102, specName: '深灰 L', price: 760, productImageUrl: '../image/products/p250105_sku2.jpg' }]
+    },
+    {
+      id: 30103, snailCode: 'WN-88103', channel: '蜗牛购 · 爆款热销',
+      title: '蜗牛购 · 冰感弹力修身运动短袖T恤',
+      catPath: ['服裝', '女裝', '短袖T恤'], brand: 'GG Active',
+      minPrice: 299, originalPrice: 460, maxPrice: 460, cost: 125, stock: 312,
+      skuDesc: '雾霾蓝 / 浅灰 / 纯白 · S-L',
+      productImageUrl: '../image/products/p250358_car1.jpg',
+      productSkus: [{ id: 930103, specName: '浅灰 M', price: 299, productImageUrl: '../image/products/p250358_car1.jpg' }]
+    },
+    {
+      id: 30104, snailCode: 'WN-88104', channel: '蜗牛购 · 台湾站',
+      title: '蜗牛购 · 春秋显瘦廓形休闲西装外套',
+      catPath: ['服裝', '女裝', '休閑西裝外套'], brand: 'Snail Studio',
+      minPrice: 680, originalPrice: 980, maxPrice: 980, cost: 310, stock: 76,
+      skuDesc: '燕麦色 / 经典黑 · S-XL',
+      productImageUrl: '../image/products/p247941_main.jpg',
+      productSkus: [{ id: 930104, specName: '燕麦色 M', price: 680, productImageUrl: '../image/products/p247941_main.jpg' }]
+    },
+    {
+      id: 30105, snailCode: 'WN-88105', channel: '蜗牛购 · 爆款热销',
+      title: '蜗牛购 · 缓震防滑户外越野工装鞋',
+      catPath: ['運動鞋', '男鞋', '戶外工裝鞋'], brand: 'TrailPro',
+      minPrice: 720, originalPrice: 1090, maxPrice: 1090, cost: 330, stock: 145,
+      skuDesc: '沙色 / 炭黑 · 40-44',
+      productImageUrl: '../image/products/p249858_sku1.jpg',
+      productSkus: [{ id: 930105, specName: '沙色 42', price: 720, productImageUrl: '../image/products/p249858_sku1.jpg' }]
+    },
+    {
+      id: 30106, snailCode: 'WN-88106', channel: '蜗牛购 · 应季新品',
+      title: '蜗牛购 · 轻盈透气泡棉飞织慢跑鞋',
+      catPath: ['運動鞋', '男鞋', '飛織運動鞋'], brand: 'Urban Move',
+      minPrice: 540, originalPrice: 820, maxPrice: 820, cost: 240, stock: 205,
+      skuDesc: '黑白 / 灰橙 · 39-44',
+      productImageUrl: '../image/products/p249802_sku1.jpg',
+      productSkus: [{ id: 930106, specName: '黑白 42', price: 540, productImageUrl: '../image/products/p249802_sku1.jpg' }]
+    },
+    {
+      id: 30107, snailCode: 'WN-88107', channel: '蜗牛购 · 台湾站',
+      title: '蜗牛购 · 复古增高拼色情侣厚底小白鞋',
+      catPath: ['運動鞋', '情侶鞋', '厚底小白鞋'], brand: 'GG Active',
+      minPrice: 490, originalPrice: 740, maxPrice: 740, cost: 215, stock: 260,
+      skuDesc: '白红 / 白绿 · 36-44',
+      productImageUrl: '../image/products/p249800_sku2.jpg',
+      productSkus: [{ id: 930107, specName: '白红 41', price: 490, productImageUrl: '../image/products/p249800_sku2.jpg' }]
+    },
+    {
+      id: 30108, snailCode: 'WN-88108', channel: '蜗牛购 · 爆款热销',
+      title: '蜗牛购 · 轻量防水斜跨机能月牙包',
+      catPath: ['包袋', '休閒包', '斜跨月牙包'], brand: 'Snail Carry',
+      minPrice: 320, originalPrice: 490, maxPrice: 490, cost: 135, stock: 190,
+      skuDesc: '曜石黑 / 奶白色 · 均码',
+      productImageUrl: '../image/products/p249878_main.jpg',
+      productSkus: [{ id: 930108, specName: '曜石黑 均码', price: 320, productImageUrl: '../image/products/p249878_main.jpg' }]
+    },
+    {
+      id: 30109, snailCode: 'WN-88109', channel: '蜗牛购 · 应季新品',
+      title: '蜗牛购 · 通勤大容量帆布单肩托特包',
+      catPath: ['包袋', '女包', '單肩托特包'], brand: 'Snail Carry',
+      minPrice: 360, originalPrice: 550, maxPrice: 550, cost: 150, stock: 128,
+      skuDesc: '米杏 / 炭灰 · 均码',
+      productImageUrl: '../image/products/p249453_main.jpg',
+      productSkus: [{ id: 930109, specName: '米杏 均码', price: 360, productImageUrl: '../image/products/p249453_main.jpg' }]
+    }
+  ];
+  var SNAIL_MALL_MAP = {};
+  SNAIL_MALL_CATALOG.forEach(function (item) { SNAIL_MALL_MAP[item.id] = item; });
+
+  function loadSnailPulled() {
+    try {
+      var raw = localStorage.getItem('gg_admin_snail_pulled_v1');
+      if (raw) {
+        var arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return arr;
+      }
+    } catch (e) {}
+    return [];
+  }
+  function saveSnailPulled() {
+    try { localStorage.setItem('gg_admin_snail_pulled_v1', JSON.stringify(ST.snailPulled)); } catch (e) {}
+  }
+
   var meta = loadMeta();
   var ST = {
-    nav: 'bundles', // 'bundles' | 'todo' | 'models'
+    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models'
     auditTab: 'approved', // 'approved' | 'pending'
     listViewMode: 'grid', // 'grid' | 'table'
     todoTab: 'main', // 'main' | 'extended'
+    prodTab: 'snail', // 'snail' | 'local'
     view: 'list', // 'list' | 'pick-main' | 'create'
     detailMainPid: null,
     mode: 'ai', // 'ai' | 'manual'
@@ -230,6 +332,11 @@
     libFilter: { kw: '', cat: 'all' },
     todoFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} },
     extFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all' },
+    prodFilter: { kw: '', source: 'all', cat1: 'all' },
+    snailFilter: { kw: '', channel: 'all', cat1: 'all', status: 'all', checked: {} },
+    snailAddToExt: false,
+    snailLastSync: '今天 10:00',
+    snailPulled: loadSnailPulled(),
     modelFilter: { kw: '', region: 'all', gender: 'all', ageGroup: 'all', occupation: 'all', heightRange: 'all', bodyType: 'all', interest: 'all', style: 'all' },
     todoAiScope: 'list', // 'list' | 'extended'
     todoAiImageMode: 'both', // 'both' | 'flatlay' | 'model'
@@ -261,6 +368,63 @@
     justSoldOut: (B.justSoldOut || []).slice(),
     outfitLooks: clone(B.outfitLooks || {})
   };
+
+  function isSnailPulled(pid) {
+    return ST.snailPulled.some(function (rec) { return rec.id === pid; });
+  }
+  function snailPulledRec(pid) {
+    return ST.snailPulled.filter(function (rec) { return rec.id === pid; })[0] || null;
+  }
+  function syncPulledProductsIntoCatalog() {
+    var combined = NATIVE_PRODUCTS.slice();
+    var seen = {};
+    combined.forEach(function (p) { seen[p.id] = true; });
+    ST.snailPulled.forEach(function (rec) {
+      var item = SNAIL_MALL_MAP[rec.id];
+      if (!item || seen[item.id]) return;
+      seen[item.id] = true;
+      var prod = {
+        id: item.id,
+        title: item.title,
+        minPrice: item.minPrice,
+        maxPrice: item.maxPrice,
+        originalPrice: item.originalPrice,
+        productImageUrl: item.productImageUrl,
+        productSkus: clone(item.productSkus),
+        sourceMall: '蜗牛购商城',
+        snailCode: item.snailCode,
+        channel: item.channel,
+        pulledAt: rec.pulledAt || '刚刚'
+      };
+      combined.push(prod);
+      if (B.categories) B.categories[item.id] = item.catPath[0];
+      if (B.brands) B.brands[item.id] = item.brand;
+      CAT_TREE_MAP[item.id] = item.catPath.slice();
+      COST_MAP[item.id] = item.cost;
+    });
+    D.products = combined;
+    PM = {};
+    D.products.forEach(function (p) { PM[p.id] = p; });
+  }
+  function pullSnailItems(ids) {
+    var added = 0;
+    var ts = nowTimeLabel();
+    ids.forEach(function (id) {
+      if (!SNAIL_MALL_MAP[id] || isSnailPulled(id)) return;
+      ST.snailPulled.unshift({ id: id, pulledAt: ts });
+      if (ST.snailAddToExt && ST.extLibPids.indexOf(id) < 0) {
+        ST.extLibPids.push(id);
+      }
+      added++;
+    });
+    if (added > 0) {
+      saveSnailPulled();
+      if (ST.snailAddToExt) saveExtLibPids();
+      syncPulledProductsIntoCatalog();
+    }
+    return added;
+  }
+  syncPulledProductsIntoCatalog();
 
   function markDirty() { ST.dirty = true; }
 
@@ -401,15 +565,23 @@
     ST.pairedSets = defaultPairedSets();
     ST.models = defaultModels();
     ST.extLibPids = defaultExtLibPids();
-    try { localStorage.removeItem('gg_admin_ext_lib_v1'); } catch (e) {}
+    ST.snailPulled = [];
+    try {
+      localStorage.removeItem('gg_admin_ext_lib_v1');
+      localStorage.removeItem('gg_admin_snail_pulled_v1');
+    } catch (e) {}
+    syncPulledProductsIntoCatalog();
     ST.listFilter = { kw: '', cat: 'all', minPrice: '', maxPrice: '' };
     ST.todoFilter = { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} };
     ST.extFilter = { kw: '', cat1: 'all', cat2: 'all', cat3: 'all' };
+    ST.prodFilter = { kw: '', source: 'all', cat1: 'all' };
+    ST.snailFilter = { kw: '', channel: 'all', cat1: 'all', status: 'all', checked: {} };
     ST.modelFilter = { kw: '', region: 'all', gender: 'all', ageGroup: 'all', occupation: 'all', heightRange: 'all', bodyType: 'all', interest: 'all', style: 'all' };
     ST.pairModal = null;
     ST.nav = 'bundles';
     ST.auditTab = 'approved';
     ST.todoTab = 'main';
+    ST.prodTab = 'snail';
     ST.view = 'list';
     ST.detailMainPid = null;
     ST.editingId = null;
@@ -1845,20 +2017,280 @@
     );
   }
 
+  function filteredSnailProducts() {
+    var f = ST.snailFilter;
+    var kw = f.kw || '';
+    return SNAIL_MALL_CATALOG.filter(function (item) {
+      if (f.channel !== 'all' && item.channel !== f.channel) return false;
+      if (f.cat1 !== 'all' && item.catPath[0] !== f.cat1) return false;
+      var pulled = isSnailPulled(item.id);
+      if (f.status === 'pulled' && !pulled) return false;
+      if (f.status === 'unpulled' && pulled) return false;
+      var hay = [item.id, item.snailCode, item.title, item.brand, item.channel, item.catPath.join(' ')].join(' ');
+      return matchMultiIdsOrText([item.id], hay, kw);
+    });
+  }
+
+  function renderProductsSubTabs() {
+    var isLocal = ST.prodTab === 'local';
+    var unpulledCnt = SNAIL_MALL_CATALOG.filter(function (x) { return !isSnailPulled(x.id); }).length;
+    return '<div class="sub-tabs">' +
+      '<button type="button" class="sub-tab' + (!isLocal ? ' on' : '') + '" data-act="switch-prod-tab" data-v="snail">' +
+        '<span>🐌 蜗牛购单品拉取</span>' +
+        '<span class="cnt">' + unpulledCnt + '</span>' +
+      '</button>' +
+      '<button type="button" class="sub-tab' + (isLocal ? ' on' : '') + '" data-act="switch-prod-tab" data-v="local">' +
+        '<span>📦 已拉取商品库</span>' +
+        '<span class="cnt">' + D.products.length + '</span>' +
+      '</button>' +
+    '</div>';
+  }
+
+  function renderSnailPullView() {
+    var f = ST.snailFilter;
+    var checkedMap = f.checked || {};
+    var list = filteredSnailProducts();
+    var unpulledInList = list.filter(function (x) { return !isSnailPulled(x.id); });
+    var checkedIds = unpulledInList.filter(function (x) { return !!checkedMap[x.id]; }).map(function (x) { return x.id; });
+    var allChecked = unpulledInList.length > 0 && checkedIds.length === unpulledInList.length;
+    var totalUnpulled = SNAIL_MALL_CATALOG.filter(function (x) { return !isSnailPulled(x.id); }).length;
+    var totalPulled = SNAIL_MALL_CATALOG.length - totalUnpulled;
+    var channels = ['all', '蜗牛购 · 台湾站', '蜗牛购 · 应季新品', '蜗牛购 · 爆款热销'];
+    var cats = ['all', '服裝', '運動鞋', '包袋'];
+
+    return '<div class="stack">' +
+      renderProductsSubTabs() +
+      '<div class="snail-banner">' +
+        '<div class="snail-banner-l">' +
+          '<div class="snail-banner-hd">' +
+            '<h2>🐌 蜗牛购商城 · 单品数据源</h2>' +
+            '<span class="snail-conn-pill"><i class="snail-dot"></i>接口已连接 · woniugou.mall</span>' +
+            '<span class="tag tag-gray">最近同步：' + esc(ST.snailLastSync) + '</span>' +
+          '</div>' +
+          '<p>从「蜗牛购商城」拉取服装、运动鞋、包袋单品到本地商品库；拉取后自动同步至「待搭配商品」，可直接发起手工或 AI 一键搭配</p>' +
+        '</div>' +
+        '<div class="snail-banner-r">' +
+          '<label class="snail-opt-chk"><input type="checkbox"' + (ST.snailAddToExt ? ' checked' : '') + ' data-snail-add-ext="1"><span>拉取时同时加入「搭配扩展库」</span></label>' +
+          '<button class="btn btn-soft" data-act="snail-refresh">🔄 刷新蜗牛购列表</button>' +
+          (totalUnpulled > 0
+            ? '<button class="btn btn-primary" data-act="snail-pull-selected">⬇️ ' + (checkedIds.length ? '拉取已选单品（' + checkedIds.length + ' 款）' : '一键拉取当前列表（' + unpulledInList.length + ' 款）') + '</button>'
+            : '<button class="btn btn-soft" data-act="switch-prod-tab" data-v="local">✓ 已全部拉取 · 查看商品库 →</button>') +
+        '</div>' +
+      '</div>' +
+
+      '<div class="list-bar">' +
+        '<div class="list-stats">' +
+          '<span class="stat-pill pink">蜗牛购单品 <b>' + SNAIL_MALL_CATALOG.length + '</b> 款</span>' +
+          '<span class="stat-pill">待拉取 <b>' + totalUnpulled + '</b> 款</span>' +
+          '<span class="stat-pill">已拉取 <b>' + totalPulled + '</b> 款</span>' +
+        '</div>' +
+        '<div class="list-filters">' +
+          '<select class="sel" data-snail-filter="channel">' +
+            channels.map(function (ch) {
+              return '<option value="' + esc(ch) + '"' + (f.channel === ch ? ' selected' : '') + '>' + (ch === 'all' ? '全部蜗牛购频道' : esc(ch)) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="sel" data-snail-filter="cat1">' +
+            cats.map(function (c) {
+              return '<option value="' + esc(c) + '"' + (f.cat1 === c ? ' selected' : '') + '>' + (c === 'all' ? '全部品类' : esc(c)) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="sel" data-snail-filter="status">' +
+            '<option value="all"' + (f.status === 'all' ? ' selected' : '') + '>全部拉取状态</option>' +
+            '<option value="unpulled"' + (f.status === 'unpulled' ? ' selected' : '') + '>未拉取</option>' +
+            '<option value="pulled"' + (f.status === 'pulled' ? ' selected' : '') + '>已拉取</option>' +
+          '</select>' +
+          '<input class="inp" id="snail_kw" style="width:230px" placeholder="按蜗牛购编号 / 商品ID / 名称..." value="' + esc(f.kw) + '">' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+        '<thead><tr>' +
+          '<th style="width:36px"><input type="checkbox"' + (allChecked ? ' checked' : '') + (unpulledInList.length ? '' : ' disabled') + ' data-snail-chk-all="1"></th>' +
+          '<th>蜗牛购单品信息</th>' +
+          '<th>来源频道 / 规格</th>' +
+          '<th>品类（1级 › 2级 › 3级）</th>' +
+          '<th>蜗牛购售价 / 成本</th>' +
+          '<th>库存</th>' +
+          '<th>拉取状态</th>' +
+          '<th>操作</th>' +
+        '</tr></thead>' +
+        '<tbody>' +
+          (list.length
+            ? list.map(function (item) {
+                var pulled = isSnailPulled(item.id);
+                var rec = snailPulledRec(item.id);
+                var isOn = !pulled && !!checkedMap[item.id];
+                return '<tr class="' + (pulled ? 'is-off' : '') + '">' +
+                  '<td><input type="checkbox"' + (isOn ? ' checked' : '') + (pulled ? ' disabled' : '') + ' data-snail-chk="' + item.id + '"></td>' +
+                  '<td><div class="pg-prod" style="gap:10px">' +
+                    '<img src="' + esc(item.productImageUrl) + '" style="width:44px;height:44px" alt="">' +
+                    '<div style="min-width:0">' +
+                      '<div class="pg-t" style="font-size:13px">' + esc(item.title) + '</div>' +
+                      '<div class="pg-m">SPU #' + item.id + ' · 蜗牛购编号 ' + esc(item.snailCode) + ' · ' + esc(item.brand) + '</div>' +
+                    '</div>' +
+                  '</div></td>' +
+                  '<td>' +
+                    '<span class="tag tag-snail">' + esc(item.channel) + '</span>' +
+                    '<div class="pg-m" style="margin-top:3px">' + esc(item.skuDesc) + '</div>' +
+                  '</td>' +
+                  '<td><div class="cat-crumb">' +
+                    '<span class="tag tag-gray">' + esc(item.catPath[0]) + '</span>' +
+                    '<span class="cat-sep">›</span>' +
+                    '<span class="tag tag-gray">' + esc(item.catPath[1]) + '</span>' +
+                    '<span class="cat-sep">›</span>' +
+                    '<span class="tag tag-pink">' + esc(item.catPath[2]) + '</span>' +
+                  '</div></td>' +
+                  '<td style="white-space:nowrap">' +
+                    '<div><b style="color:var(--pink)">NT$' + money(item.minPrice) + '</b> <s style="color:var(--ink-3);font-size:11px">NT$' + money(item.originalPrice) + '</s></div>' +
+                    '<div class="pg-m">供货成本 NT$' + money(item.cost) + '</div>' +
+                  '</td>' +
+                  '<td style="white-space:nowrap"><b>' + item.stock + '</b> 件</td>' +
+                  '<td style="white-space:nowrap">' +
+                    (pulled
+                      ? '<span class="tag tag-ok">✓ 已拉取</span><div class="pg-m" style="margin-top:2px">' + esc(rec ? rec.pulledAt : '刚刚') + '</div>'
+                      : '<span class="tag tag-warn">待拉取</span>') +
+                  '</td>' +
+                  '<td><div class="pg-ops">' +
+                    (pulled
+                      ? '<button class="btn btn-soft btn-xs" data-act="nav-todo" data-todotab="main">前往搭配 →</button>'
+                      : '<button class="btn btn-primary btn-xs" data-act="snail-pull-one" data-pid="' + item.id + '">⬇️ 拉取到本地</button>') +
+                  '</div></td>' +
+                '</tr>';
+              }).join('')
+            : '<tr><td colspan="8" style="text-align:center;padding:34px;color:var(--ink-3)">未在蜗牛购商城找到符合条件的单品</td></tr>') +
+        '</tbody>' +
+      '</table></div></div>' +
+    '</div>';
+  }
+
+  function renderLocalProductsView() {
+    var f = ST.prodFilter;
+    var kw = f.kw || '';
+    var list = D.products.filter(function (p) {
+      var fromSnail = p.sourceMall === '蜗牛购商城';
+      if (f.source === 'snail' && !fromSnail) return false;
+      if (f.source === 'native' && fromSnail) return false;
+      if (f.cat1 !== 'all' && catOf(p.id) !== f.cat1) return false;
+      var hay = [p.id, p.snailCode || '', p.title, brandOf(p.id), catPathOf(p.id).join(' '), p.sourceMall || '原生商品'].join(' ');
+      return matchMultiIdsOrText([p.id], hay, kw);
+    });
+    var snailCount = D.products.filter(function (p) { return p.sourceMall === '蜗牛购商城'; }).length;
+    var cats = ['all', '服裝', '運動鞋', '包袋'];
+
+    return '<div class="stack">' +
+      renderProductsSubTabs() +
+      '<div class="list-bar">' +
+        '<div class="list-stats">' +
+          '<span class="stat-pill pink">本地商品库 <b>' + D.products.length + '</b> 款</span>' +
+          '<span class="stat-pill">🐌 蜗牛购拉取 <b>' + snailCount + '</b> 款</span>' +
+          '<span class="stat-pill">原生商品 <b>' + (D.products.length - snailCount) + '</b> 款</span>' +
+        '</div>' +
+        '<div class="list-filters">' +
+          '<select class="sel" data-prod-filter="source">' +
+            '<option value="all"' + (f.source === 'all' ? ' selected' : '') + '>全部商品来源</option>' +
+            '<option value="snail"' + (f.source === 'snail' ? ' selected' : '') + '>🐌 蜗牛购商城拉取</option>' +
+            '<option value="native"' + (f.source === 'native' ? ' selected' : '') + '>本地原生商品</option>' +
+          '</select>' +
+          '<select class="sel" data-prod-filter="cat1">' +
+            cats.map(function (c) {
+              return '<option value="' + esc(c) + '"' + (f.cat1 === c ? ' selected' : '') + '>' + (c === 'all' ? '全部品类' : esc(c)) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<input class="inp" id="prod_kw" style="width:230px" placeholder="按商品ID（多ID）或名称检索..." value="' + esc(kw) + '">' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+        '<thead><tr>' +
+          '<th>商品信息</th>' +
+          '<th>商品来源</th>' +
+          '<th>品类（1级 › 2级 › 3级） / 品牌</th>' +
+          '<th>售价 / 成本</th>' +
+          '<th>操作</th>' +
+        '</tr></thead>' +
+        '<tbody>' +
+          (list.length
+            ? list.map(function (p) {
+                var fromSnail = p.sourceMall === '蜗牛购商城';
+                var path = catPathOf(p.id);
+                var inExt = ST.extLibPids.indexOf(p.id) > -1;
+                return '<tr>' +
+                  '<td><div class="pg-prod" style="gap:10px">' +
+                    '<img src="' + esc(prodImg(p)) + '" style="width:44px;height:44px" alt="">' +
+                    '<div style="min-width:0">' +
+                      '<div class="pg-t" style="font-size:13px">' + esc(p.title) + '</div>' +
+                      '<div class="pg-m">SPU #' + p.id + (p.snailCode ? ' · ' + esc(p.snailCode) : '') + '</div>' +
+                    '</div>' +
+                  '</div></td>' +
+                  '<td style="white-space:nowrap">' +
+                    (fromSnail
+                      ? '<span class="tag tag-snail">🐌 蜗牛购商城</span><div class="pg-m" style="margin-top:2px">拉取于 ' + esc(p.pulledAt || '刚刚') + '</div>'
+                      : '<span class="tag tag-native">本地原生商品</span>') +
+                  '</td>' +
+                  '<td><div class="cat-crumb">' +
+                    '<span class="tag tag-gray">' + esc(path[0]) + '</span>' +
+                    '<span class="cat-sep">›</span>' +
+                    '<span class="tag tag-gray">' + esc(path[1]) + '</span>' +
+                    '<span class="cat-sep">›</span>' +
+                    '<span class="tag tag-pink">' + esc(path[2]) + '</span>' +
+                  '</div><div class="pg-m" style="margin-top:3px">品牌：' + esc(brandOf(p.id)) + '</div></td>' +
+                  '<td style="white-space:nowrap">' +
+                    '<div><b>NT$' + money(p.minPrice || listPrice(p)) + '</b></div>' +
+                    '<div class="pg-m">成本 NT$' + money(costOf(p.id)) + '</div>' +
+                  '</td>' +
+                  '<td><div class="pg-ops">' +
+                    '<button class="btn btn-soft btn-xs" data-act="open-pair-lib" data-pid="' + p.id + '">＋ 去搭配</button>' +
+                    '<button class="btn ' + (inExt ? 'btn-soft' : 'btn-ghost') + ' btn-xs" data-act="ext-toggle" data-pid="' + p.id + '">' + (inExt ? '✓ 扩展库' : '＋ 扩展库') + '</button>' +
+                    (fromSnail
+                      ? '<button class="btn btn-ghost btn-xs" style="color:var(--danger)" data-act="snail-remove-local" data-pid="' + p.id + '">移出</button>'
+                      : '') +
+                  '</div></td>' +
+                '</tr>';
+              }).join('')
+            : '<tr><td colspan="5" style="text-align:center;padding:34px;color:var(--ink-3)">暂无符合条件的本地商品，可切换至「蜗牛购单品拉取」导入单品</td></tr>') +
+        '</tbody>' +
+      '</table></div></div>' +
+    '</div>';
+  }
+
+  function renderProductsView() {
+    return ST.prodTab === 'local' ? renderLocalProductsView() : renderSnailPullView();
+  }
+
   function render() {
     var isTodo = ST.nav === 'todo';
+    var isProducts = ST.nav === 'products';
     var isModels = ST.nav === 'models';
-    var isCreate = !isTodo && !isModels && ST.view === 'create';
-    var isPickMain = !isTodo && !isModels && ST.view === 'pick-main';
+    var isBundles = !isTodo && !isProducts && !isModels;
+    var isCreate = isBundles && ST.view === 'create';
+    var isPickMain = isBundles && ST.view === 'pick-main';
     var combo = isCreate ? computePreviewCombo() : null;
     var approvedCount = ST.pairedSets.filter(function (r) { return r.auditStatus !== 'pending' && PM[r.mainPid]; }).length;
     var pendingCount = ST.pairedSets.filter(function (r) { return r.auditStatus === 'pending' && PM[r.mainPid]; }).length;
+    var unpulledCount = SNAIL_MALL_CATALOG.filter(function (x) { return !isSnailPulled(x.id); }).length;
     var syncPill = ST.dirty
       ? '<span class="sync-pill dirty"><i></i>有未发布修改</span>'
       : '<span class="sync-pill"><i></i>' + (ST.publishedAt ? '已于 ' + ST.publishedAt + ' 同步前台' : '与前台默认配置一致') + '</span>';
 
     var topLeft, topRight, bodyHtml;
-    if (isModels) {
+    if (isProducts) {
+      var isLocalTab = ST.prodTab === 'local';
+      topLeft = '<div class="adm-top-l">' +
+        '<h1>商品管理' + (isLocalTab ? ' · 已拉取商品库' : ' · 蜗牛购单品拉取') + '</h1>' +
+        '<p>' + (isLocalTab
+          ? '统一查看本地原生商品与从蜗牛购商城拉取的单品，可直接加入扩展搭配库或发起搭配'
+          : '连接「蜗牛购商城」并批量拉取服装、运动鞋、包袋单品列表到本地商品库，供后续套装搭配使用') + '</p>' +
+      '</div>';
+      topRight = '<div class="adm-top-r">' +
+        syncPill +
+        '<a class="btn btn-soft" href="../shop/index.html#/cart?demo=basic" target="_blank">打开前台原型 ↗</a>' +
+        (isLocalTab
+          ? '<button class="btn btn-primary" data-act="switch-prod-tab" data-v="snail">🐌 去蜗牛购拉取单品</button>'
+          : '<button class="btn btn-primary" data-act="snail-pull-all">⬇️ 全量拉取未导入（' + unpulledCount + '）</button>') +
+      '</div>';
+      bodyHtml = renderProductsView();
+    } else if (isModels) {
       topLeft = '<div class="adm-top-l">' +
         '<h1>模特管理</h1>' +
         '<p>按受众性别、年龄段、身高体型、穿搭风格与客群层级定义模特档案，供 AI 搭配自动匹配全身试穿效果图</p>' +
@@ -1944,15 +2376,15 @@
       '<aside class="adm-side">' +
         '<div class="adm-brand"><img src="../image/logo-72.png" alt=""><div><div class="bt1">逛逛运动 · 搭配后台</div><div class="bt2">老客套装运营台</div></div></div>' +
         '<nav class="adm-nav">' +
-          '<div class="adm-nav-group' + (!isTodo && !isModels ? ' is-active-group' : '') + '">' +
-            '<button class="adm-nav-item' + (!isTodo && !isModels ? ' is-parent-on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
+          '<div class="adm-nav-group' + (isBundles ? ' is-active-group' : '') + '">' +
+            '<button class="adm-nav-item' + (isBundles ? ' is-parent-on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
               '<span class="ico">✨</span><span>套装搭配管理</span><span class="adm-nav-chev">▾</span>' +
             '</button>' +
             '<div class="adm-nav-children">' +
-              '<button class="adm-sub-item' + (!isTodo && !isModels && ST.auditTab === 'approved' ? ' on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
+              '<button class="adm-sub-item' + (isBundles && ST.auditTab === 'approved' ? ' on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
                 '<span class="sub-dot"></span><span>已审核搭配</span><span class="adm-nav-badge">' + approvedCount + '</span>' +
               '</button>' +
-              '<button class="adm-sub-item' + (!isTodo && !isModels && ST.auditTab === 'pending' ? ' on' : '') + '" data-act="nav-bundles" data-audit="pending">' +
+              '<button class="adm-sub-item' + (isBundles && ST.auditTab === 'pending' ? ' on' : '') + '" data-act="nav-bundles" data-audit="pending">' +
                 '<span class="sub-dot"></span><span>待审核搭配</span>' +
                 (pendingCount > 0 ? '<span class="adm-nav-badge is-warn">' + pendingCount + '</span>' : '<span class="adm-nav-badge">0</span>') +
               '</button>' +
@@ -1969,6 +2401,21 @@
               '</button>' +
               '<button class="adm-sub-item' + (isTodo && ST.todoTab === 'extended' ? ' on' : '') + '" data-act="nav-todo" data-todotab="extended">' +
                 '<span class="sub-dot"></span><span>搭配扩展库</span><span class="adm-nav-badge">' + ST.extLibPids.length + '</span>' +
+              '</button>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="adm-nav-group' + (isProducts ? ' is-active-group' : '') + '">' +
+            '<button class="adm-nav-item' + (isProducts ? ' is-parent-on' : '') + '" data-act="nav-products" data-prodtab="snail">' +
+              '<span class="ico">📦</span><span>商品管理</span><span class="adm-nav-chev">▾</span>' +
+            '</button>' +
+            '<div class="adm-nav-children">' +
+              '<button class="adm-sub-item' + (isProducts && ST.prodTab !== 'local' ? ' on' : '') + '" data-act="nav-products" data-prodtab="snail">' +
+                '<span class="sub-dot"></span><span>蜗牛购拉取</span>' +
+                (unpulledCount > 0 ? '<span class="adm-nav-badge is-warn">' + unpulledCount + '</span>' : '<span class="adm-nav-badge">0</span>') +
+              '</button>' +
+              '<button class="adm-sub-item' + (isProducts && ST.prodTab === 'local' ? ' on' : '') + '" data-act="nav-products" data-prodtab="local">' +
+                '<span class="sub-dot"></span><span>已拉取商品库</span><span class="adm-nav-badge">' + D.products.length + '</span>' +
               '</button>' +
             '</div>' +
           '</div>' +
@@ -2232,6 +2679,62 @@
         var curEk = ekEl ? ekEl.value : '';
         render();
         openAddExtLibModal(curEk);
+        break;
+      case 'nav-products':
+        ST.nav = 'products';
+        ST.prodTab = el.getAttribute('data-prodtab') || 'snail';
+        render();
+        window.scrollTo(0, 0);
+        break;
+      case 'switch-prod-tab':
+        ST.prodTab = v === 'local' ? 'local' : 'snail';
+        render();
+        break;
+      case 'snail-refresh':
+        ST.snailLastSync = nowTimeLabel();
+        var remCnt = SNAIL_MALL_CATALOG.filter(function (x) { return !isSnailPulled(x.id); }).length;
+        render();
+        toast('已从蜗牛购商城拉取最新列表（共 ' + SNAIL_MALL_CATALOG.length + ' 款，待导入 ' + remCnt + ' 款）');
+        break;
+      case 'snail-pull-one':
+        var addedOne = pullSnailItems([pid]);
+        if (ST.snailFilter.checked) delete ST.snailFilter.checked[pid];
+        render();
+        if (addedOne) {
+          toast('已从蜗牛购商城拉取单品 #' + pid + ' 至本地商品库' + (ST.snailAddToExt ? '及扩展搭配库' : ''));
+        } else {
+          toast('该单品已在本地商品库中');
+        }
+        break;
+      case 'snail-pull-selected':
+        var curSnail = filteredSnailProducts().filter(function (x) { return !isSnailPulled(x.id); });
+        var sChkMap = ST.snailFilter.checked || {};
+        var selSnailIds = curSnail.filter(function (x) { return !!sChkMap[x.id]; }).map(function (x) { return x.id; });
+        var targetIds = selSnailIds.length ? selSnailIds : curSnail.map(function (x) { return x.id; });
+        if (!targetIds.length) { toast('当前筛选列表没有待拉取的单品'); break; }
+        var addedSel = pullSnailItems(targetIds);
+        ST.snailFilter.checked = {};
+        ST.snailLastSync = nowTimeLabel();
+        render();
+        toast('已从蜗牛购商城成功拉取 ' + addedSel + ' 款单品至本地商品库与「待搭配商品」');
+        break;
+      case 'snail-pull-all':
+        var allUnpulled = SNAIL_MALL_CATALOG.filter(function (x) { return !isSnailPulled(x.id); }).map(function (x) { return x.id; });
+        if (!allUnpulled.length) { toast('蜗牛购商城全部单品均已拉取完毕'); break; }
+        var addedAll = pullSnailItems(allUnpulled);
+        ST.snailFilter.checked = {};
+        ST.snailLastSync = nowTimeLabel();
+        render();
+        toast('已全量拉取蜗牛购商城 ' + addedAll + ' 款单品至本地商品库');
+        break;
+      case 'snail-remove-local':
+        ST.snailPulled = ST.snailPulled.filter(function (r) { return r.id !== pid; });
+        ST.extLibPids = ST.extLibPids.filter(function (id) { return id !== pid; });
+        saveSnailPulled();
+        saveExtLibPids();
+        syncPulledProductsIntoCatalog();
+        render();
+        toast('已从本地商品库移出蜗牛购单品 #' + pid);
         break;
       case 'nav-models':
         ST.nav = 'models';
@@ -2693,6 +3196,22 @@
       if (nemk) { nemk.focus(); nemk.setSelectionRange(emv.length, emv.length); }
       return;
     }
+    if (t.id === 'snail_kw') {
+      var sv = t.value;
+      ST.snailFilter.kw = sv;
+      render();
+      var nsk = document.getElementById('snail_kw');
+      if (nsk) { nsk.focus(); nsk.setSelectionRange(sv.length, sv.length); }
+      return;
+    }
+    if (t.id === 'prod_kw') {
+      var prv2 = t.value;
+      ST.prodFilter.kw = prv2;
+      render();
+      var npk2 = document.getElementById('prod_kw');
+      if (npk2) { npk2.focus(); npk2.setSelectionRange(prv2.length, prv2.length); }
+      return;
+    }
     if (t.id === 'model_kw') {
       var mv = t.value;
       ST.modelFilter.kw = mv;
@@ -2771,6 +3290,41 @@
       ST.extFilter[efk] = t.value;
       if (efk === 'cat1') { ST.extFilter.cat2 = 'all'; ST.extFilter.cat3 = 'all'; }
       if (efk === 'cat2') { ST.extFilter.cat3 = 'all'; }
+      render();
+      return;
+    }
+    if (t.hasAttribute('data-snail-filter')) {
+      var sfk = t.getAttribute('data-snail-filter');
+      ST.snailFilter[sfk] = t.value;
+      render();
+      return;
+    }
+    if (t.hasAttribute('data-prod-filter')) {
+      var pfk = t.getAttribute('data-prod-filter');
+      ST.prodFilter[pfk] = t.value;
+      render();
+      return;
+    }
+    if (t.hasAttribute('data-snail-add-ext')) {
+      ST.snailAddToExt = t.checked;
+      render();
+      return;
+    }
+    if (t.hasAttribute('data-snail-chk')) {
+      var spid = +t.getAttribute('data-snail-chk');
+      if (!ST.snailFilter.checked) ST.snailFilter.checked = {};
+      if (t.checked) ST.snailFilter.checked[spid] = true;
+      else delete ST.snailFilter.checked[spid];
+      render();
+      return;
+    }
+    if (t.hasAttribute('data-snail-chk-all')) {
+      if (!ST.snailFilter.checked) ST.snailFilter.checked = {};
+      filteredSnailProducts().forEach(function (item) {
+        if (isSnailPulled(item.id)) return;
+        if (t.checked) ST.snailFilter.checked[item.id] = true;
+        else delete ST.snailFilter.checked[item.id];
+      });
       render();
       return;
     }
