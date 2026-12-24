@@ -28,24 +28,29 @@
   function load(k, d) { try { var v = localStorage.getItem('gg_' + k); return v ? JSON.parse(v) : d; } catch (e) { return k in mem ? mem[k] : d; } }
   function save(k, v) { mem[k] = v; try { localStorage.setItem('gg_' + k, JSON.stringify(v)); } catch (e) {} }
 
+  var API = (window.GG_API && window.GG_API.available) ? window.GG_API : null;
+  var BOOT = window.GG_BOOTSTRAP || null;
+  var serverState = (BOOT && BOOT.shopState) || null;
+  var syncTimer = null;
+
   var S = {
     cat: 2509,
     sub: null,
-    cart: load('cart', []),
-    address: load('address', null),
+    cart: (serverState && Array.isArray(serverState.cart) && serverState.cart.length) ? serverState.cart : load('cart', []),
+    address: (serverState && serverState.address) ? serverState.address : load('address', null),
     pay: 'cod',
-    note: '',
-    footprints: load('fp', []),
-    favs: load('favs', []),
-    coupon: load('coupon', false),
+    note: (serverState && serverState.note) || '',
+    footprints: (serverState && Array.isArray(serverState.footprints) && serverState.footprints.length) ? serverState.footprints : load('fp', []),
+    favs: (serverState && Array.isArray(serverState.favs) && serverState.favs.length) ? serverState.favs : load('favs', []),
+    coupon: (serverState && typeof serverState.coupon === 'boolean') ? serverState.coupon : load('coupon', false),
     addOnPage: 0,
     addOnMore: false,
     cartScroll: 0,
-    bundles: load('bundles', []),
+    bundles: (serverState && Array.isArray(serverState.bundles) && serverState.bundles.length) ? serverState.bundles : load('bundles', []),
     lastOrder: load('order', null),
     homeScroll: 0,
-    demo: load('demo', 'basic'),
-    manySub: load('manySub', 'full'),
+    demo: (serverState && serverState.demo) || load('demo', 'basic'),
+    manySub: (serverState && serverState.manySub) || load('manySub', 'full'),
     targetKey: null,
     setIdx: 0,
     demoSnaps: load('demoSnaps', {})
@@ -53,7 +58,29 @@
   S.cart = (S.cart || []).filter(function (c) { return !!PM[c.pid]; });
   S.footprints = (S.footprints || []).filter(function (id) { return !!PM[id]; });
   S.favs = (S.favs || []).filter(function (id) { return !!PM[id]; });
-  function persist() { save('cart', S.cart); save('address', S.address); save('fp', S.footprints); save('favs', S.favs); save('coupon', S.coupon); save('bundles', S.bundles); save('order', S.lastOrder); save('demo', S.demo); save('manySub', S.manySub); save('demoSnaps', S.demoSnaps); }
+  function syncShopStateToServer() {
+    if (!API) return;
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(function () {
+      API.saveShopState({
+        cart: S.cart,
+        bundles: S.bundles,
+        address: S.address,
+        coupon: S.coupon,
+        note: S.note,
+        favs: S.favs,
+        footprints: S.footprints,
+        demo: S.demo,
+        manySub: S.manySub
+      }).catch(function () {});
+    }, 250);
+  }
+  function persist() {
+    save('cart', S.cart); save('address', S.address); save('fp', S.footprints); save('favs', S.favs);
+    save('coupon', S.coupon); save('bundles', S.bundles); save('order', S.lastOrder);
+    save('demo', S.demo); save('manySub', S.manySub); save('demoSnaps', S.demoSnaps);
+    syncShopStateToServer();
+  }
 
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
   function presetFor(mode, sub) {
@@ -634,7 +661,12 @@
   var BC = null, BC_KEY = null, viewed = {};
   var CIRCLED = ['①', '②', '③', '④', '⑤'];
 
-  function track(ev, params) { try { console.log('[track]', ev, params || {}); } catch (e) {} }
+  function track(ev, params) {
+    try { console.log('[track]', ev, params || {}); } catch (e) {}
+    if (API && typeof API.trackEvent === 'function') {
+      API.trackEvent(ev, params || {});
+    }
+  }
   function fbq() { try { console.log.apply(console, ['[fbq]'].concat([].slice.call(arguments))); } catch (e) {} }
 
   function listPrice(p) { return Math.max(p.originalPrice || 0, p.maxPrice || 0); }
@@ -1481,36 +1513,91 @@
     persist(); closeLayers(); keepCart(); toast('已修改尺碼，套裝價不變');
   }
   /* ---------- 結帳 / 訂單詳情（PRD §4.8 / §4.9） ---------- */
-  function submitOrder() {
-    if (!S.address) { toast('請先填寫收貨信息'); return openAddress(); }
-    var T = cartTotals();
-    var no = 'GG' + Date.now().toString().slice(-10);
-    var order = {
-      no: no, pay: S.pay, address: S.address, note: S.note,
-      lines: T.sel.map(function (x) { return { pid: x.p.id, skuId: x.c.skuId, ship: x.c.ship, qty: x.c.qty, price: x.price }; }),
-      bundles: T.bsel.map(function (b) { var al = allocPrices(b); return { name: b.name, price: b.price, qty: b.qty, items: b.items.map(function (it, k) { return { pid: it.pid, skuId: it.skuId, list: it.list, alloc: al[k] }; }) }; }),
-      totals: { goods: T.goods, bSave: T.bSave, coupon: T.coupon, freight: T.freight, total: T.total }
-    };
+  function finishOrderLocal(order, selectedBundleIds) {
     S.lastOrder = order;
     S.cart = S.cart.filter(function (c) { return !c.checked; });
     S.bundles = S.bundles.filter(function (b) { return !b.checked; });
     S.note = '';
     persist();
-    if (order.bundles.length) track('bundle_checkout', { bundle_ids: T.bsel.map(function (b) { return b.id; }) });
-    fbq('track', 'Purchase', { value: order.totals.total, currency: 'TWD' }, { eventID: no });
-    dialog('<div class="dc"><div class="ok-ico"></div><h3>訂單提交成功</h3><p>訂單編號：' + no + '<br>' +
-      (S.pay === 'cod' ? '請於取貨時付款，我們將盡快為您發貨' : '（原型演示，未發起真實支付）') + '</p></div>' +
+    if (order.bundles && order.bundles.length) track('bundle_checkout', { bundle_ids: selectedBundleIds });
+    fbq('track', 'Purchase', { value: order.totals.total, currency: 'TWD' }, { eventID: order.no });
+    var payTip = order.pay === 'cod'
+      ? '請於取貨時付款，訂單已寫入後台待出貨'
+      : (API
+        ? '訂單已寫入資料庫（待支付），目前尚未接入信用卡 / 街口支付商戶號'
+        : '（離線演示模式，未發起真實支付）');
+    dialog('<div class="dc"><div class="ok-ico"></div><h3>訂單提交成功</h3><p>訂單編號：' + esc(order.no) + '<br>' + payTip + '</p></div>' +
       '<div class="df"><button data-act="order-home">繼續逛逛</button><button data-act="order-view">查看訂單</button></div>');
+  }
+
+  function submitOrder() {
+    if (!S.address) { toast('請先填寫收貨信息'); return openAddress(); }
+    var T = cartTotals();
+    if (!T.sel.length && !T.bsel.length) { toast('請先選擇要結帳的商品'); return; }
+    var selectedBundleIds = T.bsel.map(function (b) { return b.id; });
+    var reqPayload = {
+      pay: S.pay,
+      address: S.address,
+      note: S.note,
+      coupon: Boolean(S.coupon),
+      lines: T.sel.map(function (x) { return { key: x.c.key, pid: x.p.id, skuId: x.c.skuId, ship: x.c.ship, qty: x.c.qty }; }),
+      bundles: T.bsel.map(function (b) {
+        return {
+          id: b.id,
+          name: b.name,
+          rate: b.rate,
+          qty: b.qty,
+          items: b.items.map(function (it) { return { pid: it.pid, skuId: it.skuId }; })
+        };
+      })
+    };
+
+    if (API) {
+      toast('正在提交訂單至伺服器…');
+      API.createOrder(reqPayload).then(function (res) {
+        if (!res || !res.order) {
+          toast('提交訂單失敗，請稍後重試');
+          return;
+        }
+        // 同步扣減本地快取庫存，避免連續下單顯示舊庫存
+        (res.order.lines || []).forEach(function (l) {
+          var p = PM[l.pid];
+          var sku = p && p.productSkus.filter(function (s) { return s.id === l.skuId; })[0];
+          if (sku && typeof sku.inventory === 'number') sku.inventory = Math.max(0, sku.inventory - l.qty);
+        });
+        (res.order.bundles || []).forEach(function (b) {
+          (b.items || []).forEach(function (it) {
+            var p = PM[it.pid];
+            var sku = p && p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
+            if (sku && typeof sku.inventory === 'number') sku.inventory = Math.max(0, sku.inventory - b.qty);
+          });
+        });
+        finishOrderLocal(res.order, selectedBundleIds);
+      }).catch(function (err) {
+        toast('訂單提交失敗：' + ((err && err.message) || '伺服器異常'), 3000);
+      });
+      return;
+    }
+
+    var no = 'GG' + Date.now().toString().slice(-10);
+    var order = {
+      no: no, pay: S.pay, status: S.pay === 'cod' ? 'pending_shipment' : 'pending_payment', address: S.address, note: S.note,
+      lines: T.sel.map(function (x) { return { pid: x.p.id, skuId: x.c.skuId, ship: x.c.ship, qty: x.c.qty, price: x.price }; }),
+      bundles: T.bsel.map(function (b) { var al = allocPrices(b); return { name: b.name, price: b.price, qty: b.qty, items: b.items.map(function (it, k) { return { pid: it.pid, skuId: it.skuId, list: it.list, alloc: al[k] }; }) }; }),
+      totals: { goods: T.goods, bSave: T.bSave, coupon: T.coupon, freight: T.freight, total: T.total }
+    };
+    finishOrderLocal(order, selectedBundleIds);
   }
   function renderOrder() {
     var o = S.lastOrder;
     if (!o) return go('/');
     var A = o.address;
-    var payName = { cod: '貨到付款', card: '信用卡', jko: '街口支付' }[o.pay];
+    var payName = { cod: '貨到付款', card: '信用卡', jko: '街口支付' }[o.pay] || o.pay;
+    var statusLabel = o.status === 'pending_payment' ? '待支付（未接入線上支付商戶號）' : '訂單已提交 · 待出貨';
     root.innerHTML = '<div class="page cart-page order-page">' +
       '<header class="ct-header fixed-top"><a class="back" data-act="tab" data-v="home"></a><div class="ttl">訂單詳情</div><span style="width:30px"></span></header>' +
       '<div style="height:46px"></div>' +
-      '<div class="od-status"><div class="s1">訂單已提交</div><div class="s2">訂單編號 ' + o.no + ' · ' + payName + '</div></div>' +
+      '<div class="od-status"><div class="s1">' + esc(statusLabel) + '</div><div class="s2">訂單編號 ' + esc(o.no) + ' · ' + esc(payName) + (o.createdAt ? ' · ' + esc(o.createdAt) : '') + '</div></div>' +
       '<div class="ct-addr"><img class="ai" src="' + img('../image/new/address.png') + '"><div class="at"><div class="n">' + esc(A.name) + '&nbsp;&nbsp;' + esc(A.phone) + '</div><div class="d">' +
         (A.type === 'store' ? '[7-11取貨] ' + esc(A.store) + '門市' : '[宅配] ' + esc(A.city + A.area + A.detail)) + '</div></div></div>' +
       '<div class="ct-card ct-goods">' +
