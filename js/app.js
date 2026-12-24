@@ -62,6 +62,7 @@
     if (mode === 'apparel') list = clone(d.apparel || []);
     else if (mode === 'many') list = clone((sub === 'lack1' ? d.many_lack1 : d.many_full) || []);
     else list = clone(d.basic || []);
+    list = list.filter(function (c) { return !!PM[c.pid]; });
     // 陣列越後面越晚加入，供「最近加入的服裝」當搭配主商品
     list.forEach(function (c, i) { c.addedAt = i + 1; });
     return list;

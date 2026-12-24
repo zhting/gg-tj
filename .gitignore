@@ -3,3 +3,7 @@ _legacy/
 node_modules/
 .DS_Store
 Thumbs.db
+.env
+data/*.db
+data/*.db-*
+

@@ -1069,3 +1069,92 @@ img { display: block; max-width: 100%; }
   .mode-switch, .form-grid-3, .ai-plan-items, .look-grid { grid-template-columns: 1fr; }
   .ai-plan { flex-direction: column; }
 }
+
+/* ---- 生产后端 · 蜗牛购 API 配置与字典条 ---- */
+.snail-conn-pill.is-sample {
+  background: #fffbeb; color: #b45309; border-color: #fde68a;
+}
+.snail-conn-pill.is-sample .snail-dot {
+  background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, .2);
+}
+.snail-conn-pill.is-offline {
+  background: #fef2f2; color: #b91c1c; border-color: #fecaca;
+}
+.snail-conn-pill.is-offline .snail-dot {
+  background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, .2);
+}
+.wn-meta-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap;
+  padding: 9px 14px; border-radius: 10px;
+  background: #fff; border: 1px solid var(--line);
+}
+.wn-dict-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.wn-dict-chip {
+  font-size: 11px; color: var(--ink-2); background: #f8fafc;
+  border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px;
+}
+.wn-dict-chip b { color: var(--ink); font-weight: 700; }
+.wn-pull-id { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tag-cny { background: #ecfeff; color: #0e7490; border: 1px solid #a5f3fc; }
+.tag-blue { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+.wn-log-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.wn-log-tbl th, .wn-log-tbl td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; text-align: left; vertical-align: top; }
+.wn-log-tbl th { color: var(--ink-3); font-weight: 600; background: #f8fafc; white-space: nowrap; }
+
+/* ---- 模拟数据标签 ---- */
+.tag-mock {
+  display: inline-flex; align-items: center; gap: 3px;
+  background: #fffbeb; color: #b45309;
+  border: 1px dashed #f59e0b;
+  font-weight: 700; font-size: 10.5px; padding: 1px 6px; border-radius: 5px;
+  line-height: 1.45; white-space: nowrap;
+}
+.mock-banner-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; font-weight: 700; color: #b45309;
+  background: #fffbeb; border: 1px dashed #f59e0b;
+  border-radius: 999px; padding: 4px 10px; white-space: nowrap;
+}
+.mock-banner-pill i {
+  width: 6px; height: 6px; border-radius: 50%; background: #f59e0b; display: inline-block;
+}
+.ai-scene-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11px; color: #6d28d9; background: #f5f3ff;
+  border: 1px solid #ddd6fe; border-radius: 999px; padding: 3px 9px;
+}
+
+/* ---- AI 中转站配置页 ---- */
+.ai-cfg-card {
+  background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px;
+}
+.ai-cfg-hd {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 14px;
+}
+.ai-cfg-hd h3 { font-size: 14.5px; font-weight: 800; color: var(--ink); margin: 0; }
+.ai-cfg-hd p { font-size: 12px; color: var(--ink-3); margin: 2px 0 0; }
+.ai-cfg-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px;
+}
+.ai-cfg-grid .span-2 { grid-column: 1 / -1; }
+.ai-presets { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.ai-preset-btn {
+  padding: 2px 8px; border-radius: 999px; font-size: 11px;
+  border: 1px solid var(--line); background: #f8fafc; color: var(--ink-2); cursor: pointer;
+}
+.ai-preset-btn:hover { border-color: #a78bfa; color: #6d28d9; background: #f5f3ff; }
+.ai-scene-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.ai-scene-tbl th, .ai-scene-tbl td {
+  padding: 11px 10px; border-bottom: 1px solid #f1f5f9; text-align: left; vertical-align: middle;
+}
+.ai-scene-tbl th { font-size: 11.5px; color: var(--ink-3); font-weight: 700; background: #fafbfd; white-space: nowrap; }
+.ai-test-res {
+  padding: 10px 12px; border-radius: 9px; font-size: 12px; line-height: 1.5;
+  border: 1px solid var(--line); background: #f8fafc; color: var(--ink-2);
+}
+.ai-test-res.is-ok { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+.ai-test-res.is-err { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+@media (max-width: 820px) { .ai-cfg-grid { grid-template-columns: 1fr; } }
+

@@ -1,0 +1,14 @@
+{
+  "name": "gg-tj-production",
+  "version": "1.0.0",
+  "description": "逛逛运动 · 老客套装搭配与蜗牛购商品同步生产系统",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "init-db": "node -e \"require('./server/db').initDb(); console.log('Database initialized.');\""
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

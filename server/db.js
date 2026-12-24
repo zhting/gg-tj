@@ -1,0 +1,995 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { DatabaseSync } = require('node:sqlite');
+const woniugou = require('./woniugou');
+
+const ROOT_DIR = path.resolve(__dirname, '..');
+const DEFAULT_DB_PATH = path.resolve(ROOT_DIR, process.env.DB_PATH || 'data/ggtj.db');
+
+let db = null;
+
+function nowIso() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function nowShort() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `今天 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function safeJsonParse(str, fallback) {
+  try { return str ? JSON.parse(str) : fallback; } catch (e) { return fallback; }
+}
+
+function loadLegacySeed() {
+  const sandbox = {
+    window: {},
+    localStorage: { getItem: () => null, setItem: () => {} }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT_DIR, 'js/mock-data.js'), 'utf8'), sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT_DIR, 'js/bundle-data.js'), 'utf8'), sandbox);
+  return {
+    mockData: sandbox.window.GG_DATA || { products: [] },
+    bundleData: sandbox.window.GG_BUNDLE_DEFAULT || sandbox.window.GG_BUNDLE || {}
+  };
+}
+
+const NATIVE_CAT_TREE = {
+  250358: ['服裝', '女裝', '短袖T恤'],
+  250151: ['服裝', '男裝', '夾克外套'],
+  250105: ['服裝', '男裝', '馬甲背心'],
+  247941: ['服裝', '女裝', '休閑西裝外套'],
+  249858: ['運動鞋', '男鞋', '戶外工裝鞋'],
+  249802: ['運動鞋', '男鞋', '飛織運動鞋'],
+  249800: ['運動鞋', '情侶鞋', '厚底小白鞋'],
+  249878: ['包袋', '休閒包', '斜跨月牙包'],
+  249453: ['包袋', '女包', '單肩托特包']
+};
+
+const NATIVE_COST_MAP = {
+  250358: 310, 250151: 420, 250105: 590, 247941: 460,
+  249800: 270, 249802: 330, 249858: 450,
+  249878: 210, 249453: 240
+};
+
+function defaultPairedSets() {
+  return [
+    { id: 'ps_250151_250105_249800', code: 'DP-1001', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249800], name: '经典百搭小白鞋方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: true, updatedAt: '今天 10:15' },
+    { id: 'ps_250151_250105_249802', code: 'DP-1002', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249802], name: '潮流飞织机能方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '今天 10:15' },
+    { id: 'ps_250151_250105_249858', code: 'DP-1003', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249858], name: '大地色户外工装方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '手工精调', enabled: true, isLive: false, updatedAt: '昨天 18:40' },
+    { id: 'ps_250358_250151_249800', code: 'DP-1004', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249800], name: '女士灰T夹克小白鞋套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: false, updatedAt: '今天 11:02' },
+    { id: 'ps_250358_250151_249802', code: 'DP-1005', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249802], name: '女士运动飞织叠穿套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '今天 11:02' },
+    { id: 'ps_250358_250151_249858', code: 'DP-1006', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249858], name: '女士机能工装高帮套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '手工精调', enabled: false, isLive: false, updatedAt: '昨天 16:20' },
+    { id: 'ps_250105_250151_249800', code: 'DP-1007', auditStatus: 'approved', mainPid: 250105, matchPids: [250151, 249800], name: '马甲叠穿夹克小白鞋套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: false, updatedAt: '今天 09:30' },
+    { id: 'ps_250105_250151_249802', code: 'DP-1008', auditStatus: 'approved', mainPid: 250105, matchPids: [250151, 249802], name: '马甲潮流飞织运动套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '今天 09:30' },
+    { id: 'ps_249800_250151_250105', code: 'DP-1009', auditStatus: 'pending', mainPid: 249800, matchPids: [250151, 250105], name: '小白鞋通勤夹克马甲套', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: 'AI 一键搭配', enabled: true, isLive: false, updatedAt: '今天 14:20' },
+    { id: 'ps_249878_250358_249800', code: 'DP-1010', auditStatus: 'pending', mainPid: 249878, matchPids: [250358, 249800], name: '月牙包轻运动出行套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '单独选品搭配', enabled: true, isLive: false, updatedAt: '今天 14:35' }
+  ];
+}
+
+function defaultModels() {
+  return [
+    {
+      id: 'm_01', code: 'M-01', name: '阳光通勤男模 · Alex',
+      photo: '../image/outfits/outfit_249800_250105_250151.jpg',
+      region: '台湾', gender: '男', ageGroup: '25-34岁',
+      occupation: '金融/白领', heightRange: '177-183cm (高大)', height: 178, weight: 70, size: 'L / 42',
+      bodyType: '标准修身', tier: '高频老客 · 中高客单',
+      interests: ['城市骑行', '咖啡探店', '差旅出行'],
+      styles: ['百搭通勤', '商务休闲'], seasons: ['春', '秋', '冬'], enabled: true
+    },
+    {
+      id: 'm_02', code: 'M-02', name: '活力都市女模 · Mia',
+      photo: '../image/outfits/outfit_249800_250151_250358.jpg',
+      region: '台湾', gender: '女', ageGroup: '18-29岁',
+      occupation: '设计/创意', heightRange: '163-169cm (标准女)', height: 165, weight: 50, size: 'S / 37',
+      bodyType: '纤瘦高挑', tier: '年轻白领 · 复购主力',
+      interests: ['健身瑜伽', '咖啡探店', '摄影旅行'],
+      styles: ['百搭通勤', '轻运动'], seasons: ['春', '夏', '秋'], enabled: true
+    },
+    {
+      id: 'm_03', code: 'M-03', name: '街头机能男模 · Leo',
+      photo: '../image/outfits/outfit_249802_250105_250151.jpg',
+      region: '日本', gender: '男', ageGroup: '18-25岁',
+      occupation: '学生/校园', heightRange: '177-183cm (高大)', height: 182, weight: 74, size: 'XL / 43',
+      bodyType: '运动健硕', tier: '潮流新客 · 偏好大促套装',
+      interests: ['街头潮流', '城市骑行'],
+      styles: ['运动街头', '户外机能'], seasons: ['秋', '冬'], enabled: true
+    },
+    {
+      id: 'm_04', code: 'M-04', name: '户外机能女模 · Chloe',
+      photo: '../image/outfits/outfit_249858_250151_250358.jpg',
+      region: '欧美', gender: '女', ageGroup: '25-38岁',
+      occupation: '户外运动从业者', heightRange: '163-169cm (标准女)', height: 168, weight: 54, size: 'M / 38',
+      bodyType: '匀称标准', tier: '户外露营 · 高毛利客群',
+      interests: ['露营徒步', '摄影旅行'],
+      styles: ['户外机能', '运动街头'], seasons: ['春', '秋', '冬'], enabled: false
+    }
+  ];
+}
+
+function getDb() {
+  if (db) return db;
+  const dbPath = DEFAULT_DB_PATH;
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  initSchema(db);
+  seedIfEmpty(db);
+  return db;
+}
+
+function initSchema(d) {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS wn_dictionaries (
+      dict_key TEXT PRIMARY KEY,
+      payload_json TEXT NOT NULL,
+      synced_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS products (
+      id INTEGER PRIMARY KEY,
+      source TEXT NOT NULL DEFAULT 'native',
+      title TEXT NOT NULL,
+      original_title TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      keywords TEXT DEFAULT '',
+      currency TEXT DEFAULT 'TWD',
+      original_price REAL DEFAULT 0,
+      min_price REAL DEFAULT 0,
+      max_price REAL DEFAULT 0,
+      status INTEGER DEFAULT 10,
+      tags TEXT DEFAULT '',
+      flag TEXT DEFAULT '',
+      gender INTEGER DEFAULT 0,
+      sale_strategy TEXT DEFAULT '',
+      scope_ids TEXT DEFAULT '',
+      scope_ad_group_ids TEXT DEFAULT '',
+      sale_channel TEXT DEFAULT '',
+      special_flag INTEGER DEFAULT 0,
+      auto_purchase_status INTEGER DEFAULT 0,
+      product_type INTEGER DEFAULT 1,
+      is_new INTEGER DEFAULT 0,
+      is_new_end_time TEXT DEFAULT '',
+      push_areas TEXT DEFAULT '',
+      category_id INTEGER,
+      category_name TEXT DEFAULT '',
+      cat_l1 TEXT DEFAULT '其他',
+      cat_l2 TEXT DEFAULT '其他',
+      cat_l3 TEXT DEFAULT '其他',
+      organize TEXT DEFAULT '',
+      brand TEXT DEFAULT '',
+      supplier TEXT DEFAULT '',
+      source_product_id TEXT DEFAULT '',
+      source_url TEXT DEFAULT '',
+      purchase_currency TEXT DEFAULT 'CNY',
+      purchase_price_cny REAL DEFAULT 0,
+      cost_twd REAL DEFAULT 0,
+      storehouse_ids TEXT DEFAULT '',
+      storage_type_id INTEGER,
+      is_pre_purchased INTEGER DEFAULT 0,
+      is_stock_reserve INTEGER DEFAULT 0,
+      product_params_html TEXT DEFAULT '',
+      product_params_kv_json TEXT DEFAULT '[]',
+      product_details_html TEXT DEFAULT '',
+      product_image_url TEXT DEFAULT '',
+      carousel_images_json TEXT DEFAULT '[]',
+      product_videos_json TEXT DEFAULT '[]',
+      product_attributes_json TEXT DEFAULT '[]',
+      product_suppliers_json TEXT DEFAULT '[]',
+      raw_json TEXT DEFAULT '{}',
+      in_ext_lib INTEGER DEFAULT 0,
+      created_by TEXT DEFAULT '',
+      updated_by TEXT DEFAULT '',
+      created_at TEXT DEFAULT '',
+      updated_at TEXT DEFAULT '',
+      pulled_at TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS product_skus (
+      id INTEGER PRIMARY KEY,
+      product_id INTEGER NOT NULL,
+      code TEXT DEFAULT '',
+      barcode TEXT DEFAULT '',
+      name TEXT DEFAULT '',
+      attr_val_id_1 INTEGER,
+      attr_val_id_2 INTEGER,
+      attr_val_1 TEXT DEFAULT '',
+      attr_val_2 TEXT DEFAULT '',
+      price REAL DEFAULT 0,
+      app_price REAL DEFAULT 0,
+      depletion_price REAL DEFAULT 0,
+      before_discount_price REAL DEFAULT 0,
+      purchase_price REAL DEFAULT 0,
+      avg_purchase_price REAL DEFAULT 0,
+      purchase_price_ratio REAL DEFAULT 0,
+      app_purchase_price_ratio REAL DEFAULT 0,
+      inventory INTEGER DEFAULT 0,
+      shop_delivery INTEGER DEFAULT 0,
+      source_id TEXT DEFAULT '',
+      source_name TEXT DEFAULT '',
+      source_url TEXT DEFAULT '',
+      product_image_url TEXT DEFAULT '',
+      updated_at TEXT DEFAULT '',
+      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS paired_sets (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      audit_status TEXT NOT NULL DEFAULT 'pending',
+      main_pid INTEGER NOT NULL,
+      match_pids_json TEXT NOT NULL,
+      name TEXT NOT NULL,
+      tpl_name TEXT DEFAULT '運動穿搭三件組',
+      rate REAL DEFAULT 0.8,
+      source TEXT DEFAULT 'ai',
+      gen_images_json TEXT DEFAULT '["model"]',
+      flatlay_url TEXT DEFAULT '',
+      model_look_url TEXT DEFAULT '',
+      matched_model_json TEXT,
+      style_label TEXT DEFAULT '',
+      enabled INTEGER DEFAULT 1,
+      is_live INTEGER DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS models (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      photo TEXT DEFAULT '',
+      region TEXT DEFAULT '台湾',
+      gender TEXT DEFAULT '女',
+      age_group TEXT DEFAULT '25-34岁',
+      occupation TEXT DEFAULT '金融/白领',
+      height_range TEXT DEFAULT '163-169cm (标准女)',
+      height INTEGER DEFAULT 166,
+      weight INTEGER DEFAULT 52,
+      size TEXT DEFAULT 'M / 37',
+      body_type TEXT DEFAULT '标准修身',
+      tier TEXT DEFAULT '年轻白领 · 复购主力',
+      interests_json TEXT DEFAULT '[]',
+      styles_json TEXT DEFAULT '[]',
+      seasons_json TEXT DEFAULT '[]',
+      enabled INTEGER DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sync_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      action TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      target TEXT DEFAULT '',
+      count INTEGER DEFAULT 0,
+      status TEXT NOT NULL,
+      detail TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+  `);
+
+  const ensureCol = (table, col, ddl) => {
+    const cols = d.prepare(`PRAGMA table_info(${table})`).all();
+    if (!cols.some((c) => c.name === col)) {
+      d.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
+    }
+  };
+  ensureCol('products', 'is_mock', 'INTEGER DEFAULT 1');
+  ensureCol('paired_sets', 'is_mock', 'INTEGER DEFAULT 1');
+  ensureCol('models', 'is_mock', 'INTEGER DEFAULT 1');
+}
+
+function setSetting(d, key, val) {
+  d.prepare(`
+    INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(key, typeof val === 'string' ? val : JSON.stringify(val), nowIso());
+}
+
+function getSetting(d, key, fallback) {
+  const row = d.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  return row ? row.value : fallback;
+}
+
+function upsertProduct(p, opts = {}) {
+  const d = getDb();
+  const inExt = opts.inExtLib != null ? (opts.inExtLib ? 1 : 0) : null;
+  const existing = d.prepare('SELECT in_ext_lib FROM products WHERE id = ?').get(p.id);
+  const finalExt = inExt != null ? inExt : (existing ? existing.in_ext_lib : 0);
+  const isMock = opts.isMock != null ? (opts.isMock ? 1 : 0) : (p.isMock === false ? 0 : 1);
+  const exchangeRate = Number(getSetting(d, 'cny_to_twd_rate', '4.4')) || 4.4;
+  const costTwd = p.costTwd != null
+    ? Number(p.costTwd)
+    : (p.purchasePriceCny ? Math.round(Number(p.purchasePriceCny) * exchangeRate) : (NATIVE_COST_MAP[p.id] || Math.round((p.minPrice || p.originalPrice || 0) * 0.45)));
+
+  d.prepare(`
+    INSERT INTO products (
+      id, source, title, original_title, description, keywords, currency,
+      original_price, min_price, max_price, status, tags, flag, gender,
+      sale_strategy, scope_ids, scope_ad_group_ids, sale_channel, special_flag,
+      auto_purchase_status, product_type, is_new, is_new_end_time, push_areas,
+      category_id, category_name, cat_l1, cat_l2, cat_l3, organize, brand,
+      supplier, source_product_id, source_url, purchase_currency, purchase_price_cny,
+      cost_twd, storehouse_ids, storage_type_id, is_pre_purchased, is_stock_reserve,
+      product_params_html, product_params_kv_json, product_details_html,
+      product_image_url, carousel_images_json, product_videos_json,
+      product_attributes_json, product_suppliers_json, raw_json, in_ext_lib, is_mock,
+      created_by, updated_by, created_at, updated_at, pulled_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?,
+      ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?
+    )
+    ON CONFLICT(id) DO UPDATE SET
+      source = excluded.source,
+      title = excluded.title,
+      original_title = excluded.original_title,
+      description = excluded.description,
+      keywords = excluded.keywords,
+      currency = excluded.currency,
+      original_price = excluded.original_price,
+      min_price = excluded.min_price,
+      max_price = excluded.max_price,
+      status = excluded.status,
+      tags = excluded.tags,
+      flag = excluded.flag,
+      gender = excluded.gender,
+      sale_strategy = excluded.sale_strategy,
+      scope_ids = excluded.scope_ids,
+      scope_ad_group_ids = excluded.scope_ad_group_ids,
+      sale_channel = excluded.sale_channel,
+      special_flag = excluded.special_flag,
+      auto_purchase_status = excluded.auto_purchase_status,
+      product_type = excluded.product_type,
+      is_new = excluded.is_new,
+      is_new_end_time = excluded.is_new_end_time,
+      push_areas = excluded.push_areas,
+      category_id = excluded.category_id,
+      category_name = excluded.category_name,
+      cat_l1 = excluded.cat_l1,
+      cat_l2 = excluded.cat_l2,
+      cat_l3 = excluded.cat_l3,
+      organize = excluded.organize,
+      brand = excluded.brand,
+      supplier = excluded.supplier,
+      source_product_id = excluded.source_product_id,
+      source_url = excluded.source_url,
+      purchase_currency = excluded.purchase_currency,
+      purchase_price_cny = excluded.purchase_price_cny,
+      cost_twd = excluded.cost_twd,
+      storehouse_ids = excluded.storehouse_ids,
+      storage_type_id = excluded.storage_type_id,
+      is_pre_purchased = excluded.is_pre_purchased,
+      is_stock_reserve = excluded.is_stock_reserve,
+      product_params_html = excluded.product_params_html,
+      product_params_kv_json = excluded.product_params_kv_json,
+      product_details_html = excluded.product_details_html,
+      product_image_url = excluded.product_image_url,
+      carousel_images_json = excluded.carousel_images_json,
+      product_videos_json = excluded.product_videos_json,
+      product_attributes_json = excluded.product_attributes_json,
+      product_suppliers_json = excluded.product_suppliers_json,
+      raw_json = excluded.raw_json,
+      in_ext_lib = excluded.in_ext_lib,
+      is_mock = excluded.is_mock,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at,
+      pulled_at = excluded.pulled_at
+  `).run(
+    Number(p.id), p.source || 'woniugou', p.title || '', p.originalTitle || '', p.description || '', p.keywords || '', p.currency || 'TWD',
+    Number(p.originalPrice) || 0, Number(p.minPrice) || 0, Number(p.maxPrice) || 0, p.status != null ? Number(p.status) : 10, p.tags || '', p.flag || '', p.gender != null ? Number(p.gender) : 0,
+    p.saleStrategy || '', p.scopeIds || '', p.scopeAdGroupIds || '', p.saleChannel || '', p.specialFlag != null ? Number(p.specialFlag) : 0,
+    p.autoPurchaseStatus != null ? Number(p.autoPurchaseStatus) : 0, p.productType != null ? Number(p.productType) : 1, p.isNew ? 1 : 0, p.isNewEndTime || '', p.pushAreas || '',
+    p.categoryId != null ? Number(p.categoryId) : null, p.categoryName || '', p.catL1 || '其他', p.catL2 || '其他', p.catL3 || '其他', p.organize || '', p.brand || '',
+    p.supplier || '', p.sourceProductId || '', p.sourceUrl || '', p.purchaseCurrency || 'CNY', Number(p.purchasePriceCny) || 0,
+    costTwd, p.storehouseIds || '', p.storageTypeId != null ? Number(p.storageTypeId) : null, p.isPrePurchased ? 1 : 0, p.isStockReserve ? 1 : 0,
+    p.productParamsHtml || '', JSON.stringify(p.productParamsKv || []), p.productDetailsHtml || '',
+    p.productImageUrl || '', JSON.stringify(p.carouselImages || []), JSON.stringify(p.productVideos || []),
+    JSON.stringify(p.productAttributes || []), JSON.stringify(p.productSuppliers || []), JSON.stringify(p.raw || {}), finalExt, isMock,
+    p.createdBy || '', p.updatedBy || '', p.createdAt || nowIso(), p.updatedAt || nowIso(), p.pulledAt || nowShort()
+  );
+
+  if (Array.isArray(p.skus)) {
+    d.prepare('DELETE FROM product_skus WHERE product_id = ?').run(Number(p.id));
+    const insSku = d.prepare(`
+      INSERT OR REPLACE INTO product_skus (
+        id, product_id, code, barcode, name, attr_val_id_1, attr_val_id_2,
+        attr_val_1, attr_val_2, price, app_price, depletion_price,
+        before_discount_price, purchase_price, avg_purchase_price,
+        purchase_price_ratio, app_purchase_price_ratio, inventory,
+        shop_delivery, source_id, source_name, source_url, product_image_url, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const s of p.skus) {
+      insSku.run(
+        Number(s.id), Number(p.id), s.code || '', s.barcode || '', s.name || '',
+        s.attrValId1 || null, s.attrValId2 || null, s.attrVal1 || '', s.attrVal2 || '',
+        Number(s.price) || 0, Number(s.appPrice) || 0, Number(s.depletionPrice) || 0,
+        Number(s.beforeDiscountPrice) || 0, Number(s.purchasePrice) || 0, Number(s.avgPurchasePrice) || 0,
+        Number(s.purchasePriceRatio) || 0, Number(s.appPurchasePriceRatio) || 0, Number(s.inventory) || 0,
+        s.shopDelivery ? 1 : 0, s.sourceId || '', s.sourceName || '', s.sourceUrl || '', s.productImageUrl || '',
+        nowIso()
+      );
+    }
+  }
+}
+
+function saveDictionaries(dicts) {
+  const d = getDb();
+  const ts = nowIso();
+  const stmt = d.prepare(`
+    INSERT INTO wn_dictionaries (dict_key, payload_json, synced_at) VALUES (?, ?, ?)
+    ON CONFLICT(dict_key) DO UPDATE SET payload_json = excluded.payload_json, synced_at = excluded.synced_at
+  `);
+  for (const [k, v] of Object.entries(dicts)) {
+    stmt.run(k, JSON.stringify(v), ts);
+  }
+  setSetting(d, 'last_dict_sync_at', ts);
+}
+
+function getDictionaries() {
+  const d = getDb();
+  const rows = d.prepare('SELECT dict_key, payload_json, synced_at FROM wn_dictionaries').all();
+  const out = {};
+  let syncedAt = '';
+  for (const r of rows) {
+    out[r.dict_key] = safeJsonParse(r.payload_json, []);
+    if (r.synced_at > syncedAt) syncedAt = r.synced_at;
+  }
+  return { dictionaries: out, syncedAt };
+}
+
+function addSyncLog(action, mode, target, count, status, detail) {
+  const d = getDb();
+  d.prepare(`
+    INSERT INTO sync_logs (action, mode, target, count, status, detail, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(action, mode, target || '', Number(count) || 0, status, detail || '', nowIso());
+}
+
+function getSyncLogs(limit = 30) {
+  return getDb().prepare('SELECT * FROM sync_logs ORDER BY id DESC LIMIT ?').all(limit);
+}
+
+function seedIfEmpty(d) {
+  const prodCount = d.prepare('SELECT COUNT(*) AS c FROM products').get().c;
+  const legacy = loadLegacySeed();
+  const B = legacy.bundleData;
+
+  if (!getSetting(d, 'woniugou_api_base', '')) {
+    setSetting(d, 'woniugou_api_base', process.env.WONIUGOU_API_BASE || woniugou.DEFAULT_API_BASE);
+  }
+  if (!getSetting(d, 'woniugou_mode', '')) {
+    setSetting(d, 'woniugou_mode', process.env.WONIUGOU_TOKEN ? 'live' : 'sample');
+  }
+  if (process.env.WONIUGOU_TOKEN && !getSetting(d, 'woniugou_auth_token', '')) {
+    setSetting(d, 'woniugou_auth_token', process.env.WONIUGOU_TOKEN);
+  }
+  if (!getSetting(d, 'cny_to_twd_rate', '')) {
+    setSetting(d, 'cny_to_twd_rate', '4.4');
+  }
+  if (!getSetting(d, 'bundle_cfg', '')) {
+    setSetting(d, 'bundle_cfg', JSON.stringify({
+      justSoldOut: B.justSoldOut || [],
+      maxPerOrder: B.maxPerOrder || 2,
+      bundle: B.bundle || { id: 'T01', name: '運動穿搭三件組', enabled: true, rate: 0.8, slots: [] },
+      outfitLooks: B.outfitLooks || {}
+    }));
+  }
+
+  const dictCount = d.prepare('SELECT COUNT(*) AS c FROM wn_dictionaries').get().c;
+  if (dictCount === 0) {
+    saveDictionaries(woniugou.SAMPLE_DICTIONARIES);
+    addSyncLog('字典初始化', 'sample', '5个基础字典', 5, 'ok', '已载入示例分类树、商城 scopeId、分组、投放分组与品购组');
+  }
+
+  if (prodCount === 0) {
+    const allowed = { '服裝': 1, '運動鞋': 1, '包袋': 1 };
+    const extDefault = new Set([250151, 250105, 249800, 249858, 249878]);
+    for (const p of (legacy.mockData.products || [])) {
+      const cat = (B.categories && B.categories[p.id]) || '';
+      if (!allowed[cat]) continue;
+      const pathArr = NATIVE_CAT_TREE[p.id] || [cat, cat, cat];
+      const skus = (p.productSkus || []).map((s) => ({
+        id: Number(s.id),
+        productId: Number(p.id),
+        code: s.code || '',
+        barcode: String(s.barcode || ('GG' + s.id)),
+        name: s.name || '',
+        attrValId1: s.productAttributeValueId1 || null,
+        attrValId2: s.productAttributeValueId2 || null,
+        price: Number(s.price) || 0,
+        appPrice: Number(s.appPrice) || Number(s.price) || 0,
+        depletionPrice: Number(s.depletionPrice) || Number(s.price) || 0,
+        beforeDiscountPrice: Number(p.originalPrice) || 0,
+        purchasePrice: Number(((NATIVE_COST_MAP[p.id] || 200) / 4.4).toFixed(2)),
+        avgPurchasePrice: Number(((NATIVE_COST_MAP[p.id] || 200) / 4.4).toFixed(2)),
+        purchasePriceRatio: 0,
+        appPurchasePriceRatio: 0,
+        inventory: Number(s.inventory) || 100,
+        shopDelivery: s.shopDelivery !== false,
+        productImageUrl: s.productImageUrl || p.productImageUrl || ''
+      }));
+      upsertProduct({
+        id: p.id,
+        source: 'native',
+        title: p.title,
+        description: p.description || '',
+        currency: 'TWD',
+        originalPrice: p.originalPrice || 0,
+        minPrice: p.minPrice || 0,
+        maxPrice: p.maxPrice || 0,
+        status: 10,
+        catL1: pathArr[0],
+        catL2: pathArr[1],
+        catL3: pathArr[2],
+        organize: pathArr[0],
+        brand: (B.brands && B.brands[p.id]) || '逛逛自營',
+        costTwd: NATIVE_COST_MAP[p.id] || Math.round((p.minPrice || 0) * 0.45),
+        purchaseCurrency: 'CNY',
+        purchasePriceCny: Number(((NATIVE_COST_MAP[p.id] || 200) / 4.4).toFixed(2)),
+        productParamsKv: (p.paramRows || []).map((r) => ({ label: r.label || r[0] || '', value: r.value || r[1] || '' })),
+        productImageUrl: p.productImageUrl || (skus[0] && skus[0].productImageUrl) || '',
+        carouselImages: p.carouselImages || [p.productImageUrl],
+        productAttributes: p.productAttributes || [],
+        skus,
+        pulledAt: '本地预置'
+      }, { inExtLib: extDefault.has(p.id) });
+    }
+  }
+
+  const pairCount = d.prepare('SELECT COUNT(*) AS c FROM paired_sets').get().c;
+  if (pairCount === 0) {
+    const ins = d.prepare(`
+      INSERT INTO paired_sets (id, code, audit_status, main_pid, match_pids_json, name, tpl_name, rate, source, gen_images_json, flatlay_url, model_look_url, matched_model_json, style_label, enabled, is_live, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const r of defaultPairedSets()) {
+      ins.run(
+        r.id, r.code, r.auditStatus, r.mainPid, JSON.stringify(r.matchPids), r.name,
+        r.tplName, r.rate, r.source, JSON.stringify(r.genImages || ['model']),
+        r.flatlayUrl || '', r.modelLookUrl || '', r.matchedModel ? JSON.stringify(r.matchedModel) : null,
+        r.styleLabel || '', r.enabled ? 1 : 0, r.isLive ? 1 : 0, r.updatedAt
+      );
+    }
+  }
+
+  const modCount = d.prepare('SELECT COUNT(*) AS c FROM models').get().c;
+  if (modCount === 0) {
+    const ins = d.prepare(`
+      INSERT INTO models (id, code, name, photo, region, gender, age_group, occupation, height_range, height, weight, size, body_type, tier, interests_json, styles_json, seasons_json, enabled, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const m of defaultModels()) {
+      ins.run(
+        m.id, m.code, m.name, m.photo, m.region, m.gender, m.ageGroup, m.occupation,
+        m.heightRange, m.height, m.weight, m.size, m.bodyType, m.tier,
+        JSON.stringify(m.interests), JSON.stringify(m.styles), JSON.stringify(m.seasons),
+        m.enabled ? 1 : 0, nowIso()
+      );
+    }
+  }
+}
+
+function hydrateProductRow(row, skusByPid) {
+  const skus = (skusByPid[row.id] || []).map((s) => ({
+    id: s.id,
+    productId: s.product_id,
+    code: s.code,
+    barcode: s.barcode,
+    name: s.name,
+    productAttributeValueId1: s.attr_val_id_1,
+    productAttributeValueId2: s.attr_val_id_2,
+    attrVal1: s.attr_val_1,
+    attrVal2: s.attr_val_2,
+    price: s.price,
+    appPrice: s.app_price,
+    depletionPrice: s.depletion_price,
+    beforeDiscountPrice: s.before_discount_price,
+    purchasePrice: s.purchase_price,
+    avgPurchasePrice: s.avg_purchase_price,
+    purchasePriceRatio: s.purchase_price_ratio,
+    appPurchasePriceRatio: s.app_purchase_price_ratio,
+    inventory: s.inventory,
+    shopDelivery: Boolean(s.shop_delivery),
+    sourceId: s.source_id,
+    sourceName: s.source_name,
+    sourceUrl: s.source_url,
+    productImageUrl: s.product_image_url
+  }));
+  return {
+    id: row.id,
+    source: row.source,
+    sourceMall: row.source === 'woniugou' ? '蜗牛购商城' : '',
+    title: row.title,
+    originalTitle: row.original_title,
+    description: row.description,
+    keywords: row.keywords,
+    currency: row.currency,
+    originalPrice: row.original_price,
+    minPrice: row.min_price,
+    maxPrice: row.max_price,
+    status: row.status,
+    tags: row.tags,
+    flag: row.flag,
+    gender: row.gender,
+    saleStrategy: row.sale_strategy,
+    scopeIds: row.scope_ids,
+    scopeAdGroupIds: row.scope_ad_group_ids,
+    saleChannel: row.sale_channel,
+    specialFlag: row.special_flag,
+    autoPurchaseStatus: row.auto_purchase_status,
+    productType: row.product_type,
+    isNew: Boolean(row.is_new),
+    pushAreas: row.push_areas,
+    categoryId: row.category_id,
+    categoryName: row.category_name,
+    catPath: [row.cat_l1, row.cat_l2, row.cat_l3],
+    organize: row.organize,
+    brand: row.brand,
+    supplier: row.supplier,
+    sourceProductId: row.source_product_id,
+    sourceUrl: row.source_url,
+    purchaseCurrency: row.purchase_currency,
+    purchasePriceCny: row.purchase_price_cny,
+    costTwd: row.cost_twd,
+    storehouseIds: row.storehouse_ids,
+    storageTypeId: row.storage_type_id,
+    isPrePurchased: Boolean(row.is_pre_purchased),
+    isStockReserve: Boolean(row.is_stock_reserve),
+    paramRows: safeJsonParse(row.product_params_kv_json, []),
+    productDetailsHtml: row.product_details_html,
+    productImageUrl: row.product_image_url,
+    carouselImages: safeJsonParse(row.carousel_images_json, []),
+    productVideos: safeJsonParse(row.product_videos_json, []),
+    productAttributes: safeJsonParse(row.product_attributes_json, []),
+    productSuppliers: safeJsonParse(row.product_suppliers_json, []),
+    productSkus: skus,
+    inExtLib: Boolean(row.in_ext_lib),
+    isMock: row.is_mock !== 0,
+    pulledAt: row.pulled_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function listAllProducts() {
+  const d = getDb();
+  const rows = d.prepare('SELECT * FROM products ORDER BY CASE WHEN source = \'woniugou\' THEN 0 ELSE 1 END, id DESC').all();
+  const skuRows = d.prepare('SELECT * FROM product_skus ORDER BY id ASC').all();
+  const byPid = {};
+  for (const s of skuRows) {
+    if (!byPid[s.product_id]) byPid[s.product_id] = [];
+    byPid[s.product_id].push(s);
+  }
+  return rows.map((r) => hydrateProductRow(r, byPid));
+}
+
+function setProductExtLib(pid, inExt) {
+  getDb().prepare('UPDATE products SET in_ext_lib = ? WHERE id = ?').run(inExt ? 1 : 0, Number(pid));
+}
+
+function deleteProduct(pid) {
+  getDb().prepare('DELETE FROM products WHERE id = ?').run(Number(pid));
+}
+
+function listPairedSets() {
+  return getDb().prepare('SELECT * FROM paired_sets ORDER BY rowid DESC').all().map((r) => ({
+    id: r.id,
+    code: r.code,
+    auditStatus: r.audit_status,
+    mainPid: r.main_pid,
+    matchPids: safeJsonParse(r.match_pids_json, []),
+    name: r.name,
+    tplName: r.tpl_name,
+    rate: r.rate,
+    source: r.source,
+    genImages: safeJsonParse(r.gen_images_json, ['model']),
+    flatlayUrl: r.flatlay_url,
+    modelLookUrl: r.model_look_url,
+    matchedModel: safeJsonParse(r.matched_model_json, null),
+    styleLabel: r.style_label,
+    enabled: Boolean(r.enabled),
+    isLive: Boolean(r.is_live),
+    isMock: r.is_mock !== 0,
+    updatedAt: r.updated_at
+  }));
+}
+
+function upsertPairedSet(r) {
+  const d = getDb();
+  if (r.isLive) {
+    d.prepare('UPDATE paired_sets SET is_live = 0').run();
+  }
+  const isMock = r.isMock === false ? 0 : 1;
+  d.prepare(`
+    INSERT INTO paired_sets (
+      id, code, audit_status, main_pid, match_pids_json, name, tpl_name, rate,
+      source, gen_images_json, flatlay_url, model_look_url, matched_model_json,
+      style_label, enabled, is_live, is_mock, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      code = excluded.code,
+      audit_status = excluded.audit_status,
+      main_pid = excluded.main_pid,
+      match_pids_json = excluded.match_pids_json,
+      name = excluded.name,
+      tpl_name = excluded.tpl_name,
+      rate = excluded.rate,
+      source = excluded.source,
+      gen_images_json = excluded.gen_images_json,
+      flatlay_url = excluded.flatlay_url,
+      model_look_url = excluded.model_look_url,
+      matched_model_json = excluded.matched_model_json,
+      style_label = excluded.style_label,
+      enabled = excluded.enabled,
+      is_live = excluded.is_live,
+      is_mock = excluded.is_mock,
+      updated_at = excluded.updated_at
+  `).run(
+    r.id, r.code, r.auditStatus || 'pending', Number(r.mainPid), JSON.stringify(r.matchPids || []),
+    r.name || '未命名套装', r.tplName || '運動穿搭三件組', typeof r.rate === 'number' ? r.rate : 0.8,
+    r.source || 'ai', JSON.stringify(r.genImages || ['model']), r.flatlayUrl || '', r.modelLookUrl || '',
+    r.matchedModel ? JSON.stringify(r.matchedModel) : null, r.styleLabel || '',
+    r.enabled === false ? 0 : 1, r.isLive ? 1 : 0, isMock, r.updatedAt || nowShort()
+  );
+}
+
+function deletePairedSet(id) {
+  getDb().prepare('DELETE FROM paired_sets WHERE id = ?').run(String(id));
+}
+
+function bulkApprovePending(ids) {
+  const d = getDb();
+  if (Array.isArray(ids) && ids.length) {
+    const stmt = d.prepare("UPDATE paired_sets SET audit_status = 'approved', updated_at = ? WHERE id = ?");
+    const ts = nowShort();
+    for (const id of ids) stmt.run(ts, String(id));
+  } else {
+    d.prepare("UPDATE paired_sets SET audit_status = 'approved', updated_at = ? WHERE audit_status = 'pending'").run(nowShort());
+  }
+}
+
+function listModels() {
+  return getDb().prepare('SELECT * FROM models ORDER BY rowid DESC').all().map((m) => ({
+    id: m.id, code: m.code, name: m.name, photo: m.photo, region: m.region,
+    gender: m.gender, ageGroup: m.age_group, occupation: m.occupation,
+    heightRange: m.height_range, height: m.height, weight: m.weight,
+    size: m.size, bodyType: m.body_type, tier: m.tier,
+    interests: safeJsonParse(m.interests_json, []),
+    styles: safeJsonParse(m.styles_json, []),
+    seasons: safeJsonParse(m.seasons_json, []),
+    enabled: Boolean(m.enabled),
+    isMock: m.is_mock !== 0
+  }));
+}
+
+function upsertModel(m) {
+  const isMock = m.isMock === false ? 0 : 1;
+  getDb().prepare(`
+    INSERT INTO models (
+      id, code, name, photo, region, gender, age_group, occupation,
+      height_range, height, weight, size, body_type, tier,
+      interests_json, styles_json, seasons_json, enabled, is_mock, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      code = excluded.code,
+      name = excluded.name,
+      photo = excluded.photo,
+      region = excluded.region,
+      gender = excluded.gender,
+      age_group = excluded.age_group,
+      occupation = excluded.occupation,
+      height_range = excluded.height_range,
+      height = excluded.height,
+      weight = excluded.weight,
+      size = excluded.size,
+      body_type = excluded.body_type,
+      tier = excluded.tier,
+      interests_json = excluded.interests_json,
+      styles_json = excluded.styles_json,
+      seasons_json = excluded.seasons_json,
+      enabled = excluded.enabled,
+      is_mock = excluded.is_mock,
+      updated_at = excluded.updated_at
+  `).run(
+    m.id, m.code, m.name, m.photo || '', m.region || '台湾', m.gender || '女',
+    m.ageGroup || '25-34岁', m.occupation || '金融/白领', m.heightRange || '163-169cm (标准女)',
+    Number(m.height) || 166, Number(m.weight) || 52, m.size || 'M / 37',
+    m.bodyType || '标准修身', m.tier || '年轻白领 · 复购主力',
+    JSON.stringify(m.interests || []), JSON.stringify(m.styles || []), JSON.stringify(m.seasons || []),
+    m.enabled === false ? 0 : 1, isMock, nowIso()
+  );
+}
+
+function deleteModel(id) {
+  getDb().prepare('DELETE FROM models WHERE id = ?').run(String(id));
+}
+
+function getWoniugouConfig(includeToken = false) {
+  const d = getDb();
+  const token = getSetting(d, 'woniugou_auth_token', process.env.WONIUGOU_TOKEN || '');
+  const apiBase = getSetting(d, 'woniugou_api_base', process.env.WONIUGOU_API_BASE || woniugou.DEFAULT_API_BASE);
+  const mode = getSetting(d, 'woniugou_mode', token ? 'live' : 'sample');
+  const cnyToTwdRate = Number(getSetting(d, 'cny_to_twd_rate', '4.4')) || 4.4;
+  const lastDictSyncAt = getSetting(d, 'last_dict_sync_at', '');
+  const out = {
+    apiBase,
+    mode: token && mode === 'live' ? 'live' : 'sample',
+    requestedMode: mode,
+    hasToken: Boolean(token),
+    tokenPreview: token ? (token.length > 8 ? token.slice(0, 4) + '••••' + token.slice(-4) : '••••') : '',
+    cnyToTwdRate,
+    lastDictSyncAt
+  };
+  if (includeToken) out.token = token;
+  return out;
+}
+
+function updateWoniugouConfig(payload) {
+  const d = getDb();
+  if (payload.apiBase != null) setSetting(d, 'woniugou_api_base', woniugou.normalizeBaseUrl(payload.apiBase));
+  if (payload.mode === 'live' || payload.mode === 'sample') setSetting(d, 'woniugou_mode', payload.mode);
+  if (payload.cnyToTwdRate != null && Number(payload.cnyToTwdRate) > 0) setSetting(d, 'cny_to_twd_rate', String(Number(payload.cnyToTwdRate)));
+  if (payload.clearToken) setSetting(d, 'woniugou_auth_token', '');
+  else if (typeof payload.token === 'string' && payload.token.trim()) setSetting(d, 'woniugou_auth_token', payload.token.trim());
+  return getWoniugouConfig(false);
+}
+
+const DEFAULT_AI_SCENES = {
+  batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '为列表商品生成单品组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+  create_plan: { label: '新建套装 · AI 推荐方案', desc: '根据主商品与风格偏好生成多套搭配建议', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+  model_persona: { label: '模特管理 · AI 生成模特档案', desc: '按受众地区/年龄/职业/兴趣生成模特人设文案', type: 'chat', model: 'gpt-4o-mini', temperature: 0.8, enabled: true },
+  img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '将套装内单品合成为干净平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+  img_model_look: { label: 'AI 图像 · 生成模特上身图', desc: '结合选定模特与套装单品生成全身试穿效果图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+  img_model_photo: { label: '模特管理 · AI 生成模特头像', desc: '按人口统计与身材条件生成模特形象照片', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true }
+};
+
+function normalizeAiBaseUrl(url) {
+  let u = String(url || '').trim().replace(/\/+$/, '');
+  if (!u) u = 'https://api.openai.com/v1';
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  return u;
+}
+
+function getAiRelayConfig(includeKey = false) {
+  const d = getDb();
+  const saved = safeJsonParse(getSetting(d, 'ai_relay_config', '{}'), {});
+  const apiKey = getSetting(d, 'ai_relay_api_key', process.env.AI_RELAY_API_KEY || '');
+  const baseUrl = normalizeAiBaseUrl(saved.baseUrl || process.env.AI_RELAY_BASE_URL || 'https://api.openai.com/v1');
+  const defaultModel = String(saved.defaultModel || 'gpt-4o-mini').trim();
+  const defaultImageModel = String(saved.defaultImageModel || 'gpt-image-1').trim();
+  const timeoutMs = Math.max(5000, Math.min(180000, Number(saved.timeoutMs) || 30000));
+  const enabled = Boolean(saved.enabled);
+  const scenes = {};
+  for (const [k, def] of Object.entries(DEFAULT_AI_SCENES)) {
+    const ov = (saved.scenes && saved.scenes[k]) || {};
+    scenes[k] = {
+      key: k,
+      label: def.label,
+      desc: def.desc,
+      type: def.type,
+      model: typeof ov.model === 'string' && ov.model.trim() ? ov.model.trim() : (def.type === 'image' ? defaultImageModel : defaultModel),
+      temperature: def.type === 'chat' ? (ov.temperature != null && !Number.isNaN(Number(ov.temperature)) ? Number(ov.temperature) : def.temperature) : null,
+      enabled: ov.enabled !== false
+    };
+  }
+  const availableModels = Array.isArray(saved.availableModels) ? saved.availableModels : [];
+  const out = {
+    enabled,
+    mode: enabled && apiKey ? 'live' : 'mock',
+    baseUrl,
+    hasApiKey: Boolean(apiKey),
+    apiKeyPreview: apiKey ? (apiKey.length > 8 ? apiKey.slice(0, 4) + '••••' + apiKey.slice(-4) : '••••') : '',
+    defaultModel,
+    defaultImageModel,
+    timeoutMs,
+    scenes,
+    availableModels,
+    lastTestedAt: saved.lastTestedAt || '',
+    lastTestStatus: saved.lastTestStatus || ''
+  };
+  if (includeKey) out.apiKey = apiKey;
+  return out;
+}
+
+function updateAiRelayConfig(payload) {
+  const d = getDb();
+  const cur = safeJsonParse(getSetting(d, 'ai_relay_config', '{}'), {});
+  const next = {
+    enabled: payload.enabled != null ? Boolean(payload.enabled) : Boolean(cur.enabled),
+    baseUrl: payload.baseUrl != null ? normalizeAiBaseUrl(payload.baseUrl) : normalizeAiBaseUrl(cur.baseUrl),
+    defaultModel: payload.defaultModel != null ? (String(payload.defaultModel).trim() || 'gpt-4o-mini') : (cur.defaultModel || 'gpt-4o-mini'),
+    defaultImageModel: payload.defaultImageModel != null ? (String(payload.defaultImageModel).trim() || 'gpt-image-1') : (cur.defaultImageModel || 'gpt-image-1'),
+    timeoutMs: payload.timeoutMs != null ? Math.max(5000, Math.min(180000, Number(payload.timeoutMs) || 30000)) : (cur.timeoutMs || 30000),
+    availableModels: Array.isArray(payload.availableModels) ? payload.availableModels : (cur.availableModels || []),
+    lastTestedAt: payload.lastTestedAt !== undefined ? String(payload.lastTestedAt) : (cur.lastTestedAt || ''),
+    lastTestStatus: payload.lastTestStatus !== undefined ? String(payload.lastTestStatus) : (cur.lastTestStatus || ''),
+    scenes: {}
+  };
+  const prevScenes = cur.scenes || {};
+  const inScenes = payload.scenes || {};
+  for (const [k, def] of Object.entries(DEFAULT_AI_SCENES)) {
+    const p = inScenes[k] || prevScenes[k] || {};
+    next.scenes[k] = {
+      model: typeof p.model === 'string' && p.model.trim() ? p.model.trim() : (def.type === 'image' ? next.defaultImageModel : next.defaultModel),
+      temperature: def.type === 'chat' ? (p.temperature != null && !Number.isNaN(Number(p.temperature)) ? Math.max(0, Math.min(2, Number(p.temperature))) : def.temperature) : null,
+      enabled: p.enabled !== false
+    };
+  }
+  setSetting(d, 'ai_relay_config', JSON.stringify(next));
+  if (payload.clearApiKey) setSetting(d, 'ai_relay_api_key', '');
+  else if (typeof payload.apiKey === 'string' && payload.apiKey.trim()) setSetting(d, 'ai_relay_api_key', payload.apiKey.trim());
+  return getAiRelayConfig(false);
+}
+
+function getBundleCfg() {
+  const d = getDb();
+  return safeJsonParse(getSetting(d, 'bundle_cfg', '{}'), {});
+}
+
+function saveBundleCfg(cfg) {
+  const d = getDb();
+  setSetting(d, 'bundle_cfg', JSON.stringify(cfg));
+  setSetting(d, 'published_at', nowIso());
+  return getBundleCfg();
+}
+
+function resetDemoData() {
+  const d = getDb();
+  d.exec('DELETE FROM product_skus; DELETE FROM products; DELETE FROM paired_sets; DELETE FROM models;');
+  seedIfEmpty(d);
+  addSyncLog('重置数据', 'local', '演示业务数据', 0, 'ok', '保留 API 令牌、AI 中转站配置与字典，已重置本地模拟商品/搭配/模特数据');
+}
+
+module.exports = {
+  dbPath: DEFAULT_DB_PATH,
+  initDb: getDb,
+  getDb,
+  nowIso,
+  upsertProduct,
+  listAllProducts,
+  setProductExtLib,
+  deleteProduct,
+  saveDictionaries,
+  getDictionaries,
+  listPairedSets,
+  upsertPairedSet,
+  deletePairedSet,
+  bulkApprovePending,
+  listModels,
+  upsertModel,
+  deleteModel,
+  getWoniugouConfig,
+  updateWoniugouConfig,
+  DEFAULT_AI_SCENES,
+  getAiRelayConfig,
+  updateAiRelayConfig,
+  getBundleCfg,
+  saveBundleCfg,
+  getPublishedAt: () => getSetting(getDb(), 'published_at', ''),
+  addSyncLog,
+  getSyncLogs,
+  resetDemoData
+};
