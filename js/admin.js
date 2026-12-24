@@ -56,6 +56,122 @@
     return p.productImageUrl || (p.carouselImages && p.carouselImages[0]) || '';
   }
 
+  function shortColorLabel(val) {
+    var s = String(val || '').trim().split(/[\s【（(]/)[0];
+    return s || String(val || '').trim();
+  }
+  function colorHexOf(name) {
+    var n = String(name || '');
+    if (/白紅|白红/.test(n)) return 'linear-gradient(135deg,#fff 50%,#ef4444 50%)';
+    if (/白黑/.test(n)) return 'linear-gradient(135deg,#fff 50%,#1f2937 50%)';
+    if (/白蘭|白蓝|白藍/.test(n)) return 'linear-gradient(135deg,#fff 50%,#2563eb 50%)';
+    if (/白綠|白绿/.test(n)) return 'linear-gradient(135deg,#fff 50%,#16a34a 50%)';
+    if (/黑/.test(n)) return '#1f2937';
+    if (/藏青|深藍|深蓝/.test(n)) return '#1e3a8a';
+    if (/藍|蓝|蘭/.test(n)) return '#2563eb';
+    if (/米白|奶白/.test(n)) return '#f5f0e1';
+    if (/白/.test(n)) return '#f8fafc';
+    if (/深灰/.test(n)) return '#4b5563';
+    if (/灰/.test(n)) return '#9ca3af';
+    if (/卡其/.test(n)) return '#c2a878';
+    if (/咖|棕/.test(n)) return '#7c4a2d';
+    if (/軍綠|军绿/.test(n)) return '#4d5d33';
+    if (/綠|绿/.test(n)) return '#16a34a';
+    if (/橙/.test(n)) return '#f97316';
+    if (/紅|红/.test(n)) return '#ef4444';
+    if (/粉/.test(n)) return '#ec4899';
+    return '#cbd5e1';
+  }
+  function colorOptionsOf(p) {
+    if (!p) return [];
+    var attrs = Array.isArray(p.productAttributes) ? p.productAttributes : [];
+    var skus = Array.isArray(p.productSkus) ? p.productSkus : [];
+    var ci = -1;
+    for (var i = 0; i < attrs.length; i++) {
+      if (/顏色|颜色|color|colour|色/i.test(attrs[i].name || '')) { ci = i; break; }
+    }
+    if (ci < 0 && attrs.length) ci = 0;
+    var attr = ci >= 0 ? attrs[ci] : null;
+    if (attr && Array.isArray(attr.productAttributeValues) && attr.productAttributeValues.length) {
+      return attr.productAttributeValues.map(function (v) {
+        var matchSkus = skus.filter(function (s) {
+          var sid = ci === 0 ? (s.productAttributeValueId1 || s.attrValId1) : (s.productAttributeValueId2 || s.attrValId2);
+          return sid === v.id;
+        });
+        var pickSku = matchSkus.filter(function (s) { return Number(s.inventory) > 0; })[0] || matchSkus[0] || skus[0] || null;
+        var stock = matchSkus.reduce(function (sum, s) { return sum + (Number(s.inventory) || 0); }, 0);
+        return {
+          id: v.id,
+          name: shortColorLabel(v.value),
+          rawName: String(v.value || '').trim(),
+          image: (pickSku && pickSku.productImageUrl) || prodImg(p),
+          price: (pickSku && (pickSku.depletionPrice || pickSku.appPrice || pickSku.price)) || p.minPrice || listPrice(p),
+          stock: stock || (pickSku ? Number(pickSku.inventory) || 0 : 0),
+          skuId: pickSku ? pickSku.id : null
+        };
+      });
+    }
+    var seen = {};
+    var out = [];
+    skus.forEach(function (s) {
+      var lbl = shortColorLabel(s.attrVal1 || s.name || s.specName || '默认色');
+      if (seen[lbl]) { seen[lbl].stock += Number(s.inventory) || 0; return; }
+      var obj = {
+        id: s.id,
+        name: lbl,
+        rawName: lbl,
+        image: s.productImageUrl || prodImg(p),
+        price: s.depletionPrice || s.appPrice || s.price || p.minPrice || listPrice(p),
+        stock: Number(s.inventory) || 0,
+        skuId: s.id
+      };
+      seen[lbl] = obj;
+      out.push(obj);
+    });
+    return out.length ? out : [{ id: p.id, name: '默认色', rawName: '默认色', image: prodImg(p), price: p.minPrice || listPrice(p), stock: 0, skuId: null }];
+  }
+  function defaultColorOf(pid) {
+    var p = PM[pid];
+    var opts = colorOptionsOf(p);
+    return opts[0] || null;
+  }
+  function pairMainColorOf(r) {
+    if (r && r.mainColor && r.mainColor.name) return r.mainColor;
+    return defaultColorOf(r && r.mainPid);
+  }
+  function pairMatchColorOf(r, pid) {
+    if (r && r.matchColors && r.matchColors[pid] && r.matchColors[pid].name) return r.matchColors[pid];
+    return defaultColorOf(pid);
+  }
+  function colorChipHtml(cObj, extraCls) {
+    if (!cObj || !cObj.name) return '';
+    return '<span class="color-chip' + (extraCls ? ' ' + extraCls : '') + '"><i class="color-dot" style="background:' + colorHexOf(cObj.name) + '"></i>' + esc(cObj.name) + '</span>';
+  }
+  function colorSwatchesInline(pid) {
+    var opts = colorOptionsOf(PM[pid]);
+    if (!opts.length) return '';
+    return '<div class="color-chip-row">' +
+      opts.slice(0, 5).map(function (c) { return colorChipHtml(c); }).join('') +
+      (opts.length > 5 ? '<span class="pg-m">+' + (opts.length - 5) + '色</span>' : '') +
+    '</div>';
+  }
+  function pickHarmoniousColor(targetPid, mainColorName) {
+    var opts = colorOptionsOf(PM[targetPid]);
+    if (!opts.length) return null;
+    var mc = String(mainColorName || '');
+    var prefs = [];
+    if (/卡其|咖|棕|軍綠/.test(mc)) prefs = ['卡其', '咖', '米白', '軍綠', '灰', '黑', '白'];
+    else if (/黑|藏青/.test(mc)) prefs = ['白', '灰', '米白', '黑', '藏青', '卡其'];
+    else if (/白|米/.test(mc)) prefs = ['黑', '藏青', '灰', '卡其', '藍', '綠'];
+    else if (/灰/.test(mc)) prefs = ['黑', '白', '藏青', '卡其'];
+    else prefs = ['黑', '白', '灰', '卡其'];
+    for (var i = 0; i < prefs.length; i++) {
+      var hit = opts.filter(function (o) { return o.name.indexOf(prefs[i]) > -1; })[0];
+      if (hit) return hit;
+    }
+    return opts[0];
+  }
+
   var COST_MAP = {
     250358: 310, 250151: 420, 250105: 590, 247941: 460,
     249800: 270, 249802: 330, 249858: 450,
@@ -520,7 +636,9 @@
       appliedId: null
     },
     previewMainPid: 250151,
+    previewMainColor: null,
     previewPicks: {},
+    previewSlotColors: {},
     bundle: {
       id: B.bundle.id || 'T01',
       name: B.bundle.name || '運動穿搭三件組',
@@ -730,11 +848,16 @@
     var combo = computePreviewCombo();
     if (!combo || combo.items.length < 2) return null;
     var mainPid = ST.previewMainPid;
-    var matchPids = combo.items.filter(function (it) { return !it.isMain; }).map(function (it) { return it.pid; });
+    var mainColor = combo.mainColor || ST.previewMainColor || defaultColorOf(mainPid);
+    var matchItems = combo.items.filter(function (it) { return !it.isMain; });
+    var matchPids = matchItems.map(function (it) { return it.pid; });
+    var matchColors = {};
+    matchItems.forEach(function (it) { matchColors[it.pid] = it.color || defaultColorOf(it.pid); });
     var source = ST.mode === 'manual' ? 'manual' : (ST.draftSource || 'ai');
     var styleObj = AI_STYLES.filter(function (s) { return s.id === ST.ai.style; })[0];
-    var styleLabel = source === 'manual' ? '手工设置' : (ST.draftStyleLabel || (styleObj ? styleObj.label : 'AI 推荐'));
-    var defaultName = ST.draftName || (PM[mainPid] ? PM[mainPid].title.slice(0, 8) + '搭配套装' : '自定义套装');
+    var styleLabel = source === 'manual' ? '手工按色搭配' : (ST.draftStyleLabel || (styleObj ? styleObj.label : 'AI 推荐'));
+    var colorSuffix = mainColor ? ('·' + mainColor.name) : '';
+    var defaultName = ST.draftName || (PM[mainPid] ? PM[mainPid].title.slice(0, 8) + colorSuffix + '套装' : '自定义套装');
     var nowStr = nowTimeLabel();
 
     var target = null;
@@ -742,14 +865,19 @@
       target = ST.pairedSets.filter(function (x) { return x.id === ST.editingId; })[0] || null;
     }
     if (!target) {
-      var sig = mainPid + ':' + matchPids.join('_');
-      target = ST.pairedSets.filter(function (x) { return (x.mainPid + ':' + x.matchPids.join('_')) === sig; })[0] || null;
+      var sig = mainPid + ':' + (mainColor ? mainColor.id : '') + ':' + matchPids.join('_');
+      target = ST.pairedSets.filter(function (x) {
+        var xmc = pairMainColorOf(x);
+        return (x.mainPid + ':' + (xmc ? xmc.id : '') + ':' + x.matchPids.join('_')) === sig;
+      })[0] || null;
     }
 
     var existingTargetFlag = !!target;
     if (target) {
       target.mainPid = mainPid;
+      target.mainColor = mainColor;
       target.matchPids = matchPids;
+      target.matchColors = matchColors;
       target.name = defaultName;
       target.tplName = ST.bundle.name;
       target.rate = ST.bundle.rate;
@@ -760,11 +888,13 @@
       if (markLive) target.auditStatus = 'approved';
     } else {
       target = {
-        id: 'ps_' + mainPid + '_' + matchPids.join('_') + '_' + Date.now().toString(36).slice(-4),
+        id: 'ps_' + mainPid + '_' + (mainColor ? mainColor.id + '_' : '') + matchPids.join('_') + '_' + Date.now().toString(36).slice(-4),
         code: nextPairCode(),
         auditStatus: markLive ? 'approved' : (ST.auditTab === 'pending' ? 'pending' : 'approved'),
         mainPid: mainPid,
+        mainColor: mainColor,
         matchPids: matchPids,
+        matchColors: matchColors,
         name: defaultName,
         tplName: ST.bundle.name,
         rate: ST.bundle.rate,
@@ -772,6 +902,7 @@
         styleLabel: styleLabel,
         enabled: ST.bundle.enabled,
         isLive: false,
+        isMock: true,
         updatedAt: nowStr
       };
       ST.pairedSets.unshift(target);
@@ -810,9 +941,11 @@
     ST.bundle.rate = typeof rec.rate === 'number' ? rec.rate : ST.bundle.rate;
     ST.bundle.enabled = rec.enabled !== false;
     ST.previewMainPid = rec.mainPid;
+    ST.previewMainColor = pairMainColorOf(rec);
     ST.ai.mainPid = rec.mainPid;
     ST.previewPicks = { 0: outerPid, 1: shoePid };
-    ST.ai.appliedId = rec.mainPid + '_' + outerPid + '_' + shoePid;
+    ST.previewSlotColors = { 0: pairMatchColorOf(rec, outerPid), 1: pairMatchColorOf(rec, shoePid) };
+    ST.ai.appliedId = rec.mainPid + '_' + (ST.previewMainColor ? ST.previewMainColor.id + '_' : '') + outerPid + '_' + shoePid;
     ST.editingId = rec.id;
     ST.draftName = rec.name;
     ST.draftSource = rec.source || 'ai';
@@ -968,15 +1101,24 @@
     var mainPid = ST.previewMainPid;
     var mp = PM[mainPid];
     if (!mp) return null;
-    var items = [{ role: '你選的', isMain: true, pid: mainPid, list: mp.minPrice || listPrice(mp), cost: costOf(mainPid) }];
+    var mainColor = ST.previewMainColor || defaultColorOf(mainPid);
+    ST.previewMainColor = mainColor;
+    var items = [{
+      role: '你選的', isMain: true, pid: mainPid, color: mainColor,
+      list: (mainColor && mainColor.price) || mp.minPrice || listPrice(mp), cost: costOf(mainPid)
+    }];
     var slotStates = [];
     ST.bundle.slots.forEach(function (slot, idx) {
       var avail = sellablePoolFor(slot, mainPid);
       var picked = ST.previewPicks[idx];
       if (!picked || avail.indexOf(picked) < 0) picked = avail[0] || null;
-      slotStates.push({ idx: idx, slot: slot, avail: avail, picked: picked });
+      var slotColor = (picked && ST.previewSlotColors && ST.previewSlotColors[idx]) || (picked ? defaultColorOf(picked) : null);
+      slotStates.push({ idx: idx, slot: slot, avail: avail, picked: picked, color: slotColor });
       if (picked && PM[picked]) {
-        items.push({ role: slot.name, isMain: false, pid: picked, list: listPrice(PM[picked]), cost: costOf(picked) });
+        items.push({
+          role: slot.name, isMain: false, pid: picked, color: slotColor,
+          list: (slotColor && slotColor.price) || listPrice(PM[picked]), cost: costOf(picked)
+        });
       }
     });
     var listTotal = items.reduce(function (a, x) { return a + x.list; }, 0);
@@ -988,7 +1130,8 @@
     return {
       items: items, slotStates: slotStates, listTotal: listTotal, costTotal: costTotal,
       bundlePrice: bundlePrice, saving: saving, marginPct: marginPct,
-      marginPass: marginPct >= ST.bundle.targetMargin && saving > 0, look: look
+      marginPass: marginPct >= ST.bundle.targetMargin && saving > 0, look: look,
+      mainColor: mainColor
     };
   }
 
@@ -1002,6 +1145,8 @@
 
   function generateAiPlans() {
     var mainPid = ST.ai.mainPid;
+    var mainColor = ST.previewMainColor || defaultColorOf(mainPid);
+    var mcName = mainColor ? mainColor.name : '';
     var outerPid = mainPid === 250151 ? 250105 : 250151;
     var shoeDefs = [
       {
@@ -1011,28 +1156,30 @@
         scores: { commute: 96, street: 90, outdoor: 82, margin: 93 },
         reason: mainPid === 250358
           ? '灰印花 T 恤 + 黑色翻领夹克叠穿，配白红厚底小白鞋提亮下半身比例，最符合老客通勤休闲高频复购偏好。'
-          : '黑色夹克与灰色多口袋马甲同属低饱和暗色系，搭配白红厚底小白鞋清爽提亮，视觉层次最均衡。'
+          : '主品（' + (mcName || '默认色') + '）与多口袋马甲层次呼应，搭配厚底小白鞋清爽提亮，视觉最均衡。'
       },
       {
         pid: 249802,
         name: '潮流飞织机能方案',
         tags: ['运动街头', '新品加权'],
         scores: { commute: 90, street: 97, outdoor: 88, margin: 89 },
-        reason: '黑白撞色镂空厚底飞织运动鞋与暗色外套呼应，兼具透气脚感与街头辨识度，适合年轻运动客群。'
+        reason: '基于主品（' + (mcName || '默认色') + '）匹配透气镂空厚底飞织鞋，兼顾脚感与街头辨识度。'
       },
       {
         pid: 249858,
         name: '大地色户外工装方案',
         tags: ['户外机能', '秋冬耐磨'],
         scores: { commute: 83, street: 86, outdoor: 96, margin: 91 },
-        reason: '卡其麂皮高帮侧拉链运动鞋与夹克卡其内领颜色呼应，突出秋冬保暖与户外机能感，拉升客单价明显。'
+        reason: '以主品（' + (mcName || '默认色') + '）衔接高帮侧拉链工装鞋，突出秋冬保暖与户外机能感。'
       }
     ];
 
     var plans = shoeDefs.map(function (sd) {
       var pids = [mainPid, outerPid, sd.pid];
       var mp = PM[mainPid], op = PM[outerPid], sp = PM[sd.pid];
-      var listTotal = (mp.minPrice || listPrice(mp)) + listPrice(op) + listPrice(sp);
+      var outerColor = pickHarmoniousColor(outerPid, mcName) || defaultColorOf(outerPid);
+      var shoeColor = pickHarmoniousColor(sd.pid, mcName) || defaultColorOf(sd.pid);
+      var listTotal = ((mainColor && mainColor.price) || mp.minPrice || listPrice(mp)) + ((outerColor && outerColor.price) || listPrice(op)) + ((shoeColor && shoeColor.price) || listPrice(sp));
       var costTotal = costOf(mainPid) + costOf(outerPid) + costOf(sd.pid);
       var bundlePrice = Math.round(listTotal * ST.bundle.rate / 10) * 10;
       var saving = Math.max(0, listTotal - bundlePrice);
@@ -1041,14 +1188,17 @@
       var baseScore = sd.scores[ST.ai.style] || 90;
       if (ST.ai.style === 'margin') baseScore = Math.min(99, Math.round(62 + marginPct * 0.72));
       return {
-        id: mainPid + '_' + outerPid + '_' + sd.pid,
-        name: sd.name,
+        id: mainPid + '_' + (mainColor ? mainColor.id + '_' : '') + outerPid + '_' + sd.pid,
+        name: (mcName ? mcName + ' · ' : '') + sd.name,
         score: baseScore,
         tags: sd.tags,
         reason: sd.reason,
         mainPid: mainPid,
+        mainColor: mainColor,
         outerPid: outerPid,
+        outerColor: outerColor,
         shoePid: sd.pid,
+        shoeColor: shoeColor,
         listTotal: listTotal,
         bundlePrice: bundlePrice,
         saving: saving,
@@ -1081,7 +1231,9 @@
     }
     ST.bundle.enabled = true;
     ST.previewMainPid = plan.mainPid;
+    ST.previewMainColor = plan.mainColor || defaultColorOf(plan.mainPid);
     ST.previewPicks = { 0: plan.outerPid, 1: plan.shoePid };
+    ST.previewSlotColors = { 0: plan.outerColor || defaultColorOf(plan.outerPid), 1: plan.shoeColor || defaultColorOf(plan.shoePid) };
     ST.ai.appliedId = plan.id;
     ST.draftName = plan.name;
     ST.draftSource = goManual ? 'manual' : 'ai';
@@ -1090,7 +1242,7 @@
     if (goManual) {
       ST.mode = 'manual';
       render();
-      toast('已载入「' + plan.name + '」到手工配置，可继续微调单品或上身图');
+      toast('已载入「' + plan.name + '」到手工配置，可继续微调单品颜色或上身图');
     } else {
       render();
       toast('已采用「' + plan.name + '」，右侧手机预览已同步，可点击右上角保存或发布至前台');
@@ -1107,7 +1259,7 @@
     } else {
       var addCount = combo.items.length - 1;
       inner = '<div class="pv-card">' +
-        '<div class="pv-lead"><div><div class="pt">再加 ' + addCount + ' 件湊套</div><div class="ps">省 NT$' + money(combo.saving) + ' · 可享免運</div></div>' +
+        '<div class="pv-lead"><div><div class="pt">再加 ' + addCount + ' 件湊套</div><div class="ps">仅针对 ' + esc(combo.mainColor ? combo.mainColor.name : '当前色') + ' · 省 NT$' + money(combo.saving) + '</div></div>' +
           '<span class="pbtn">一鍵加購</span></div>' +
         '<div class="pv-look">' +
           '<div class="pv-look-img" data-act="zoom-look" data-url="' + esc(combo.look.url) + '" data-key="' + esc(combo.look.key) + '">' +
@@ -1116,7 +1268,7 @@
           '<div class="pv-look-r">' +
             combo.items.map(function (it) {
               return '<div class="pv-row"><span class="rt' + (it.isMain ? ' m' : '') + '">' + esc(it.role) + '</span>' +
-                '<span class="rn">' + esc(PM[it.pid].title) + '</span></div>';
+                '<span class="rn">' + esc(PM[it.pid].title) + (it.color ? ' · ' + esc(it.color.name) : '') + '</span></div>';
             }).join('') +
             '<div class="pv-price"><span>套裝價 <b>NT$' + money(combo.bundlePrice) + '</b></span><s>NT$' + money(combo.listTotal) + '</s></div>' +
           '</div>' +
@@ -1125,16 +1277,30 @@
           if (!ss.avail.length) {
             return '<div class="pv-slot"><div class="pv-slot-hd"><span>搭配' + esc(ss.slot.name) + '</span><span class="tag tag-danger">无有货款</span></div></div>';
           }
+          var pickedP = ss.picked ? PM[ss.picked] : null;
+          var pickedOpts = pickedP ? colorOptionsOf(pickedP) : [];
           return '<div class="pv-slot">' +
-            '<div class="pv-slot-hd"><span>搭配' + esc(ss.slot.name) + '（' + ss.avail.length + ' 款可换）</span><span style="color:var(--pink);font-weight:400">點圖試換</span></div>' +
+            '<div class="pv-slot-hd"><span>搭配' + esc(ss.slot.name) + '（' + ss.avail.length + ' 款可换）</span><span style="color:var(--pink);font-weight:400">點圖/色卡試換</span></div>' +
             '<div class="pv-grid">' +
               ss.avail.slice(0, 3).map(function (pid) {
                 var p = PM[pid], on = pid === ss.picked;
+                var showImg = (on && ss.color && ss.color.image) || prodImg(p);
                 return '<button type="button" class="pv-item' + (on ? ' on' : '') + '" data-act="pv-pick" data-slot="' + ss.idx + '" data-pid="' + pid + '">' +
-                  '<div class="ph"><img src="' + esc(prodImg(p)) + '" alt="">' + (on ? '<i>已選</i>' : '') + '</div>' +
+                  '<div class="ph"><img src="' + esc(showImg) + '" alt="">' + (on ? '<i>' + esc(ss.color ? ss.color.name : '已選') + '</i>' : '') + '</div>' +
                   '<div class="nm">' + esc(p.title) + '</div></button>';
               }).join('') +
-            '</div></div>';
+            '</div>' +
+            (pickedOpts.length
+              ? '<div class="color-chip-row" style="margin-top:6px">' +
+                  pickedOpts.map(function (c) {
+                    var cOn = ss.color && String(ss.color.id) === String(c.id);
+                    return '<button type="button" class="color-btn' + (cOn ? ' on' : '') + '" style="padding:1px 6px;font-size:10px" data-act="pv-pick-color" data-slot="' + ss.idx + '" data-pid="' + ss.picked + '" data-cid="' + esc(c.id) + '">' +
+                      '<i class="color-dot" style="background:' + colorHexOf(c.name) + '"></i>' + esc(c.name) +
+                    '</button>';
+                  }).join('') +
+                '</div>'
+              : '') +
+          '</div>';
         }).join('') +
       '</div>';
     }
@@ -1149,22 +1315,32 @@
 
   function renderAiMode() {
     var mp = PM[ST.ai.mainPid] || D.products[0];
+    var mainColor = ST.previewMainColor || defaultColorOf(mp.id);
+    var mainColors = colorOptionsOf(mp);
     var plans = generateAiPlans();
 
     return '<div class="stack">' +
       '<div class="card">' +
         '<div class="card-hd">' +
-          '<h2>✨ AI 自动搭配条件 <span class="sub">已选定主商品，选择风格目标后 AI 自动匹配在售单品与试穿图</span></h2>' +
+          '<h2>✨ AI 自动搭配条件 <span class="sub">按主商品 SKU 颜色精准匹配对应配色套装，前台购物车仅显示该颜色搭配</span></h2>' +
           '<span class="tag tag-purple">当前折扣 ' + (Math.round(ST.bundle.rate * 100) / 10) + ' 折</span>' +
         '</div>' +
         '<div class="card-bd stack" style="gap:14px">' +
-          '<div class="field"><label>1. 当前搭配主商品（来自全店商品库）</label>' +
-            (mp ? '<div class="sel-main-bar">' +
+          '<div class="field"><label>1. 当前搭配主商品及 SKU 颜色（切换颜色生成独立搭配）</label>' +
+            (mp ? '<div class="sel-main-bar" style="flex-wrap:wrap;gap:10px">' +
               '<div class="sel-main-bar-l">' +
-                '<img src="' + esc(prodImg(mp)) + '">' +
+                '<img src="' + esc((mainColor && mainColor.image) || prodImg(mp)) + '">' +
                 '<div style="min-width:0">' +
-                  '<div class="mc-t">' + esc(mp.title) + '</div>' +
-                  '<div class="mc-s">#' + mp.id + ' · ' + esc(catOf(mp.id)) + ' · ' + esc(brandOf(mp.id)) + ' · NT$' + money(mp.minPrice || listPrice(mp)) + '</div>' +
+                  '<div class="mc-t">' + esc(mp.title) + ' ' + colorChipHtml(mainColor, 'on') + '</div>' +
+                  '<div class="mc-s">#' + mp.id + ' · ' + esc(catOf(mp.id)) + ' · ' + esc(brandOf(mp.id)) + ' · NT$' + money((mainColor && mainColor.price) || mp.minPrice || listPrice(mp)) + '</div>' +
+                  '<div class="color-chip-row" style="margin-top:5px">' +
+                    mainColors.map(function (c) {
+                      var cOn = mainColor && String(mainColor.id) === String(c.id);
+                      return '<button type="button" class="color-btn' + (cOn ? ' on' : '') + '" data-act="ai-main-color" data-cid="' + esc(c.id) + '">' +
+                        '<i class="color-dot" style="background:' + colorHexOf(c.name) + '"></i>' + esc(c.name) +
+                      '</button>';
+                    }).join('') +
+                  '</div>' +
                 '</div>' +
               '</div>' +
               '<button type="button" class="btn btn-soft btn-xs" data-act="open-create">从商品库更换</button>' +
@@ -1194,16 +1370,16 @@
       '</div>' +
 
       (ST.ai.generating
-        ? '<div class="ai-loading">✨ AI 正在结合商品风格、共购热度、尺码库存与全身试穿素材生成推荐方案...</div>'
+        ? '<div class="ai-loading">✨ AI 正在结合商品 SKU 颜色、风格、尺码库存与全身试穿素材生成推荐方案...</div>'
         : '<div class="card">' +
-            '<div class="card-hd"><h2>AI 推荐套装方案（共 ' + plans.length + ' 套）<span class="sub">按匹配度从高到低排序，点击「一键采用」立即生效</span></h2></div>' +
+            '<div class="card-hd"><h2>AI 推荐 SKU 颜色搭配方案（共 ' + plans.length + ' 套）<span class="sub">按匹配度从高到低排序，点击「一键采用」立即生效</span></h2></div>' +
             '<div class="card-bd stack" style="gap:12px">' +
               plans.map(function (pl, idx) {
                 var isApplied = ST.ai.appliedId === pl.id;
                 var items = [
-                  { role: '主商品', pid: pl.mainPid },
-                  { role: '搭配外套', pid: pl.outerPid },
-                  { role: '搭配运动鞋', pid: pl.shoePid }
+                  { role: '主商品', pid: pl.mainPid, color: pl.mainColor },
+                  { role: '搭配外套', pid: pl.outerPid, color: pl.outerColor },
+                  { role: '搭配运动鞋', pid: pl.shoePid, color: pl.shoeColor }
                 ];
                 return '<div class="ai-plan' + (isApplied ? ' applied' : '') + '">' +
                   '<div class="ai-plan-look" data-act="zoom-look" data-url="' + esc(pl.lookUrl) + '" data-key="' + esc(pl.lookKey) + '">' +
@@ -1223,7 +1399,7 @@
                     '<div class="ai-plan-items">' +
                       items.map(function (it) {
                         var p = PM[it.pid];
-                        return '<div class="ai-item-chip"><img src="' + esc(prodImg(p)) + '"><div style="min-width:0"><div class="it-r">' + it.role + '</div><div class="it-n">' + esc(p.title) + '</div></div></div>';
+                        return '<div class="ai-item-chip"><img src="' + esc((it.color && it.color.image) || prodImg(p)) + '"><div style="min-width:0"><div class="it-r">' + it.role + ' ' + colorChipHtml(it.color, it.role === '主商品' ? 'on' : '') + '</div><div class="it-n">' + esc(p.title) + '</div></div></div>';
                       }).join('') +
                     '</div>' +
                     '<div class="ai-plan-foot">' +
@@ -1453,12 +1629,16 @@
             var hasModel = genImgs.indexOf('model') > -1;
             var flatlayItems = pids.slice(0, 4).map(function (id) { return PM[id]; }).filter(Boolean);
 
+            var rMainColor = pairMainColorOf(r);
             var flatlaySlot = hasFlatlay
-              ? '<div class="bundle-media-slot is-flatlay-slot" title="点击放大查看单品摆拍图" data-act="zoom-look" data-url="' + esc(r.flatlayUrl || prodImg(mp)) + '" data-key="摆拍图 · ' + esc(r.code || '') + '">' +
+              ? '<div class="bundle-media-slot is-flatlay-slot" title="点击放大查看单品摆拍图" data-act="zoom-look" data-url="' + esc(r.flatlayUrl || (rMainColor && rMainColor.image) || prodImg(mp)) + '" data-key="摆拍图 · ' + esc(r.code || '') + '">' +
                   '<div class="bundle-img-stage">' +
                     (flatlayItems.length > 1
-                      ? '<div class="flatlay-collage">' + flatlayItems.map(function (fp) { return '<img src="' + esc(prodImg(fp)) + '" alt="">'; }).join('') + '</div>'
-                      : '<img src="' + esc(r.flatlayUrl || prodImg(mp)) + '" alt="摆拍图">') +
+                      ? '<div class="flatlay-collage">' + flatlayItems.map(function (fp) {
+                          var fc = fp.id === r.mainPid ? rMainColor : pairMatchColorOf(r, fp.id);
+                          return '<img src="' + esc((fc && fc.image) || prodImg(fp)) + '" alt="">';
+                        }).join('') + '</div>'
+                      : '<img src="' + esc(r.flatlayUrl || (rMainColor && rMainColor.image) || prodImg(mp)) + '" alt="摆拍图">') +
                   '</div>' +
                   '<span class="bundle-zoom-hint">放大</span>' +
                   '<div class="bundle-slot-bar">单品摆拍图</div>' +
@@ -1507,20 +1687,21 @@
 
                 '<div class="bundle-items">' +
                   '<div class="bundle-item is-main pp-clickable" data-act="preview-product" data-pid="' + mp.id + '" title="点击预览商品详情">' +
-                    '<img src="' + esc(prodImg(mp)) + '" alt="">' +
+                    '<img src="' + esc((rMainColor && rMainColor.image) || prodImg(mp)) + '" alt="">' +
                     '<div class="bundle-item-info">' +
                       '<span class="bundle-item-t">主品 · #' + mp.id + ' ' + esc(mp.title) + '</span>' +
-                      '<span class="bundle-item-m">NT$' + money(mp.minPrice || listPrice(mp)) + '</span>' +
+                      '<span class="bundle-item-m" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' + colorChipHtml(rMainColor, 'on') + '<span>NT$' + money((rMainColor && rMainColor.price) || mp.minPrice || listPrice(mp)) + '</span></span>' +
                     '</div>' +
                   '</div>' +
                   r.matchPids.map(function (id) {
                     var p = PM[id];
                     if (!p) return '';
+                    var mc = pairMatchColorOf(r, id);
                     return '<div class="bundle-item pp-clickable" data-act="preview-product" data-pid="' + id + '" title="点击预览商品详情">' +
-                      '<img src="' + esc(prodImg(p)) + '" alt="">' +
+                      '<img src="' + esc((mc && mc.image) || prodImg(p)) + '" alt="">' +
                       '<div class="bundle-item-info">' +
                         '<span class="bundle-item-t">搭配 · #' + id + ' ' + esc(p.title) + '</span>' +
-                        '<span class="bundle-item-m">NT$' + money(listPrice(p)) + '</span>' +
+                        '<span class="bundle-item-m" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' + colorChipHtml(mc) + '<span>NT$' + money((mc && mc.price) || listPrice(p)) + '</span></span>' +
                       '</div>' +
                     '</div>';
                   }).join('') +
@@ -1617,7 +1798,7 @@
                   '</div>' +
                 '</div></td>' +
 
-                '<td><div class="pg-chips"><span class="pg-chip pp-clickable" data-act="preview-product" data-pid="' + mp.id + '" title="点击预览：' + esc(mp.title) + '"><img src="' + esc(prodImg(mp)) + '"><span>#' + mp.id + ' · ' + esc(mp.title) + '</span></span></div>' +
+                '<td><div class="pg-chips"><span class="pg-chip pp-clickable" data-act="preview-product" data-pid="' + mp.id + '" title="点击预览：' + esc(mp.title) + '"><img src="' + esc((pairMainColorOf(r) && pairMainColorOf(r).image) || prodImg(mp)) + '"><span>#' + mp.id + ' · ' + esc(mp.title) + '</span> ' + colorChipHtml(pairMainColorOf(r), 'on') + '</span></div>' +
                   '<div class="pg-look-s" style="margin-top:3px">' + esc(catOf(mp.id)) + ' · NT$' + money(mp.minPrice || listPrice(mp)) + '</div>' +
                 '</td>' +
 
@@ -1625,7 +1806,8 @@
                   r.matchPids.map(function (id) {
                     var p = PM[id];
                     if (!p) return '';
-                    return '<span class="pg-chip pp-clickable" data-act="preview-product" data-pid="' + id + '" title="点击预览：#' + id + ' ' + esc(p.title) + '"><img src="' + esc(prodImg(p)) + '"><span>#' + id + ' ' + esc(p.title) + '</span></span>';
+                    var mc = pairMatchColorOf(r, id);
+                    return '<span class="pg-chip pp-clickable" data-act="preview-product" data-pid="' + id + '" title="点击预览：#' + id + ' ' + esc(p.title) + '"><img src="' + esc((mc && mc.image) || prodImg(p)) + '"><span>#' + id + ' ' + esc(p.title) + '</span> ' + colorChipHtml(mc) + '</span>';
                   }).join('') +
                 '</div></td>' +
 
@@ -1836,6 +2018,7 @@
                     '<div style="min-width:0">' +
                       '<div class="pg-t" style="font-size:13px">' + esc(p.title) + ' ' + (p.isMock !== false ? mockTag(true, '模拟') : '') + '</div>' +
                       '<div class="pg-m">SPU #' + p.id + '</div>' +
+                      colorSwatchesInline(p.id) +
                     '</div>' +
                   '</div></td>' +
                   '<td><div class="cat-crumb">' +
@@ -1972,6 +2155,7 @@
                     '<div style="min-width:0">' +
                       '<div class="pg-t" style="font-size:13px">' + esc(p.title) + ' ' + (p.isMock !== false ? mockTag(true, '模拟') : '') + '</div>' +
                       '<div class="pg-m">SPU #' + p.id + '</div>' +
+                      colorSwatchesInline(p.id) +
                     '</div>' +
                   '</div></td>' +
                   '<td><div class="cat-crumb">' +
@@ -2004,28 +2188,50 @@
     var pm = ST.pairModal;
     if (!pm || !PM[pm.mainPid]) return;
     var mp = PM[pm.mainPid];
+    var mainColors = colorOptionsOf(mp);
+    if (!pm.mainColor) pm.mainColor = mainColors[0] || null;
+    if (!pm.pickColors) pm.pickColors = {};
     var cats = allCategories();
     var kw = (pm.kw || '').trim();
     var list = D.products.filter(function (p) {
       if (p.id === pm.mainPid) return false;
       if (pm.cat !== 'all' && catOf(p.id) !== pm.cat) return false;
-      var hay = String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + catOf(p.id);
+      var colorTxt = colorOptionsOf(p).map(function (c) { return c.name; }).join(' ');
+      var hay = String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + catOf(p.id) + ' ' + colorTxt;
       return matchMultiIdsOrText([p.id], hay, kw);
     });
 
     var pids = [pm.mainPid].concat(pm.picks);
-    var listTotal = (mp.minPrice || listPrice(mp)) + pm.picks.reduce(function (s, id) { return s + (PM[id] ? listPrice(PM[id]) : 0); }, 0);
+    var listTotal = ((pm.mainColor && pm.mainColor.price) || mp.minPrice || listPrice(mp)) + pm.picks.reduce(function (s, id) {
+      var pc = pm.pickColors && pm.pickColors[id];
+      return s + ((pc && pc.price) || (PM[id] ? listPrice(PM[id]) : 0));
+    }, 0);
     var costTotal = pids.reduce(function (s, id) { return s + costOf(id); }, 0);
     var bundlePrice = Math.round(listTotal * ST.bundle.rate / 10) * 10;
     var saving = Math.max(0, listTotal - bundlePrice);
     var marginPct = bundlePrice > 0 ? ((bundlePrice - costTotal) / bundlePrice) * 100 : 0;
 
     openModal(
-      '<div class="modal-hd"><h3>为 #' + mp.id + ' · ' + esc(mp.title) + ' 单独选择搭配商品库</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="modal-hd"><h3>按 SKU 颜色属性搭配 · #' + mp.id + ' ' + esc(mp.title) + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
       '<div class="modal-bd stack" style="gap:12px">' +
-        '<div class="sel-main-bar">' +
-          '<div class="sel-main-bar-l"><img src="' + esc(prodImg(mp)) + '"><div style="min-width:0"><div class="mc-t">主商品：' + esc(mp.title) + '</div><div class="mc-s">#' + mp.id + ' · ' + esc(catOf(mp.id)) + ' · NT$' + money(mp.minPrice || listPrice(mp)) + '</div></div></div>' +
-          '<input class="inp" id="pm_name" style="width:220px;height:30px;font-size:12px" placeholder="套装名称（选填）" value="' + esc(pm.name || '') + '">' +
+        '<div class="sel-main-bar" style="flex-wrap:wrap;gap:10px">' +
+          '<div class="sel-main-bar-l">' +
+            '<img src="' + esc((pm.mainColor && pm.mainColor.image) || prodImg(mp)) + '">' +
+            '<div style="min-width:0">' +
+              '<div class="mc-t">主商品：' + esc(mp.title) + ' ' + colorChipHtml(pm.mainColor, 'on') + '</div>' +
+              '<div class="mc-s">#' + mp.id + ' · ' + esc(catOf(mp.id)) + ' · NT$' + money((pm.mainColor && pm.mainColor.price) || mp.minPrice || listPrice(mp)) + ' · 请选择主商品 SKU 颜色：</div>' +
+              '<div class="color-chip-row" style="margin-top:5px">' +
+                mainColors.map(function (c) {
+                  var isOn = pm.mainColor && String(pm.mainColor.id) === String(c.id);
+                  return '<button type="button" class="color-btn' + (isOn ? ' on' : '') + '" data-act="pm-main-color" data-cid="' + esc(c.id) + '">' +
+                    '<i class="color-dot" style="background:' + colorHexOf(c.name) + '"></i>' + esc(c.name) +
+                    '<span style="font-weight:400;opacity:.75">(' + c.stock + ')</span>' +
+                  '</button>';
+                }).join('') +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<input class="inp" id="pm_name" style="width:210px;height:30px;font-size:12px" placeholder="套装名称（选填）" value="' + esc(pm.name || '') + '">' +
         '</div>' +
 
         '<div class="list-filters" style="justify-content:space-between">' +
@@ -2034,32 +2240,43 @@
               return '<button type="button" class="lib-cat' + (pm.cat === c ? ' on' : '') + '" data-act="pm-cat" data-v="' + esc(c) + '">' + (c === 'all' ? '全部品类' : esc(c)) + '</button>';
             }).join('') +
           '</div>' +
-          '<input class="inp" id="pm_kw" style="width:230px" placeholder="检索搭配商品 ID / 名称..." value="' + esc(pm.kw || '') + '">' +
+          '<input class="inp" id="pm_kw" style="width:230px" placeholder="搜商品ID / 名称 / SKU 颜色..." value="' + esc(pm.kw || '') + '">' +
         '</div>' +
 
-        '<div class="lib-list" style="max-height:330px;overflow:auto">' +
+        '<div class="lib-list" style="max-height:330px;overflow:auto;gap:8px">' +
           list.map(function (p) {
             var on = pm.picks.indexOf(p.id) > -1;
-            return '<button type="button" class="pick-card' + (on ? ' on' : '') + '" data-act="pm-toggle" data-pid="' + p.id + '">' +
-              '<span class="pick-chk">' + (on ? '✓' : '') + '</span>' +
-              '<img src="' + esc(prodImg(p)) + '" alt="">' +
-              '<div class="pick-card-info">' +
-                '<div class="pick-card-t">' + esc(p.title) + '</div>' +
-                '<div class="pick-card-s">#' + p.id + ' · ' + esc(catOf(p.id)) + ' · NT$' + money(listPrice(p)) + '</div>' +
+            var pickedC = (pm.pickColors && pm.pickColors[p.id]) || null;
+            var opts = colorOptionsOf(p);
+            var showImg = (pickedC && pickedC.image) || prodImg(p);
+            return '<div class="color-pick-card' + (on ? ' on' : '') + '">' +
+              '<img src="' + esc(showImg) + '" alt="">' +
+              '<div class="cp-info">' +
+                '<div class="cp-t">' + esc(p.title) + (on && pickedC ? ' ' + colorChipHtml(pickedC, 'on') : '') + '</div>' +
+                '<div class="cp-s">#' + p.id + ' · ' + esc(catOf(p.id)) + ' · NT$' + money((pickedC && pickedC.price) || listPrice(p)) + ' · 点击下方 SKU 颜色加入/切换：</div>' +
+                '<div class="color-chip-row" style="margin-top:6px">' +
+                  opts.map(function (c) {
+                    var cOn = on && pickedC && String(pickedC.id) === String(c.id);
+                    return '<button type="button" class="color-btn' + (cOn ? ' on' : '') + '" data-act="pm-toggle" data-pid="' + p.id + '" data-cid="' + esc(c.id) + '">' +
+                      (cOn ? '✓ ' : '') +
+                      '<i class="color-dot" style="background:' + colorHexOf(c.name) + '"></i>' + esc(c.name) +
+                    '</button>';
+                  }).join('') +
+                '</div>' +
               '</div>' +
-            '</button>';
+            '</div>';
           }).join('') +
         '</div>' +
       '</div>' +
       '<div class="modal-ft" style="justify-content:space-between;align-items:center">' +
         '<div style="font-size:12px;color:var(--ink-2)">' +
           (pm.picks.length
-            ? '已选 <b>' + pm.picks.length + '</b> 件搭配商品 · 套装价 <b style="color:var(--pink)">NT$' + money(bundlePrice) + '</b> · 省 NT$' + money(saving) + ' · 毛利 <b>' + marginPct.toFixed(1) + '%</b>'
-            : '请从上方商品库勾选至少 1 件搭配商品') +
+            ? '主品 <b>' + esc(pm.mainColor ? pm.mainColor.name : '') + '</b> + 已选 <b>' + pm.picks.length + '</b> 件颜色搭配 · 套装价 <b style="color:var(--pink)">NT$' + money(bundlePrice) + '</b> · 省 NT$' + money(saving) + ' · 毛利 <b>' + marginPct.toFixed(1) + '%</b>'
+            : '请为主商品及搭配商品选择 SKU 颜色属性') +
         '</div>' +
         '<div style="display:flex;gap:8px">' +
           '<button class="btn btn-ghost" data-act="close-modal">取消</button>' +
-          '<button class="btn btn-primary" data-act="submit-pair-lib">生成搭配至待审核</button>' +
+          '<button class="btn btn-primary" data-act="submit-pair-lib">生成颜色搭配至待审核</button>' +
         '</div>' +
       '</div>'
     );
@@ -2077,14 +2294,15 @@
     var cats = allCategories();
     var list = D.products.filter(function (p) {
       if (cat !== 'all' && catOf(p.id) !== cat) return false;
-      var hay = String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + catOf(p.id);
+      var colorTxt = colorOptionsOf(p).map(function (c) { return c.name; }).join(' ');
+      var hay = String(p.id) + ' ' + p.title + ' ' + brandOf(p.id) + ' ' + catOf(p.id) + ' ' + colorTxt;
       return matchMultiIdsOrText([p.id], hay, kw);
     });
 
     return '<div class="stack">' +
       '<div class="card">' +
         '<div class="card-hd">' +
-          '<h2>第一步：从商品库检索并选择主商品 <span class="sub">共 ' + D.products.length + ' 款商品，选定 1 款后即可进入搭配设置</span></h2>' +
+          '<h2>第一步：选择主商品及对应 SKU 颜色 <span class="sub">前台购物车将严格按所选 SKU 颜色展示对应搭配</span></h2>' +
           '<span class="tag tag-pink">匹配 ' + list.length + ' 款</span>' +
         '</div>' +
         '<div class="card-bd stack" style="gap:12px">' +
@@ -2094,29 +2312,31 @@
                 return '<button type="button" class="lib-cat' + (cat === c ? ' on' : '') + '" data-act="lib-cat" data-v="' + esc(c) + '">' + (c === 'all' ? '全部商品' : esc(c)) + '</button>';
               }).join('') +
             '</div>' +
-            '<input class="inp" id="lib_kw" style="width:260px" placeholder="搜索商品名称 / SPU ID / 品牌..." value="' + esc(ST.libFilter.kw) + '">' +
+            '<input class="inp" id="lib_kw" style="width:260px" placeholder="搜商品 / SPU ID / SKU 颜色..." value="' + esc(ST.libFilter.kw) + '">' +
           '</div>' +
 
           (list.length
             ? '<div class="lib-list">' +
                 list.map(function (p) {
                   var cnt = pairCounts[p.id] || 0;
-                  return '<button type="button" class="lib-row" data-act="pick-main-start" data-pid="' + p.id + '">' +
-                    '<div class="lib-row-l">' +
+                  var opts = colorOptionsOf(p);
+                  return '<div class="color-pick-card" style="justify-content:space-between;align-items:center">' +
+                    '<div style="display:flex;align-items:flex-start;gap:10px;min-width:0;flex:1">' +
                       '<img src="' + esc(prodImg(p)) + '" alt="">' +
-                      '<div style="min-width:0">' +
-                        '<div class="lib-row-t">' + esc(p.title) + '</div>' +
-                        '<div class="lib-row-s">' +
-                          '<span>#' + p.id + '</span>' +
-                          '<span class="tag tag-gray">' + esc(catOf(p.id)) + '</span>' +
-                          '<span>' + esc(brandOf(p.id)) + '</span>' +
-                          '<b>NT$' + money(p.minPrice || listPrice(p)) + '</b>' +
-                          (cnt > 0 ? '<span class="tag tag-pink">已有 ' + cnt + ' 种搭配</span>' : '') +
+                      '<div class="cp-info">' +
+                        '<div class="cp-t">' + esc(p.title) + ' ' + (p.isMock !== false ? mockTag(true, '模拟') : '') + '</div>' +
+                        '<div class="cp-s">#' + p.id + ' · ' + esc(catOf(p.id)) + ' · ' + esc(brandOf(p.id)) + ' · <b>NT$' + money(p.minPrice || listPrice(p)) + '</b>' + (cnt > 0 ? ' · <span class="tag tag-pink">已有 ' + cnt + ' 种搭配</span>' : '') + '</div>' +
+                        '<div class="color-chip-row" style="margin-top:6px">' +
+                          '<span style="font-size:11px;color:var(--ink-3)">按颜色开始：</span>' +
+                          opts.map(function (c) {
+                            return '<button type="button" class="color-btn" data-act="pick-main-start" data-pid="' + p.id + '" data-cid="' + esc(c.id) + '">' +
+                              '<i class="color-dot" style="background:' + colorHexOf(c.name) + '"></i>' + esc(c.name) + ' →' +
+                            '</button>';
+                          }).join('') +
                         '</div>' +
                       '</div>' +
                     '</div>' +
-                    '<span class="btn btn-primary btn-xs" style="flex-shrink:0">选择并搭配 →</span>' +
-                  '</button>';
+                  '</div>';
                 }).join('') +
               '</div>'
             : '<div style="text-align:center;padding:34px 16px;color:var(--ink-3)">未在商品库中找到匹配商品，请更换关键词或类目</div>') +
@@ -3108,23 +3328,32 @@
     var pids = [mainPid].concat(matchPids);
     var look = resolveOutfitLook(pids);
     var mod = pickModelForProduct(mainPid);
+    var mainColor = defaultColorOf(mainPid);
+    var matchColors = {};
+    matchPids.forEach(function (mpid) {
+      matchColors[mpid] = pickHarmoniousColor(mpid, mainColor && mainColor.name) || defaultColorOf(mpid);
+    });
+    var colorLabel = (mainColor ? mainColor.name : '') + (matchPids.length ? ' × ' + matchPids.map(function (id) { return matchColors[id] ? matchColors[id].name : ''; }).filter(Boolean).join('/') : '');
     return {
-      id: 'ps_' + mainPid + '_' + matchPids.join('_') + '_' + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5),
+      id: 'ps_' + mainPid + '_' + (mainColor ? mainColor.id + '_' : '') + matchPids.join('_') + '_' + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5),
       code: nextPairCode(),
       auditStatus: 'pending',
       mainPid: mainPid,
+      mainColor: mainColor,
       matchPids: matchPids,
-      name: mp.title.slice(0, 8) + '·AI推荐套装',
+      matchColors: matchColors,
+      name: mp.title.slice(0, 8) + (mainColor ? '·' + mainColor.name : '') + ' AI搭配',
       tplName: ST.bundle.name,
       rate: ST.bundle.rate,
       source: 'ai',
       genImages: genImages,
-      flatlayUrl: prodImg(mp),
+      flatlayUrl: (mainColor && mainColor.image) || prodImg(mp),
       modelLookUrl: (mod && mod.photo) ? mod.photo : look.url,
       matchedModel: mod ? { code: mod.code, name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
-      styleLabel: scope === 'extended' ? 'AI 一键搭配 · 扩展搭配库' : 'AI 一键搭配 · 当前列表',
+      styleLabel: (scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色'),
       enabled: true,
       isLive: false,
+      isMock: true,
       updatedAt: nowTimeLabel()
     };
   }
@@ -3938,12 +4167,23 @@
       case 'open-pair-lib':
         ST.pairModal = {
           mainPid: pid,
+          mainColor: defaultColorOf(pid),
           picks: [],
+          pickColors: {},
           kw: '',
           cat: 'all',
           name: PM[pid] ? PM[pid].title.slice(0, 8) + '自定义套装' : '自定义套装'
         };
         openPairLibraryModal();
+        break;
+      case 'pm-main-color':
+        if (ST.pairModal) {
+          var pmCid = +el.getAttribute('data-cid');
+          var pmOpts = colorOptionsOf(PM[ST.pairModal.mainPid]);
+          var pmHit = pmOpts.filter(function (c) { return String(c.id) === String(pmCid); })[0] || pmOpts[0];
+          if (pmHit) ST.pairModal.mainColor = pmHit;
+          openPairLibraryModal();
+        }
         break;
       case 'pm-cat':
         if (ST.pairModal) {
@@ -3953,29 +4193,58 @@
         break;
       case 'pm-toggle':
         if (ST.pairModal) {
+          var pmPickCid = el.getAttribute('data-cid');
+          var pOpts = colorOptionsOf(PM[pid]);
+          var chosenC = pmPickCid ? pOpts.filter(function (c) { return String(c.id) === String(pmPickCid); })[0] : null;
+          if (!ST.pairModal.pickColors) ST.pairModal.pickColors = {};
           var idx = ST.pairModal.picks.indexOf(pid);
-          if (idx > -1) ST.pairModal.picks.splice(idx, 1);
-          else ST.pairModal.picks.push(pid);
+          if (chosenC) {
+            var curC = ST.pairModal.pickColors[pid];
+            if (idx > -1 && curC && String(curC.id) === String(chosenC.id)) {
+              ST.pairModal.picks.splice(idx, 1);
+              delete ST.pairModal.pickColors[pid];
+            } else {
+              if (idx < 0) ST.pairModal.picks.push(pid);
+              ST.pairModal.pickColors[pid] = chosenC;
+            }
+          } else {
+            if (idx > -1) {
+              ST.pairModal.picks.splice(idx, 1);
+              delete ST.pairModal.pickColors[pid];
+            } else {
+              ST.pairModal.picks.push(pid);
+              ST.pairModal.pickColors[pid] = pickHarmoniousColor(pid, ST.pairModal.mainColor && ST.pairModal.mainColor.name) || pOpts[0] || null;
+            }
+          }
           openPairLibraryModal();
         }
         break;
       case 'submit-pair-lib':
         if (!ST.pairModal) break;
-        if (!ST.pairModal.picks.length) { toast('请至少选择 1 件搭配商品'); break; }
+        if (!ST.pairModal.picks.length) { toast('请至少选择 1 件搭配单品颜色'); break; }
         var pm = ST.pairModal;
+        var finalMainColor = pm.mainColor || defaultColorOf(pm.mainPid);
+        var finalMatchColors = {};
+        pm.picks.forEach(function (mpid) {
+          finalMatchColors[mpid] = (pm.pickColors && pm.pickColors[mpid]) || defaultColorOf(mpid);
+        });
+        var colorSuffix = finalMainColor ? ('（' + finalMainColor.name + '）') : '';
         var newRec = {
-          id: 'ps_' + pm.mainPid + '_' + pm.picks.join('_') + '_' + Date.now().toString(36).slice(-4),
+          id: 'ps_' + pm.mainPid + '_' + (finalMainColor ? finalMainColor.id + '_' : '') + pm.picks.join('_') + '_' + Date.now().toString(36).slice(-4),
           code: nextPairCode(),
           auditStatus: 'pending',
           mainPid: pm.mainPid,
+          mainColor: finalMainColor,
           matchPids: pm.picks.slice(),
-          name: (pm.name || '').trim() || (PM[pm.mainPid] ? PM[pm.mainPid].title.slice(0, 8) + '自定义套装' : '自定义套装'),
+          matchColors: finalMatchColors,
+          name: (pm.name || '').trim() || (PM[pm.mainPid] ? PM[pm.mainPid].title.slice(0, 8) + colorSuffix + '套装' : '自定义套装'),
           tplName: ST.bundle.name,
           rate: ST.bundle.rate,
           source: 'manual',
-          styleLabel: '单独选品搭配',
+          styleLabel: '按 SKU 颜色搭配',
           enabled: true,
           isLive: false,
+          isMock: true,
           updatedAt: nowTimeLabel()
         };
         ST.pairedSets.unshift(newRec);
@@ -3983,7 +4252,7 @@
         ST.pairModal = null;
         closeModal();
         render();
-        toast('已生成搭配 ' + newRec.code + ' 至「套装搭配管理 → 待审核搭配」');
+        toast('已生成「' + (finalMainColor ? finalMainColor.name : '') + '」SKU 颜色搭配 ' + newRec.code + ' 至「待审核搭配」');
         break;
       case 'todo-scope':
         ST.todoAiScope = v === 'extended' ? 'extended' : 'list';
@@ -4018,7 +4287,7 @@
         ST.todoFilter.checked = {};
         render();
         var modeLbl = imgMode === 'both' ? '摆拍图 + 模特图' : (imgMode === 'flatlay' ? '摆拍图' : '模特图');
-        toast('AI（' + (scope === 'extended' ? '扩展搭配库' : '当前列表商品') + ' · ' + modeLbl + '）已为 ' + created + ' 款商品生成搭配至「待审核搭配」');
+        toast('AI（' + (scope === 'extended' ? '扩展搭配库' : '当前列表商品') + ' · ' + modeLbl + '）已按 SKU 颜色为 ' + created + ' 款商品生成搭配至「待审核搭配」');
         break;
       case 'open-create':
         ST.nav = 'bundles';
@@ -4034,6 +4303,9 @@
         render();
         break;
       case 'pick-main-start':
+        var startCid = el.getAttribute('data-cid');
+        var startOpts = colorOptionsOf(PM[pid]);
+        var startColor = startCid ? (startOpts.filter(function (c) { return String(c.id) === String(startCid); })[0] || startOpts[0]) : startOpts[0];
         ST.view = 'create';
         ST.mode = 'ai';
         ST.editingId = null;
@@ -4041,7 +4313,9 @@
         ST.draftSource = 'ai';
         ST.ai.mainPid = pid;
         ST.previewMainPid = pid;
+        ST.previewMainColor = startColor || null;
         ST.previewPicks = {};
+        ST.previewSlotColors = {};
         ST.ai.appliedId = null;
         render();
         window.scrollTo(0, 0);
@@ -4094,11 +4368,33 @@
       case 'close-modal':
         if (!el.classList.contains('modal-mask') || e.target === el) closeModal();
         break;
-      case 'pv-pick': ST.previewPicks[sIdx] = pid; render(); break;
+      case 'pv-pick':
+        ST.previewPicks[sIdx] = pid;
+        if (ST.previewSlotColors) delete ST.previewSlotColors[sIdx];
+        render();
+        break;
+      case 'pv-pick-color':
+        var pcCid = el.getAttribute('data-cid');
+        var pcOpts = colorOptionsOf(PM[pid]);
+        var pcHit = pcOpts.filter(function (c) { return String(c.id) === String(pcCid); })[0] || pcOpts[0];
+        ST.previewPicks[sIdx] = pid;
+        if (!ST.previewSlotColors) ST.previewSlotColors = {};
+        if (pcHit) ST.previewSlotColors[sIdx] = pcHit;
+        render();
+        break;
+      case 'ai-main-color':
+        var amCid = el.getAttribute('data-cid');
+        var amOpts = colorOptionsOf(PM[ST.ai.mainPid]);
+        var amHit = amOpts.filter(function (c) { return String(c.id) === String(amCid); })[0] || amOpts[0];
+        if (amHit) ST.previewMainColor = amHit;
+        render();
+        break;
       case 'ai-main':
         ST.ai.mainPid = pid;
         ST.previewMainPid = pid;
+        ST.previewMainColor = defaultColorOf(pid);
         ST.previewPicks = {};
+        ST.previewSlotColors = {};
         render();
         break;
       case 'ai-style':

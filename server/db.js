@@ -290,6 +290,8 @@ function initSchema(d) {
   };
   ensureCol('products', 'is_mock', 'INTEGER DEFAULT 1');
   ensureCol('paired_sets', 'is_mock', 'INTEGER DEFAULT 1');
+  ensureCol('paired_sets', 'main_color_json', 'TEXT DEFAULT NULL');
+  ensureCol('paired_sets', 'match_colors_json', "TEXT DEFAULT '{}'");
   ensureCol('models', 'is_mock', 'INTEGER DEFAULT 1');
 }
 
@@ -694,27 +696,105 @@ function deleteProduct(pid) {
   getDb().prepare('DELETE FROM products WHERE id = ?').run(Number(pid));
 }
 
+function shortColorLabel(val) {
+  const s = String(val || '').trim().split(/[\s【（(]/)[0];
+  return s || String(val || '').trim();
+}
+
+function getColorOptionsFromProduct(p) {
+  if (!p) return [];
+  const attrs = Array.isArray(p.productAttributes) ? p.productAttributes : [];
+  const skus = Array.isArray(p.productSkus) ? p.productSkus : [];
+  let ci = attrs.findIndex((a) => /顏色|颜色|color|colour|色/i.test(a.name || ''));
+  if (ci < 0) ci = 0;
+  const attr = attrs[ci];
+  if (!attr || !Array.isArray(attr.productAttributeValues)) return [];
+  return attr.productAttributeValues.map((v) => {
+    const matchSkus = skus.filter((s) => (ci === 0 ? s.productAttributeValueId1 : s.productAttributeValueId2) === v.id);
+    const inStockSku = matchSkus.find((s) => Number(s.inventory) > 0) || matchSkus[0] || skus[0] || null;
+    return {
+      id: v.id,
+      name: shortColorLabel(v.value),
+      rawName: String(v.value || '').trim(),
+      image: (inStockSku && inStockSku.productImageUrl) || p.productImageUrl || '',
+      skuId: inStockSku ? inStockSku.id : null
+    };
+  });
+}
+
+const DEFAULT_PAIR_COLORS_BY_CODE = {
+  'DP-1001': { main: '黑色', match: { 250105: '灰色', 249800: '白紅' } },
+  'DP-1002': { main: '黑色', match: { 250105: '黑色', 249802: '白色' } },
+  'DP-1003': { main: '卡其', match: { 250105: '卡其色', 249858: 'CF56卡其' } },
+  'DP-1004': { main: '9934灰色', match: { 250151: '黑色', 249800: '白紅' } },
+  'DP-1005': { main: '9934灰色', match: { 250151: '藏青', 249802: '白色' } },
+  'DP-1006': { main: '9934黑色', match: { 250151: '卡其', 249858: 'CF56黑色' } },
+  'DP-1007': { main: '灰色', match: { 250151: '黑色', 249800: '白黑' } },
+  'DP-1008': { main: '黑色', match: { 250151: '藏青', 249802: '黑色' } },
+  'DP-1009': { main: '白黑', match: { 250151: '黑色', 250105: '灰色' } },
+  'DP-1010': { main: '黑色', match: { 250358: '9934白色', 249800: '白紅' } }
+};
+
+function pickColorObj(product, preferredName) {
+  const opts = getColorOptionsFromProduct(product);
+  if (!opts.length) return null;
+  if (preferredName) {
+    const hit = opts.find((o) => o.name === preferredName || o.rawName.indexOf(preferredName) === 0);
+    if (hit) return hit;
+  }
+  return opts[0];
+}
+
 function listPairedSets() {
-  return getDb().prepare('SELECT * FROM paired_sets ORDER BY rowid DESC').all().map((r) => ({
-    id: r.id,
-    code: r.code,
-    auditStatus: r.audit_status,
-    mainPid: r.main_pid,
-    matchPids: safeJsonParse(r.match_pids_json, []),
-    name: r.name,
-    tplName: r.tpl_name,
-    rate: r.rate,
-    source: r.source,
-    genImages: safeJsonParse(r.gen_images_json, ['model']),
-    flatlayUrl: r.flatlay_url,
-    modelLookUrl: r.model_look_url,
-    matchedModel: safeJsonParse(r.matched_model_json, null),
-    styleLabel: r.style_label,
-    enabled: Boolean(r.enabled),
-    isLive: Boolean(r.is_live),
-    isMock: r.is_mock !== 0,
-    updatedAt: r.updated_at
-  }));
+  const d = getDb();
+  const rows = d.prepare('SELECT * FROM paired_sets ORDER BY rowid DESC').all();
+  const prodsById = {};
+  const needBackfill = rows.some((r) => !r.main_color_json);
+  if (needBackfill) {
+    for (const p of listAllProducts()) prodsById[p.id] = p;
+  }
+  const updStmt = needBackfill
+    ? d.prepare('UPDATE paired_sets SET main_color_json = ?, match_colors_json = ? WHERE id = ?')
+    : null;
+
+  return rows.map((r) => {
+    const matchPids = safeJsonParse(r.match_pids_json, []);
+    let mainColor = safeJsonParse(r.main_color_json, null);
+    let matchColors = safeJsonParse(r.match_colors_json, {});
+    if (!mainColor && needBackfill) {
+      const def = DEFAULT_PAIR_COLORS_BY_CODE[r.code] || {};
+      mainColor = pickColorObj(prodsById[r.main_pid], def.main);
+      const mc = {};
+      for (const pid of matchPids) {
+        const cObj = pickColorObj(prodsById[pid], def.match && def.match[pid]);
+        if (cObj) mc[pid] = cObj;
+      }
+      matchColors = mc;
+      if (updStmt) updStmt.run(JSON.stringify(mainColor), JSON.stringify(matchColors), r.id);
+    }
+    return {
+      id: r.id,
+      code: r.code,
+      auditStatus: r.audit_status,
+      mainPid: r.main_pid,
+      mainColor: mainColor || null,
+      matchPids,
+      matchColors: matchColors && typeof matchColors === 'object' ? matchColors : {},
+      name: r.name,
+      tplName: r.tpl_name,
+      rate: r.rate,
+      source: r.source,
+      genImages: safeJsonParse(r.gen_images_json, ['model']),
+      flatlayUrl: r.flatlay_url,
+      modelLookUrl: r.model_look_url,
+      matchedModel: safeJsonParse(r.matched_model_json, null),
+      styleLabel: r.style_label,
+      enabled: Boolean(r.enabled),
+      isLive: Boolean(r.is_live),
+      isMock: r.is_mock !== 0,
+      updatedAt: r.updated_at
+    };
+  });
 }
 
 function upsertPairedSet(r) {
@@ -725,15 +805,17 @@ function upsertPairedSet(r) {
   const isMock = r.isMock === false ? 0 : 1;
   d.prepare(`
     INSERT INTO paired_sets (
-      id, code, audit_status, main_pid, match_pids_json, name, tpl_name, rate,
+      id, code, audit_status, main_pid, main_color_json, match_pids_json, match_colors_json, name, tpl_name, rate,
       source, gen_images_json, flatlay_url, model_look_url, matched_model_json,
       style_label, enabled, is_live, is_mock, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       code = excluded.code,
       audit_status = excluded.audit_status,
       main_pid = excluded.main_pid,
+      main_color_json = excluded.main_color_json,
       match_pids_json = excluded.match_pids_json,
+      match_colors_json = excluded.match_colors_json,
       name = excluded.name,
       tpl_name = excluded.tpl_name,
       rate = excluded.rate,
@@ -748,7 +830,10 @@ function upsertPairedSet(r) {
       is_mock = excluded.is_mock,
       updated_at = excluded.updated_at
   `).run(
-    r.id, r.code, r.auditStatus || 'pending', Number(r.mainPid), JSON.stringify(r.matchPids || []),
+    r.id, r.code, r.auditStatus || 'pending', Number(r.mainPid),
+    r.mainColor ? JSON.stringify(r.mainColor) : null,
+    JSON.stringify(r.matchPids || []),
+    JSON.stringify(r.matchColors || {}),
     r.name || '未命名套装', r.tplName || '運動穿搭三件組', typeof r.rate === 'number' ? r.rate : 0.8,
     r.source || 'ai', JSON.stringify(r.genImages || ['model']), r.flatlayUrl || '', r.modelLookUrl || '',
     r.matchedModel ? JSON.stringify(r.matchedModel) : null, r.styleLabel || '',
