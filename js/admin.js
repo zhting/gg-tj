@@ -217,6 +217,7 @@
   var ST = {
     nav: 'bundles', // 'bundles' | 'todo' | 'models'
     auditTab: 'approved', // 'approved' | 'pending'
+    listViewMode: 'grid', // 'grid' | 'table'
     todoTab: 'main', // 'main' | 'extended'
     view: 'list', // 'list' | 'pick-main' | 'create'
     detailMainPid: null,
@@ -893,6 +894,138 @@
       return matchMultiIdsOrText(pids, textHay, kw);
     });
 
+    var viewMode = ST.listViewMode === 'table' ? 'table' : 'grid';
+
+    var emptyHtml = '<div class="card"><div class="card-bd" style="text-align:center;padding:42px 20px">' +
+      '<div style="font-size:14px;font-weight:700;color:var(--ink);margin-bottom:6px">' + (isPending ? '暂无符合条件的待审核搭配' : '暂无符合条件的已审核搭配方案') + '</div>' +
+      '<div style="font-size:12px;color:var(--ink-3);margin-bottom:14px">' + (isPending ? '可在左侧「待搭配商品」中单独搭配或使用 AI 一键搭配生成，或重置筛选条件' : '试试切换品类、价格范围或清空商品ID搜索条件') + '</div>' +
+      '<div style="display:inline-flex;gap:8px">' +
+        (kw || cat !== 'all' || minP !== null || maxP !== null ? '<button class="btn btn-soft" data-act="clear-filter">重置筛选条件</button>' : '') +
+        (isPending ? '<button class="btn btn-primary" data-act="nav-todo">前往待搭配商品 →</button>' : '') +
+      '</div>' +
+    '</div></div>';
+
+    var gridHtml = rows.length
+      ? '<div class="bundle-grid">' +
+          rows.map(function (r) {
+            var mp = PM[r.mainPid];
+            var pids = [r.mainPid].concat(r.matchPids);
+            var listTotal = (mp.minPrice || listPrice(mp)) + r.matchPids.reduce(function (sum, id) {
+              return sum + (PM[id] ? listPrice(PM[id]) : 0);
+            }, 0);
+            var costTotal = pids.reduce(function (sum, id) { return sum + costOf(id); }, 0);
+            var rate = typeof r.rate === 'number' ? r.rate : 0.8;
+            var bundlePrice = Math.round(listTotal * rate / 10) * 10;
+            var saving = Math.max(0, listTotal - bundlePrice);
+            var marginPct = bundlePrice > 0 ? ((bundlePrice - costTotal) / bundlePrice) * 100 : 0;
+            var look = resolveOutfitLook(pids);
+            var discLabel = Math.round(rate * 100) / 10;
+            var genImgs = Array.isArray(r.genImages) && r.genImages.length ? r.genImages : ['model'];
+            var hasFlatlay = genImgs.indexOf('flatlay') > -1;
+            var hasModel = genImgs.indexOf('model') > -1;
+            var flatlayItems = pids.slice(0, 4).map(function (id) { return PM[id]; }).filter(Boolean);
+
+            var flatlaySlot = hasFlatlay
+              ? '<div class="bundle-media-slot" title="点击放大查看单品摆拍图" data-act="zoom-look" data-url="' + esc(r.flatlayUrl || prodImg(mp)) + '" data-key="摆拍图 · ' + esc(r.code || '') + '">' +
+                  (flatlayItems.length > 1
+                    ? '<div class="flatlay-collage">' + flatlayItems.map(function (fp) { return '<img src="' + esc(prodImg(fp)) + '" alt="">'; }).join('') + '</div>'
+                    : '<img src="' + esc(r.flatlayUrl || prodImg(mp)) + '" alt="摆拍图">') +
+                  '<span class="bundle-slot-lbl">单品摆拍图</span>' +
+                  '<span class="bundle-zoom-hint">点击放大</span>' +
+                '</div>'
+              : '';
+            var modelSlot = hasModel
+              ? '<div class="bundle-media-slot" title="点击放大查看整套上身图" data-act="zoom-look" data-url="' + esc(r.modelLookUrl || look.url) + '" data-key="模特图 · ' + esc(r.matchedModel ? r.matchedModel.code + ' ' + r.matchedModel.name : look.key) + '">' +
+                  '<img src="' + esc(r.modelLookUrl || look.url) + '" alt="模特上身图">' +
+                  '<span class="bundle-slot-lbl is-model">模特上身图</span>' +
+                  '<span class="bundle-zoom-hint">点击放大</span>' +
+                '</div>'
+              : '';
+
+            return '<div class="bundle-card' + (!isPending && !r.enabled ? ' is-off' : '') + '">' +
+              '<div class="bundle-media">' +
+                '<div class="bundle-media-top">' +
+                  '<div>' +
+                    '<span class="dp-code" style="background:rgba(255,255,255,.94)">' + esc(r.code || 'DP-1000') + '</span>' +
+                    (!isPending && r.isLive ? '<span class="tag tag-ok">前台生效</span>' : '') +
+                    (isPending ? '<span class="tag tag-warn">待审核</span>' : '') +
+                  '</div>' +
+                  '<div>' +
+                    (r.source === 'ai'
+                      ? '<span class="tag tag-purple">✨ AI 搭配</span>'
+                      : '<span class="tag tag-gray" style="background:rgba(255,255,255,.94)">✋ 手工搭配</span>') +
+                  '</div>' +
+                '</div>' +
+                flatlaySlot + modelSlot +
+              '</div>' +
+
+              '<div class="bundle-bd">' +
+                '<div class="bundle-hd">' +
+                  '<div style="min-width:0">' +
+                    '<div class="bundle-title">' + esc(r.name) + '</div>' +
+                    '<div class="bundle-sub">' + esc(r.tplName || '運動穿搭三件組') + ' · ' + discLabel + ' 折 · ' + pids.length + ' 件套 · ' + esc(r.updatedAt || '刚刚') + '</div>' +
+                    (r.matchedModel
+                      ? '<div class="bundle-sub" style="color:var(--pink)">模特：' + esc(r.matchedModel.code + ' · ' + (r.matchedModel.region || '台湾') + ' · ' + r.matchedModel.gender + ' · ' + r.matchedModel.ageGroup) + '</div>'
+                      : '') +
+                  '</div>' +
+                  (!isPending
+                    ? '<label class="switch" style="flex-shrink:0"><input type="checkbox"' + (r.enabled ? ' checked' : '') + ' data-pair-toggle="' + esc(r.id) + '"><span class="track"></span><span>' + (r.enabled ? '启用' : '停用') + '</span></label>'
+                    : '') +
+                '</div>' +
+
+                '<div class="bundle-items">' +
+                  '<div class="bundle-item is-main">' +
+                    '<img src="' + esc(prodImg(mp)) + '" alt="">' +
+                    '<div class="bundle-item-info">' +
+                      '<div class="bundle-item-t">主品 · #' + mp.id + ' ' + esc(mp.title) + '</div>' +
+                      '<div class="bundle-item-m">' + esc(catOf(mp.id)) + ' · NT$' + money(mp.minPrice || listPrice(mp)) + '</div>' +
+                    '</div>' +
+                  '</div>' +
+                  r.matchPids.map(function (id) {
+                    var p = PM[id];
+                    if (!p) return '';
+                    return '<div class="bundle-item">' +
+                      '<img src="' + esc(prodImg(p)) + '" alt="">' +
+                      '<div class="bundle-item-info">' +
+                        '<div class="bundle-item-t">搭配 · #' + id + ' ' + esc(p.title) + '</div>' +
+                        '<div class="bundle-item-m">' + esc(catOf(id)) + ' · NT$' + money(listPrice(p)) + '</div>' +
+                      '</div>' +
+                    '</div>';
+                  }).join('') +
+                '</div>' +
+
+                '<div class="bundle-price-bar">' +
+                  '<div><b style="color:var(--pink);font-size:16px">NT$' + money(bundlePrice) + '</b> <s style="color:var(--ink-3);font-size:11.5px">NT$' + money(listTotal) + '</s></div>' +
+                  '<div style="display:flex;gap:5px;flex-wrap:wrap">' +
+                    '<span class="tag tag-pink">省 NT$' + money(saving) + '</span>' +
+                    '<span class="tag ' + (marginPct >= ST.bundle.targetMargin ? 'tag-ok' : 'tag-warn') + '">毛利 ' + marginPct.toFixed(1) + '%</span>' +
+                  '</div>' +
+                '</div>' +
+
+                '<div class="bundle-ft">' +
+                  (isPending
+                    ? '<button class="btn btn-primary btn-xs" data-act="approve-pair" data-id="' + esc(r.id) + '">✓ 审核通过</button>' +
+                      '<div class="pg-ops">' +
+                        '<button class="btn btn-soft btn-xs" data-act="edit-pair" data-id="' + esc(r.id) + '">编辑</button>' +
+                        '<button class="btn btn-ghost btn-xs" style="color:var(--danger)" data-act="del-pair" data-id="' + esc(r.id) + '">删除</button>' +
+                      '</div>'
+                    : '<div class="pg-ops">' +
+                        '<button class="btn btn-soft btn-xs" data-act="edit-pair" data-id="' + esc(r.id) + '">编辑</button>' +
+                        (r.isLive
+                          ? '<button class="btn btn-ghost btn-xs" data-act="publish-pair" data-id="' + esc(r.id) + '">重新同步</button>'
+                          : '<button class="btn btn-primary btn-xs" data-act="publish-pair" data-id="' + esc(r.id) + '">发布前台</button>') +
+                      '</div>' +
+                      '<div class="pg-ops">' +
+                        '<button class="btn btn-ghost btn-xs" data-act="reject-pair" data-id="' + esc(r.id) + '">退回待审</button>' +
+                        '<button class="btn btn-ghost btn-xs" style="color:var(--danger)" data-act="del-pair" data-id="' + esc(r.id) + '">删除</button>' +
+                      '</div>') +
+                '</div>' +
+              '</div>' +
+            '</div>';
+          }).join('') +
+        '</div>'
+      : emptyHtml;
+
     var tableHtml = rows.length
       ? '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
           '<thead><tr>' +
@@ -1004,14 +1137,7 @@
             }).join('') +
           '</tbody>' +
         '</table></div></div>'
-      : '<div class="card"><div class="card-bd" style="text-align:center;padding:42px 20px">' +
-          '<div style="font-size:14px;font-weight:700;color:var(--ink);margin-bottom:6px">' + (isPending ? '暂无符合条件的待审核搭配' : '暂无符合条件的已审核搭配方案') + '</div>' +
-          '<div style="font-size:12px;color:var(--ink-3);margin-bottom:14px">' + (isPending ? '可在左侧「待搭配商品」中单独搭配或使用 AI 一键搭配生成，或重置筛选条件' : '试试切换品类、价格范围或清空商品ID搜索条件') + '</div>' +
-          '<div style="display:inline-flex;gap:8px">' +
-            (kw || cat !== 'all' || minP !== null || maxP !== null ? '<button class="btn btn-soft" data-act="clear-filter">重置筛选条件</button>' : '') +
-            (isPending ? '<button class="btn btn-primary" data-act="nav-todo">前往待搭配商品 →</button>' : '') +
-          '</div>' +
-        '</div></div>';
+      : emptyHtml;
 
     return '<div class="stack">' +
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">' +
@@ -1019,9 +1145,15 @@
           '<button type="button" class="sub-tab' + (!isPending ? ' on' : '') + '" data-act="switch-audit" data-v="approved">✅ 已审核搭配方案 <span class="cnt">' + approvedCount + '</span></button>' +
           '<button type="button" class="sub-tab' + (isPending ? ' on' : '') + '" data-act="switch-audit" data-v="pending">🕒 待审核搭配 <span class="cnt">' + pendingCount + '</span></button>' +
         '</div>' +
-        (isPending && rows.length
-          ? '<button class="btn btn-primary btn-sm" data-act="approve-all">✓ 一键全部审核通过（' + rows.length + ' 套）</button>'
-          : '') +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+          '<div class="view-switch">' +
+            '<button type="button" class="view-sw-btn' + (viewMode === 'grid' ? ' on' : '') + '" data-act="switch-list-view" data-v="grid">🖼️ 卡片大图</button>' +
+            '<button type="button" class="view-sw-btn' + (viewMode === 'table' ? ' on' : '') + '" data-act="switch-list-view" data-v="table">☰ 列表视图</button>' +
+          '</div>' +
+          (isPending && rows.length
+            ? '<button class="btn btn-primary btn-sm" data-act="approve-all">✓ 一键全部审核通过（' + rows.length + ' 套）</button>'
+            : '') +
+        '</div>' +
       '</div>' +
 
       '<div class="list-bar">' +
@@ -1044,7 +1176,7 @@
           '<input class="inp" id="list_kw" style="width:270px" placeholder="按商品ID（多ID逗号/空格分隔）或编号..." value="' + esc(kw) + '">' +
         '</div>' +
       '</div>' +
-      tableHtml +
+      (viewMode === 'table' ? tableHtml : gridHtml) +
     '</div>';
   }
 
@@ -2198,6 +2330,10 @@
         break;
       case 'switch-audit':
         ST.auditTab = v === 'pending' ? 'pending' : 'approved';
+        render();
+        break;
+      case 'switch-list-view':
+        ST.listViewMode = v === 'table' ? 'table' : 'grid';
         render();
         break;
       case 'approve-pair':
