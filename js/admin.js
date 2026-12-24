@@ -222,7 +222,12 @@
       minPrice: 890, originalPrice: 1280, maxPrice: 1280, cost: 410, stock: 168,
       skuDesc: '黑 / 军绿 / 藏青 · M-2XL',
       productImageUrl: '../image/products/p250151_sku1.jpg',
-      productSkus: [{ id: 930101, specName: '军绿 L', price: 890, productImageUrl: '../image/products/p250151_sku1.jpg' }]
+      carouselImages: ['../image/products/p250151_sku1.jpg', '../image/products/p250151_sku2.jpg', '../image/products/p250151_main.jpg'],
+      productSkus: [
+        { id: 9301011, specName: '军绿 / L', price: 890, inventory: 64, productImageUrl: '../image/products/p250151_sku1.jpg' },
+        { id: 9301012, specName: '曜黑 / XL', price: 890, inventory: 58, productImageUrl: '../image/products/p250151_sku2.jpg' },
+        { id: 9301013, specName: '藏青 / M', price: 920, inventory: 46, productImageUrl: '../image/products/p250151_main.jpg' }
+      ]
     },
     {
       id: 30102, snailCode: 'WN-88102', channel: '蜗牛购 · 应季新品',
@@ -231,7 +236,11 @@
       minPrice: 760, originalPrice: 1120, maxPrice: 1120, cost: 340, stock: 94,
       skuDesc: '深灰 / 卡其 · M-XL',
       productImageUrl: '../image/products/p250105_sku2.jpg',
-      productSkus: [{ id: 930102, specName: '深灰 L', price: 760, productImageUrl: '../image/products/p250105_sku2.jpg' }]
+      carouselImages: ['../image/products/p250105_sku2.jpg', '../image/products/p250105_sku1.jpg', '../image/products/p250105_main.jpg'],
+      productSkus: [
+        { id: 9301021, specName: '深灰 / L', price: 760, inventory: 48, productImageUrl: '../image/products/p250105_sku2.jpg' },
+        { id: 9301022, specName: '卡其 / XL', price: 780, inventory: 46, productImageUrl: '../image/products/p250105_sku1.jpg' }
+      ]
     },
     {
       id: 30103, snailCode: 'WN-88103', channel: '蜗牛购 · 爆款热销',
@@ -240,7 +249,12 @@
       minPrice: 299, originalPrice: 460, maxPrice: 460, cost: 125, stock: 312,
       skuDesc: '雾霾蓝 / 浅灰 / 纯白 · S-L',
       productImageUrl: '../image/products/p250358_car1.jpg',
-      productSkus: [{ id: 930103, specName: '浅灰 M', price: 299, productImageUrl: '../image/products/p250358_car1.jpg' }]
+      carouselImages: ['../image/products/p250358_car1.jpg', '../image/products/p250358_car2.jpg', '../image/products/p250358_main.jpg'],
+      productSkus: [
+        { id: 9301031, specName: '浅灰 / M', price: 299, inventory: 120, productImageUrl: '../image/products/p250358_car1.jpg' },
+        { id: 9301032, specName: '雾霾蓝 / S', price: 299, inventory: 96, productImageUrl: '../image/products/p250358_car2.jpg' },
+        { id: 9301033, specName: '纯白 / L', price: 319, inventory: 96, productImageUrl: '../image/products/p250358_main.jpg' }
+      ]
     },
     {
       id: 30104, snailCode: 'WN-88104', channel: '蜗牛购 · 台湾站',
@@ -249,7 +263,11 @@
       minPrice: 680, originalPrice: 980, maxPrice: 980, cost: 310, stock: 76,
       skuDesc: '燕麦色 / 经典黑 · S-XL',
       productImageUrl: '../image/products/p247941_main.jpg',
-      productSkus: [{ id: 930104, specName: '燕麦色 M', price: 680, productImageUrl: '../image/products/p247941_main.jpg' }]
+      carouselImages: ['../image/products/p247941_main.jpg', '../image/products/p247941_sku1.jpg', '../image/products/p247941_sku2.jpg'],
+      productSkus: [
+        { id: 9301041, specName: '燕麦色 / M', price: 680, inventory: 40, productImageUrl: '../image/products/p247941_main.jpg' },
+        { id: 9301042, specName: '经典黑 / L', price: 680, inventory: 36, productImageUrl: '../image/products/p247941_sku2.jpg' }
+      ]
     },
     {
       id: 30105, snailCode: 'WN-88105', channel: '蜗牛购 · 爆款热销',
@@ -258,7 +276,11 @@
       minPrice: 720, originalPrice: 1090, maxPrice: 1090, cost: 330, stock: 145,
       skuDesc: '沙色 / 炭黑 · 40-44',
       productImageUrl: '../image/products/p249858_sku1.jpg',
-      productSkus: [{ id: 930105, specName: '沙色 42', price: 720, productImageUrl: '../image/products/p249858_sku1.jpg' }]
+      carouselImages: ['../image/products/p249858_sku1.jpg', '../image/products/p249858_sku2.jpg', '../image/products/p249858_main.jpg'],
+      productSkus: [
+        { id: 9301051, specName: '沙色 / 42', price: 720, inventory: 80, productImageUrl: '../image/products/p249858_sku1.jpg' },
+        { id: 9301052, specName: '炭黑 / 43', price: 740, inventory: 65, productImageUrl: '../image/products/p249858_sku2.jpg' }
+      ]
     },
     {
       id: 30106, snailCode: 'WN-88106', channel: '蜗牛购 · 应季新品',
@@ -267,7 +289,11 @@
       minPrice: 540, originalPrice: 820, maxPrice: 820, cost: 240, stock: 205,
       skuDesc: '黑白 / 灰橙 · 39-44',
       productImageUrl: '../image/products/p249802_sku1.jpg',
-      productSkus: [{ id: 930106, specName: '黑白 42', price: 540, productImageUrl: '../image/products/p249802_sku1.jpg' }]
+      carouselImages: ['../image/products/p249802_sku1.jpg', '../image/products/p249802_sku2.jpg', '../image/products/p249802_main.jpg'],
+      productSkus: [
+        { id: 9301061, specName: '黑白 / 42', price: 540, inventory: 110, productImageUrl: '../image/products/p249802_sku1.jpg' },
+        { id: 9301062, specName: '灰橙 / 43', price: 560, inventory: 95, productImageUrl: '../image/products/p249802_sku2.jpg' }
+      ]
     },
     {
       id: 30107, snailCode: 'WN-88107', channel: '蜗牛购 · 台湾站',
@@ -276,7 +302,11 @@
       minPrice: 490, originalPrice: 740, maxPrice: 740, cost: 215, stock: 260,
       skuDesc: '白红 / 白绿 · 36-44',
       productImageUrl: '../image/products/p249800_sku2.jpg',
-      productSkus: [{ id: 930107, specName: '白红 41', price: 490, productImageUrl: '../image/products/p249800_sku2.jpg' }]
+      carouselImages: ['../image/products/p249800_sku2.jpg', '../image/products/p249800_main.jpg', '../image/products/p249800_car1.jpg'],
+      productSkus: [
+        { id: 9301071, specName: '白红 / 41', price: 490, inventory: 140, productImageUrl: '../image/products/p249800_sku2.jpg' },
+        { id: 9301072, specName: '白绿 / 38', price: 490, inventory: 120, productImageUrl: '../image/products/p249800_main.jpg' }
+      ]
     },
     {
       id: 30108, snailCode: 'WN-88108', channel: '蜗牛购 · 爆款热销',
@@ -285,7 +315,11 @@
       minPrice: 320, originalPrice: 490, maxPrice: 490, cost: 135, stock: 190,
       skuDesc: '曜石黑 / 奶白色 · 均码',
       productImageUrl: '../image/products/p249878_main.jpg',
-      productSkus: [{ id: 930108, specName: '曜石黑 均码', price: 320, productImageUrl: '../image/products/p249878_main.jpg' }]
+      carouselImages: ['../image/products/p249878_main.jpg', '../image/products/p249878_sku1.jpg', '../image/products/p249878_sku2.jpg'],
+      productSkus: [
+        { id: 9301081, specName: '曜石黑 / 均码', price: 320, inventory: 100, productImageUrl: '../image/products/p249878_main.jpg' },
+        { id: 9301082, specName: '奶白色 / 均码', price: 320, inventory: 90, productImageUrl: '../image/products/p249878_sku1.jpg' }
+      ]
     },
     {
       id: 30109, snailCode: 'WN-88109', channel: '蜗牛购 · 应季新品',
@@ -294,7 +328,11 @@
       minPrice: 360, originalPrice: 550, maxPrice: 550, cost: 150, stock: 128,
       skuDesc: '米杏 / 炭灰 · 均码',
       productImageUrl: '../image/products/p249453_main.jpg',
-      productSkus: [{ id: 930109, specName: '米杏 均码', price: 360, productImageUrl: '../image/products/p249453_main.jpg' }]
+      carouselImages: ['../image/products/p249453_main.jpg', '../image/products/p249453_sku1.jpg', '../image/products/p249453_sku2.jpg'],
+      productSkus: [
+        { id: 9301091, specName: '米杏 / 均码', price: 360, inventory: 68, productImageUrl: '../image/products/p249453_main.jpg' },
+        { id: 9301092, specName: '炭灰 / 均码', price: 360, inventory: 60, productImageUrl: '../image/products/p249453_sku1.jpg' }
+      ]
     }
   ];
   var SNAIL_MALL_MAP = {};
@@ -390,6 +428,7 @@
         maxPrice: item.maxPrice,
         originalPrice: item.originalPrice,
         productImageUrl: item.productImageUrl,
+        carouselImages: (item.carouselImages || []).slice(),
         productSkus: clone(item.productSkus),
         sourceMall: '蜗牛购商城',
         snailCode: item.snailCode,
@@ -1149,20 +1188,20 @@
                 '</div>' +
 
                 '<div class="bundle-items">' +
-                  '<div class="bundle-item is-main">' +
+                  '<div class="bundle-item is-main pp-clickable" data-act="preview-product" data-pid="' + mp.id + '" title="点击预览商品详情">' +
                     '<img src="' + esc(prodImg(mp)) + '" alt="">' +
                     '<div class="bundle-item-info">' +
-                      '<span class="bundle-item-t" title="#' + mp.id + ' ' + esc(mp.title) + '">主品 · #' + mp.id + ' ' + esc(mp.title) + '</span>' +
+                      '<span class="bundle-item-t">主品 · #' + mp.id + ' ' + esc(mp.title) + '</span>' +
                       '<span class="bundle-item-m">NT$' + money(mp.minPrice || listPrice(mp)) + '</span>' +
                     '</div>' +
                   '</div>' +
                   r.matchPids.map(function (id) {
                     var p = PM[id];
                     if (!p) return '';
-                    return '<div class="bundle-item">' +
+                    return '<div class="bundle-item pp-clickable" data-act="preview-product" data-pid="' + id + '" title="点击预览商品详情">' +
                       '<img src="' + esc(prodImg(p)) + '" alt="">' +
                       '<div class="bundle-item-info">' +
-                        '<span class="bundle-item-t" title="#' + id + ' ' + esc(p.title) + '">搭配 · #' + id + ' ' + esc(p.title) + '</span>' +
+                        '<span class="bundle-item-t">搭配 · #' + id + ' ' + esc(p.title) + '</span>' +
                         '<span class="bundle-item-m">NT$' + money(listPrice(p)) + '</span>' +
                       '</div>' +
                     '</div>';
@@ -1260,7 +1299,7 @@
                   '</div>' +
                 '</div></td>' +
 
-                '<td><div class="pg-chips"><span class="pg-chip" title="' + esc(mp.title) + '"><img src="' + esc(prodImg(mp)) + '"><span>#' + mp.id + ' · ' + esc(mp.title) + '</span></span></div>' +
+                '<td><div class="pg-chips"><span class="pg-chip pp-clickable" data-act="preview-product" data-pid="' + mp.id + '" title="点击预览：' + esc(mp.title) + '"><img src="' + esc(prodImg(mp)) + '"><span>#' + mp.id + ' · ' + esc(mp.title) + '</span></span></div>' +
                   '<div class="pg-look-s" style="margin-top:3px">' + esc(catOf(mp.id)) + ' · NT$' + money(mp.minPrice || listPrice(mp)) + '</div>' +
                 '</td>' +
 
@@ -1268,7 +1307,7 @@
                   r.matchPids.map(function (id) {
                     var p = PM[id];
                     if (!p) return '';
-                    return '<span class="pg-chip" title="#' + id + ' ' + esc(p.title) + '"><img src="' + esc(prodImg(p)) + '"><span>#' + id + ' ' + esc(p.title) + '</span></span>';
+                    return '<span class="pg-chip pp-clickable" data-act="preview-product" data-pid="' + id + '" title="点击预览：#' + id + ' ' + esc(p.title) + '"><img src="' + esc(prodImg(p)) + '"><span>#' + id + ' ' + esc(p.title) + '</span></span>';
                   }).join('') +
                 '</div></td>' +
 
@@ -1474,7 +1513,7 @@
             ? list.map(function (p) {
                 var path = catPathOf(p.id);
                 return '<tr>' +
-                  '<td><div class="pg-prod" style="gap:10px">' +
+                  '<td><div class="pg-prod pp-clickable" style="gap:10px" data-act="preview-product" data-pid="' + p.id + '" title="点击预览商品详情">' +
                     '<img src="' + esc(prodImg(p)) + '" style="width:44px;height:44px" alt="">' +
                     '<div style="min-width:0">' +
                       '<div class="pg-t" style="font-size:13px">' + esc(p.title) + '</div>' +
@@ -1491,6 +1530,7 @@
                   '<td style="white-space:nowrap"><b>NT$' + money(p.minPrice || listPrice(p)) + '</b></td>' +
                   '<td style="white-space:nowrap"><span class="tag tag-purple">附属搭配商品</span></td>' +
                   '<td><div class="pg-ops">' +
+                    '<button class="btn btn-soft btn-xs" data-act="preview-product" data-pid="' + p.id + '">👁 预览</button>' +
                     '<button class="btn btn-ghost btn-xs" style="color:var(--danger)" data-act="ext-remove" data-pid="' + p.id + '">移出扩展库</button>' +
                   '</div></td>' +
                 '</tr>';
@@ -1608,7 +1648,7 @@
                 var path = catPathOf(p.id);
                 return '<tr>' +
                   '<td><input type="checkbox"' + (isOn ? ' checked' : '') + ' data-todo-chk="' + p.id + '"></td>' +
-                  '<td><div class="pg-prod" style="gap:10px">' +
+                  '<td><div class="pg-prod pp-clickable" style="gap:10px" data-act="preview-product" data-pid="' + p.id + '" title="点击预览商品详情">' +
                     '<img src="' + esc(prodImg(p)) + '" style="width:44px;height:44px" alt="">' +
                     '<div style="min-width:0">' +
                       '<div class="pg-t" style="font-size:13px">' + esc(p.title) + '</div>' +
@@ -1629,6 +1669,7 @@
                     (!c.approved && !c.pending ? '<span style="color:var(--ink-3)">暂无搭配</span>' : '') +
                   '</td>' +
                   '<td><div class="pg-ops">' +
+                    '<button class="btn btn-soft btn-xs" data-act="preview-product" data-pid="' + p.id + '">👁 预览</button>' +
                     '<button class="btn btn-primary btn-xs" data-act="open-pair-lib" data-pid="' + p.id + '">＋ 单独搭配</button>' +
                     '<button class="btn ' + (inExt ? 'btn-soft' : 'btn-ghost') + ' btn-xs" data-act="ext-toggle" data-pid="' + p.id + '">' + (inExt ? '✓ 已在扩展库' : '＋ 加入扩展库') + '</button>' +
                   '</div></td>' +
@@ -2123,7 +2164,7 @@
                 var isOn = !pulled && !!checkedMap[item.id];
                 return '<tr class="' + (pulled ? 'is-off' : '') + '">' +
                   '<td><input type="checkbox"' + (isOn ? ' checked' : '') + (pulled ? ' disabled' : '') + ' data-snail-chk="' + item.id + '"></td>' +
-                  '<td><div class="pg-prod" style="gap:10px">' +
+                  '<td><div class="pg-prod pp-clickable" style="gap:10px" data-act="preview-product" data-pid="' + item.id + '" title="点击预览商品详情">' +
                     '<img src="' + esc(item.productImageUrl) + '" style="width:44px;height:44px" alt="">' +
                     '<div style="min-width:0">' +
                       '<div class="pg-t" style="font-size:13px">' + esc(item.title) + '</div>' +
@@ -2152,6 +2193,7 @@
                       : '<span class="tag tag-warn">待拉取</span>') +
                   '</td>' +
                   '<td><div class="pg-ops">' +
+                    '<button class="btn btn-soft btn-xs" data-act="preview-product" data-pid="' + item.id + '">👁 预览</button>' +
                     (pulled
                       ? '<button class="btn btn-soft btn-xs" data-act="nav-todo" data-todotab="main">前往搭配 →</button>'
                       : '<button class="btn btn-primary btn-xs" data-act="snail-pull-one" data-pid="' + item.id + '">⬇️ 拉取到本地</button>') +
@@ -2216,7 +2258,7 @@
                 var path = catPathOf(p.id);
                 var inExt = ST.extLibPids.indexOf(p.id) > -1;
                 return '<tr>' +
-                  '<td><div class="pg-prod" style="gap:10px">' +
+                  '<td><div class="pg-prod pp-clickable" style="gap:10px" data-act="preview-product" data-pid="' + p.id + '" title="点击预览商品详情">' +
                     '<img src="' + esc(prodImg(p)) + '" style="width:44px;height:44px" alt="">' +
                     '<div style="min-width:0">' +
                       '<div class="pg-t" style="font-size:13px">' + esc(p.title) + '</div>' +
@@ -2240,6 +2282,7 @@
                     '<div class="pg-m">成本 NT$' + money(costOf(p.id)) + '</div>' +
                   '</td>' +
                   '<td><div class="pg-ops">' +
+                    '<button class="btn btn-soft btn-xs" data-act="preview-product" data-pid="' + p.id + '">👁 预览</button>' +
                     '<button class="btn btn-soft btn-xs" data-act="open-pair-lib" data-pid="' + p.id + '">＋ 去搭配</button>' +
                     '<button class="btn ' + (inExt ? 'btn-soft' : 'btn-ghost') + ' btn-xs" data-act="ext-toggle" data-pid="' + p.id + '">' + (inExt ? '✓ 扩展库' : '＋ 扩展库') + '</button>' +
                     (fromSnail
@@ -2527,11 +2570,12 @@
   }
 
   /* ---------- 弹窗 & Toast ---------- */
-  function openModal(html) {
+  function openModal(html, opts) {
     closeModal();
     var m = document.createElement('div');
     m.id = 'adm-modal';
-    m.innerHTML = '<div class="modal-mask" data-act="close-modal"><div class="modal">' + html + '</div></div>';
+    var wideCls = opts && opts.wide ? ' modal-wide' : '';
+    m.innerHTML = '<div class="modal-mask" data-act="close-modal"><div class="modal' + wideCls + '">' + html + '</div></div>';
     document.body.appendChild(m);
   }
   function closeModal() { var m = document.getElementById('adm-modal'); if (m) m.remove(); }
@@ -2543,6 +2587,158 @@
     t.innerHTML = '<div class="adm-toast">' + esc(msg) + '</div>';
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { t.innerHTML = ''; }, 2400);
+  }
+
+  function openProductPreviewModal(pid) {
+    var localP = PM[pid];
+    var snailItem = SNAIL_MALL_MAP[pid];
+    var p = localP || snailItem;
+    if (!p) { toast('未找到商品 #' + pid); return; }
+
+    var isSnail = !!snailItem || p.sourceMall === '蜗牛购商城';
+    var isPulled = !!localP;
+    var path = snailItem ? snailItem.catPath : catPathOf(pid);
+    var brand = snailItem ? snailItem.brand : brandOf(pid);
+    var sellPrice = p.minPrice || listPrice(p);
+    var origPrice = Math.max(p.originalPrice || 0, p.maxPrice || 0, sellPrice);
+    var cost = snailItem ? snailItem.cost : costOf(pid);
+    var marginPct = sellPrice > 0 ? ((sellPrice - cost) / sellPrice) * 100 : 0;
+
+    var skus = Array.isArray(p.productSkus) ? p.productSkus : [];
+    var totalStock = snailItem
+      ? snailItem.stock
+      : skus.reduce(function (sum, s) { return sum + (Number(s.inventory) || 0); }, 0) || 120;
+
+    var imgs = [];
+    function pushImg(u) {
+      if (u && imgs.indexOf(u) < 0 && imgs.length < 6) imgs.push(u);
+    }
+    pushImg(prodImg(p));
+    pushImg(p.productImageUrl);
+    (p.carouselImages || []).forEach(pushImg);
+    skus.forEach(function (s) { pushImg(s.productImageUrl); });
+    if (!imgs.length) pushImg('../image/products/p250151_main.jpg');
+
+    var relatedSets = ST.pairedSets.filter(function (r) {
+      return r.mainPid === pid || (r.matchPids && r.matchPids.indexOf(pid) > -1);
+    });
+    var inExt = ST.extLibPids.indexOf(pid) > -1;
+    var isNative = !isSnail;
+
+    var paramHtml = '';
+    if (Array.isArray(p.paramRows) && p.paramRows.length) {
+      paramHtml = '<div class="pp-params">' +
+        p.paramRows.slice(0, 6).map(function (row) {
+          return '<div><span style="color:var(--ink-3)">' + esc(row.label || row[0] || '') + '：</span><b>' + esc(row.value || row[1] || '') + '</b></div>';
+        }).join('') +
+      '</div>';
+    } else if (snailItem) {
+      paramHtml = '<div class="pp-params">' +
+        '<div><span style="color:var(--ink-3)">蜗牛购编号：</span><b>' + esc(snailItem.snailCode) + '</b></div>' +
+        '<div><span style="color:var(--ink-3)">来源频道：</span><b>' + esc(snailItem.channel) + '</b></div>' +
+        '<div><span style="color:var(--ink-3)">可选规格：</span><b>' + esc(snailItem.skuDesc) + '</b></div>' +
+        '<div><span style="color:var(--ink-3)">同步状态：</span><b>' + (isPulled ? '已拉取到本地' : '待拉取') + '</b></div>' +
+      '</div>';
+    }
+
+    openModal(
+      '<div class="modal-hd">' +
+        '<h3>商品详情预览 · SPU #' + pid + '</h3>' +
+        '<button class="modal-close" data-act="close-modal">×</button>' +
+      '</div>' +
+      '<div class="modal-bd">' +
+        '<div class="pp-grid">' +
+          '<div class="pp-gallery">' +
+            '<div class="pp-main-wrap"><img id="pp_main_img" src="' + esc(imgs[0]) + '" alt="' + esc(p.title) + '"></div>' +
+            (imgs.length > 1
+              ? '<div class="pp-thumbs">' +
+                  imgs.map(function (u, i) {
+                    return '<button type="button" class="pp-thumb' + (i === 0 ? ' on' : '') + '" data-act="pp-thumb" data-url="' + esc(u) + '">' +
+                      '<img src="' + esc(u) + '" alt="">' +
+                    '</button>';
+                  }).join('') +
+                '</div>'
+              : '') +
+          '</div>' +
+
+          '<div class="pp-info">' +
+            '<div class="pp-badges">' +
+              (isSnail
+                ? '<span class="tag tag-snail">🐌 蜗牛购商城' + (snailItem ? ' · ' + esc(snailItem.channel) : '') + '</span>'
+                : '<span class="tag tag-native">本地原生商品</span>') +
+              '<span class="tag tag-gray">' + esc(path.join(' › ')) + '</span>' +
+              '<span class="tag tag-purple">' + esc(brand) + '</span>' +
+              (isSoldOut(pid) ? '<span class="tag tag-warn">已标售完</span>' : '') +
+            '</div>' +
+
+            '<div>' +
+              '<div class="pp-title">' + esc(p.title) + '</div>' +
+              (p.description ? '<div class="pp-desc" style="margin-top:4px">' + esc(p.description) + '</div>' : '') +
+            '</div>' +
+
+            '<div class="pp-price-card">' +
+              '<div>' +
+                '<span class="pp-price-main" id="pp_price">NT$' + money(sellPrice) + '</span>' +
+                (origPrice > sellPrice ? '<span class="pp-price-orig">NT$' + money(origPrice) + '</span>' : '') +
+              '</div>' +
+              '<div style="display:flex;gap:5px;flex-wrap:wrap">' +
+                '<span class="tag ' + (marginPct >= ST.bundle.targetMargin ? 'tag-ok' : 'tag-warn') + '">单品毛利 ' + marginPct.toFixed(1) + '%</span>' +
+                '<span class="tag tag-gray" id="pp_stock_tag">库存 ' + totalStock + ' 件</span>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="pp-meta-grid">' +
+              '<div class="pp-meta-box"><div class="pp-meta-k">供货成本</div><div class="pp-meta-v">NT$' + money(cost) + '</div></div>' +
+              '<div class="pp-meta-box"><div class="pp-meta-k">规格 SKU 数</div><div class="pp-meta-v">' + Math.max(1, skus.length) + ' 个</div></div>' +
+              '<div class="pp-meta-box"><div class="pp-meta-k">已关联套装</div><div class="pp-meta-v">' + relatedSets.length + ' 套</div></div>' +
+            '</div>' +
+
+            (skus.length
+              ? '<div>' +
+                  '<div class="pp-sec-hd">规格 SKU 预览（点击切换查看规格图与售价）</div>' +
+                  '<div class="pp-sku-list">' +
+                    skus.slice(0, 12).map(function (s, idx) {
+                      var sName = s.name || s.specName || ('规格 ' + (idx + 1));
+                      var sPrice = s.depletionPrice || s.price || sellPrice;
+                      var sInv = s.inventory != null ? s.inventory : totalStock;
+                      var sImg = s.productImageUrl || imgs[0];
+                      return '<button type="button" class="pp-sku' + (idx === 0 ? ' on' : '') + '" data-act="pp-sku" data-url="' + esc(sImg) + '" data-price="' + sPrice + '" data-inv="' + sInv + '">' +
+                        esc(sName) +
+                      '</button>';
+                    }).join('') +
+                  '</div>' +
+                '</div>'
+              : '') +
+
+            paramHtml +
+
+            (relatedSets.length
+              ? '<div>' +
+                  '<div class="pp-sec-hd">已参与的搭配方案（' + relatedSets.length + ' 套）</div>' +
+                  '<div style="display:flex;gap:5px;flex-wrap:wrap">' +
+                    relatedSets.slice(0, 6).map(function (r) {
+                      return '<span class="dp-code">' + esc(r.code || '') + ' · ' + esc(r.name) + '</span>';
+                    }).join('') +
+                  '</div>' +
+                '</div>'
+              : '') +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-ft" style="justify-content:space-between;flex-wrap:wrap">' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          (isPulled
+            ? '<button class="btn btn-primary" data-act="open-pair-lib" data-pid="' + pid + '">＋ 发起单独搭配</button>' +
+              '<button class="btn btn-soft" data-act="ext-toggle" data-pid="' + pid + '">' + (inExt ? '✓ 已在扩展库' : '＋ 加入扩展库') + '</button>'
+            : '<button class="btn btn-primary" data-act="pp-pull-now" data-pid="' + pid + '">⬇️ 拉取到本地商品库</button>') +
+          (isNative
+            ? '<a class="btn btn-ghost" href="../shop/index.html#/product/' + pid + '" target="_blank">打开前台商品页 ↗</a>'
+            : '') +
+        '</div>' +
+        '<button class="btn btn-ghost" data-act="close-modal">关闭</button>' +
+      '</div>',
+      { wide: true }
+    );
   }
 
   function openProductPicker(slotIdx, kw) {
@@ -2658,6 +2854,7 @@
         }
         saveExtLibPids();
         render();
+        if (document.getElementById('pp_main_img')) openProductPreviewModal(pid);
         break;
       case 'ext-remove':
         ST.extLibPids = ST.extLibPids.filter(function (x) { return x !== pid; });
@@ -2679,6 +2876,40 @@
         var curEk = ekEl ? ekEl.value : '';
         render();
         openAddExtLibModal(curEk);
+        break;
+      case 'preview-product':
+        openProductPreviewModal(pid);
+        break;
+      case 'pp-thumb':
+        var tUrl = el.getAttribute('data-url');
+        var mainImg = document.getElementById('pp_main_img');
+        if (mainImg && tUrl) mainImg.src = tUrl;
+        Array.prototype.slice.call(document.querySelectorAll('.pp-thumb')).forEach(function (b) {
+          b.classList.toggle('on', b === el);
+        });
+        break;
+      case 'pp-sku':
+        var sUrl = el.getAttribute('data-url');
+        var sPr = +el.getAttribute('data-price');
+        var sInv = el.getAttribute('data-inv');
+        var mainImg2 = document.getElementById('pp_main_img');
+        if (mainImg2 && sUrl) mainImg2.src = sUrl;
+        var prEl = document.getElementById('pp_price');
+        if (prEl && sPr) prEl.textContent = 'NT$' + money(sPr);
+        var stEl = document.getElementById('pp_stock_tag');
+        if (stEl && sInv !== null) stEl.textContent = '库存 ' + sInv + ' 件';
+        Array.prototype.slice.call(document.querySelectorAll('.pp-sku')).forEach(function (b) {
+          b.classList.toggle('on', b === el);
+        });
+        Array.prototype.slice.call(document.querySelectorAll('.pp-thumb')).forEach(function (b) {
+          b.classList.toggle('on', b.getAttribute('data-url') === sUrl);
+        });
+        break;
+      case 'pp-pull-now':
+        var addedPreview = pullSnailItems([pid]);
+        render();
+        openProductPreviewModal(pid);
+        if (addedPreview) toast('已从蜗牛购商城拉取单品 #' + pid + ' 至本地商品库');
         break;
       case 'nav-products':
         ST.nav = 'products';
