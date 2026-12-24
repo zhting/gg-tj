@@ -926,59 +926,62 @@
             var flatlayItems = pids.slice(0, 4).map(function (id) { return PM[id]; }).filter(Boolean);
 
             var flatlaySlot = hasFlatlay
-              ? '<div class="bundle-media-slot" title="点击放大查看单品摆拍图" data-act="zoom-look" data-url="' + esc(r.flatlayUrl || prodImg(mp)) + '" data-key="摆拍图 · ' + esc(r.code || '') + '">' +
-                  (flatlayItems.length > 1
-                    ? '<div class="flatlay-collage">' + flatlayItems.map(function (fp) { return '<img src="' + esc(prodImg(fp)) + '" alt="">'; }).join('') + '</div>'
-                    : '<img src="' + esc(r.flatlayUrl || prodImg(mp)) + '" alt="摆拍图">') +
-                  '<span class="bundle-slot-lbl">单品摆拍图</span>' +
-                  '<span class="bundle-zoom-hint">点击放大</span>' +
+              ? '<div class="bundle-media-slot is-flatlay-slot" title="点击放大查看单品摆拍图" data-act="zoom-look" data-url="' + esc(r.flatlayUrl || prodImg(mp)) + '" data-key="摆拍图 · ' + esc(r.code || '') + '">' +
+                  '<div class="bundle-img-stage">' +
+                    (flatlayItems.length > 1
+                      ? '<div class="flatlay-collage">' + flatlayItems.map(function (fp) { return '<img src="' + esc(prodImg(fp)) + '" alt="">'; }).join('') + '</div>'
+                      : '<img src="' + esc(r.flatlayUrl || prodImg(mp)) + '" alt="摆拍图">') +
+                  '</div>' +
+                  '<span class="bundle-zoom-hint">放大</span>' +
+                  '<div class="bundle-slot-bar">单品摆拍图</div>' +
                 '</div>'
               : '';
             var modelSlot = hasModel
-              ? '<div class="bundle-media-slot" title="点击放大查看整套上身图" data-act="zoom-look" data-url="' + esc(r.modelLookUrl || look.url) + '" data-key="模特图 · ' + esc(r.matchedModel ? r.matchedModel.code + ' ' + r.matchedModel.name : look.key) + '">' +
-                  '<img src="' + esc(r.modelLookUrl || look.url) + '" alt="模特上身图">' +
-                  '<span class="bundle-slot-lbl is-model">模特上身图</span>' +
-                  '<span class="bundle-zoom-hint">点击放大</span>' +
+              ? '<div class="bundle-media-slot is-model-slot" title="点击放大查看全身搭配图" data-act="zoom-look" data-url="' + esc(r.modelLookUrl || look.url) + '" data-key="模特图 · ' + esc(r.matchedModel ? r.matchedModel.code + ' ' + r.matchedModel.name : look.key) + '">' +
+                  '<div class="bundle-img-stage">' +
+                    '<img src="' + esc(r.modelLookUrl || look.url) + '" alt="全身搭配图">' +
+                  '</div>' +
+                  '<span class="bundle-zoom-hint">放大</span>' +
+                  '<div class="bundle-slot-bar is-model">模特全身图</div>' +
                 '</div>'
               : '';
 
             return '<div class="bundle-card' + (!isPending && !r.enabled ? ' is-off' : '') + '">' +
-              '<div class="bundle-media">' +
-                '<div class="bundle-media-top">' +
-                  '<div>' +
-                    '<span class="dp-code" style="background:rgba(255,255,255,.94)">' + esc(r.code || 'DP-1000') + '</span>' +
-                    (!isPending && r.isLive ? '<span class="tag tag-ok">前台生效</span>' : '') +
-                    (isPending ? '<span class="tag tag-warn">待审核</span>' : '') +
-                  '</div>' +
-                  '<div>' +
-                    (r.source === 'ai'
-                      ? '<span class="tag tag-purple">✨ AI 搭配</span>'
-                      : '<span class="tag tag-gray" style="background:rgba(255,255,255,.94)">✋ 手工搭配</span>') +
-                  '</div>' +
-                '</div>' +
-                flatlaySlot + modelSlot +
+              '<div class="bundle-media' + (hasFlatlay && hasModel ? ' is-dual' : '') + '">' +
+                modelSlot + flatlaySlot +
               '</div>' +
 
               '<div class="bundle-bd">' +
-                '<div class="bundle-hd">' +
-                  '<div style="min-width:0">' +
-                    '<div class="bundle-title">' + esc(r.name) + '</div>' +
-                    '<div class="bundle-sub">' + esc(r.tplName || '運動穿搭三件組') + ' · ' + discLabel + ' 折 · ' + pids.length + ' 件套 · ' + esc(r.updatedAt || '刚刚') + '</div>' +
-                    (r.matchedModel
-                      ? '<div class="bundle-sub" style="color:var(--pink)">模特：' + esc(r.matchedModel.code + ' · ' + (r.matchedModel.region || '台湾') + ' · ' + r.matchedModel.gender + ' · ' + r.matchedModel.ageGroup) + '</div>'
-                      : '') +
+                '<div class="bundle-top-meta">' +
+                  '<div class="bundle-top-tags">' +
+                    '<span class="dp-code">' + esc(r.code || 'DP-1000') + '</span>' +
+                    (!isPending && r.isLive ? '<span class="tag tag-ok">前台生效</span>' : '') +
+                    (isPending ? '<span class="tag tag-warn">待审核</span>' : '') +
+                    (r.source === 'ai'
+                      ? '<span class="tag tag-purple">✨ AI</span>'
+                      : '<span class="tag tag-gray">✋ 手工</span>') +
                   '</div>' +
                   (!isPending
                     ? '<label class="switch" style="flex-shrink:0"><input type="checkbox"' + (r.enabled ? ' checked' : '') + ' data-pair-toggle="' + esc(r.id) + '"><span class="track"></span><span>' + (r.enabled ? '启用' : '停用') + '</span></label>'
                     : '') +
                 '</div>' +
 
+                '<div class="bundle-hd">' +
+                  '<div style="min-width:0;width:100%">' +
+                    '<div class="bundle-title" title="' + esc(r.name) + '">' + esc(r.name) + '</div>' +
+                    '<div class="bundle-sub">' + esc(r.tplName || '運動穿搭三件組') + ' · ' + discLabel + ' 折 · ' + pids.length + ' 件套 · ' + esc(r.updatedAt || '刚刚') + '</div>' +
+                    (r.matchedModel
+                      ? '<div class="bundle-sub" style="color:var(--pink)">模特：' + esc(r.matchedModel.code + ' · ' + (r.matchedModel.region || '台湾') + ' · ' + r.matchedModel.gender + ' · ' + r.matchedModel.ageGroup) + '</div>'
+                      : '') +
+                  '</div>' +
+                '</div>' +
+
                 '<div class="bundle-items">' +
                   '<div class="bundle-item is-main">' +
                     '<img src="' + esc(prodImg(mp)) + '" alt="">' +
                     '<div class="bundle-item-info">' +
-                      '<div class="bundle-item-t">主品 · #' + mp.id + ' ' + esc(mp.title) + '</div>' +
-                      '<div class="bundle-item-m">' + esc(catOf(mp.id)) + ' · NT$' + money(mp.minPrice || listPrice(mp)) + '</div>' +
+                      '<span class="bundle-item-t" title="#' + mp.id + ' ' + esc(mp.title) + '">主品 · #' + mp.id + ' ' + esc(mp.title) + '</span>' +
+                      '<span class="bundle-item-m">NT$' + money(mp.minPrice || listPrice(mp)) + '</span>' +
                     '</div>' +
                   '</div>' +
                   r.matchPids.map(function (id) {
@@ -987,16 +990,16 @@
                     return '<div class="bundle-item">' +
                       '<img src="' + esc(prodImg(p)) + '" alt="">' +
                       '<div class="bundle-item-info">' +
-                        '<div class="bundle-item-t">搭配 · #' + id + ' ' + esc(p.title) + '</div>' +
-                        '<div class="bundle-item-m">' + esc(catOf(id)) + ' · NT$' + money(listPrice(p)) + '</div>' +
+                        '<span class="bundle-item-t" title="#' + id + ' ' + esc(p.title) + '">搭配 · #' + id + ' ' + esc(p.title) + '</span>' +
+                        '<span class="bundle-item-m">NT$' + money(listPrice(p)) + '</span>' +
                       '</div>' +
                     '</div>';
                   }).join('') +
                 '</div>' +
 
                 '<div class="bundle-price-bar">' +
-                  '<div><b style="color:var(--pink);font-size:16px">NT$' + money(bundlePrice) + '</b> <s style="color:var(--ink-3);font-size:11.5px">NT$' + money(listTotal) + '</s></div>' +
-                  '<div style="display:flex;gap:5px;flex-wrap:wrap">' +
+                  '<div><b style="color:var(--pink);font-size:15px">NT$' + money(bundlePrice) + '</b> <s style="color:var(--ink-3);font-size:11px">NT$' + money(listTotal) + '</s></div>' +
+                  '<div style="display:flex;gap:4px;flex-wrap:wrap">' +
                     '<span class="tag tag-pink">省 NT$' + money(saving) + '</span>' +
                     '<span class="tag ' + (marginPct >= ST.bundle.targetMargin ? 'tag-ok' : 'tag-warn') + '">毛利 ' + marginPct.toFixed(1) + '%</span>' +
                   '</div>' +
@@ -1147,7 +1150,7 @@
         '</div>' +
         '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
           '<div class="view-switch">' +
-            '<button type="button" class="view-sw-btn' + (viewMode === 'grid' ? ' on' : '') + '" data-act="switch-list-view" data-v="grid">🖼️ 卡片大图</button>' +
+            '<button type="button" class="view-sw-btn' + (viewMode === 'grid' ? ' on' : '') + '" data-act="switch-list-view" data-v="grid">🖼️ 卡片视图</button>' +
             '<button type="button" class="view-sw-btn' + (viewMode === 'table' ? ' on' : '') + '" data-act="switch-list-view" data-v="table">☰ 列表视图</button>' +
           '</div>' +
           (isPending && rows.length
@@ -1848,6 +1851,7 @@
     var isCreate = !isTodo && !isModels && ST.view === 'create';
     var isPickMain = !isTodo && !isModels && ST.view === 'pick-main';
     var combo = isCreate ? computePreviewCombo() : null;
+    var approvedCount = ST.pairedSets.filter(function (r) { return r.auditStatus !== 'pending' && PM[r.mainPid]; }).length;
     var pendingCount = ST.pairedSets.filter(function (r) { return r.auditStatus === 'pending' && PM[r.mainPid]; }).length;
     var syncPill = ST.dirty
       ? '<span class="sync-pill dirty"><i></i>有未发布修改</span>'
@@ -1940,23 +1944,40 @@
       '<aside class="adm-side">' +
         '<div class="adm-brand"><img src="../image/logo-72.png" alt=""><div><div class="bt1">逛逛运动 · 搭配后台</div><div class="bt2">老客套装运营台</div></div></div>' +
         '<nav class="adm-nav">' +
-          '<button class="adm-nav-item' + (!isTodo && !isModels && ST.auditTab === 'approved' ? ' on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
-            '<span class="ico">✨</span><span>套装搭配管理</span>' +
-          '</button>' +
-          '<button class="adm-sub-item' + (!isTodo && !isModels && ST.auditTab === 'pending' ? ' on' : '') + '" data-act="nav-bundles" data-audit="pending">' +
-            '<span>↳ 待审核搭配</span>' +
-            (pendingCount > 0 ? '<span class="adm-nav-badge">' + pendingCount + '</span>' : '') +
-          '</button>' +
-          '<button class="adm-nav-item' + (isTodo && ST.todoTab !== 'extended' ? ' on' : '') + '" data-act="nav-todo" data-todotab="main">' +
-            '<span class="ico">🧩</span><span>待搭配商品</span><span class="adm-nav-badge">' + D.products.length + '</span>' +
-          '</button>' +
-          '<button class="adm-sub-item' + (isTodo && ST.todoTab === 'extended' ? ' on' : '') + '" data-act="nav-todo" data-todotab="extended">' +
-            '<span>↳ 搭配扩展库</span>' +
-            '<span class="adm-nav-badge">' + ST.extLibPids.length + '</span>' +
-          '</button>' +
-          '<button class="adm-nav-item' + (isModels ? ' on' : '') + '" data-act="nav-models">' +
-            '<span class="ico">💃</span><span>模特管理</span><span class="adm-nav-badge">' + ST.models.length + '</span>' +
-          '</button>' +
+          '<div class="adm-nav-group' + (!isTodo && !isModels ? ' is-active-group' : '') + '">' +
+            '<button class="adm-nav-item' + (!isTodo && !isModels ? ' is-parent-on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
+              '<span class="ico">✨</span><span>套装搭配管理</span><span class="adm-nav-chev">▾</span>' +
+            '</button>' +
+            '<div class="adm-nav-children">' +
+              '<button class="adm-sub-item' + (!isTodo && !isModels && ST.auditTab === 'approved' ? ' on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
+                '<span class="sub-dot"></span><span>已审核搭配</span><span class="adm-nav-badge">' + approvedCount + '</span>' +
+              '</button>' +
+              '<button class="adm-sub-item' + (!isTodo && !isModels && ST.auditTab === 'pending' ? ' on' : '') + '" data-act="nav-bundles" data-audit="pending">' +
+                '<span class="sub-dot"></span><span>待审核搭配</span>' +
+                (pendingCount > 0 ? '<span class="adm-nav-badge is-warn">' + pendingCount + '</span>' : '<span class="adm-nav-badge">0</span>') +
+              '</button>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="adm-nav-group' + (isTodo ? ' is-active-group' : '') + '">' +
+            '<button class="adm-nav-item' + (isTodo ? ' is-parent-on' : '') + '" data-act="nav-todo" data-todotab="main">' +
+              '<span class="ico">🧩</span><span>待搭配商品</span><span class="adm-nav-chev">▾</span>' +
+            '</button>' +
+            '<div class="adm-nav-children">' +
+              '<button class="adm-sub-item' + (isTodo && ST.todoTab !== 'extended' ? ' on' : '') + '" data-act="nav-todo" data-todotab="main">' +
+                '<span class="sub-dot"></span><span>当前列表商品</span><span class="adm-nav-badge">' + D.products.length + '</span>' +
+              '</button>' +
+              '<button class="adm-sub-item' + (isTodo && ST.todoTab === 'extended' ? ' on' : '') + '" data-act="nav-todo" data-todotab="extended">' +
+                '<span class="sub-dot"></span><span>搭配扩展库</span><span class="adm-nav-badge">' + ST.extLibPids.length + '</span>' +
+              '</button>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="adm-nav-group">' +
+            '<button class="adm-nav-item' + (isModels ? ' on' : '') + '" data-act="nav-models">' +
+              '<span class="ico">💃</span><span>模特管理</span><span class="adm-nav-badge">' + ST.models.length + '</span>' +
+            '</button>' +
+          '</div>' +
         '</nav>' +
         '<div class="adm-side-foot">' +
           '<div>生效套装：<b>' + esc(ST.bundle.name) + '</b></div>' +
