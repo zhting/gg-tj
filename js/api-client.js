@@ -129,7 +129,11 @@
             });
             merged.push(Object.assign({}, base, { productSkus: updatedSkus }));
           } else {
+            var mainImg = p.productImageUrl || (p.carouselImages && p.carouselImages[0]) || (skus[0] && skus[0].productImageUrl) || '../image/placeholder.png';
+            var carImgs = Array.isArray(p.carouselImages) && p.carouselImages.length ? p.carouselImages : [mainImg];
             merged.push(Object.assign({}, p, {
+              productImageUrl: mainImg,
+              carouselImages: carImgs,
               productAttributes: Array.isArray(p.productAttributes) ? p.productAttributes : [],
               productSkus: skus
             }));

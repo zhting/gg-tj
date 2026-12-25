@@ -977,6 +977,8 @@
   function publishConfig(fromListRec) {
     var activeLiveId = '';
     if (fromListRec) {
+      fromListRec.auditStatus = 'approved';
+      fromListRec.enabled = true;
       applyPairToEditor(fromListRec);
       activeLiveId = fromListRec.id;
       ST.pairedSets.forEach(function (x) {

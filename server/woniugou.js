@@ -77,9 +77,9 @@ function resolveCategoryPath(categoryId, categoryName, categoryTree, fallbackOrg
 
 function mapToAllowedTopCat(catPath, organize, title) {
   const text = (catPath.join(' ') + ' ' + (organize || '') + ' ' + (title || '')).toLowerCase();
-  if (/鞋|shoe|sneaker|靴|涼鞋|拖鞋/.test(text)) return '運動鞋';
-  if (/包|袋|bag|tote|背囊|斜跨/.test(text)) return '包袋';
-  if (/服|衣|外套|夾克|馬甲|褲|裙|t恤|西裝|襯衫/.test(text)) return '服裝';
+  if (/鞋|shoe|sneaker|靴|涼鞋|凉鞋|拖鞋/.test(text)) return '運動鞋';
+  if (/包|袋|bag|tote|背囊|背包|斜跨|斜挎/.test(text)) return '包袋';
+  if (/服|衣|外套|夾克|夹克|馬甲|马甲|褲|裤|裙|t恤|t-shirt|西裝|西装|襯衫|衬衫|衛衣|卫衣|毛衣|針織|针织|羽絨|羽绒|風衣|风衣|背心|上衣/.test(text)) return '服裝';
   return catPath[0] || '其他';
 }
 

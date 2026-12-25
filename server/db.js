@@ -1153,7 +1153,7 @@ function saveBundleCfgAndPublish(cfg, fromListId) {
   try {
     if (fromListId) {
       d.prepare('UPDATE paired_sets SET is_live = 0').run();
-      d.prepare('UPDATE paired_sets SET is_live = 1, updated_at = ? WHERE id = ?').run(nowShort(), String(fromListId));
+      d.prepare("UPDATE paired_sets SET is_live = 1, audit_status = 'approved', enabled = 1, updated_at = ? WHERE id = ?").run(nowShort(), String(fromListId));
     }
     setSetting(d, 'bundle_cfg', JSON.stringify(cfg));
     setSetting(d, 'published_at', nowIso());
