@@ -634,6 +634,7 @@
     modelFilter: { kw: '', region: 'all', gender: 'all', ageGroup: 'all', occupation: 'all', heightRange: 'all', bodyType: 'all', interest: 'all', style: 'all' },
     todoAiScope: 'list', // 'list' | 'extended'
     todoAiImageMode: 'both', // 'both' | 'flatlay' | 'model'
+    todoAiCount: 1, // 1..10 sets per product
     todoBatchLoading: false,
     pairModal: null,
     extLibPids: loadExtLibPids(),
@@ -2159,17 +2160,24 @@
 
     var scope = ST.todoAiScope || 'list';
     var imgMode = ST.todoAiImageMode || 'both';
+    var aiCount = Math.max(1, Math.min(10, Math.floor(Number(ST.todoAiCount) || 1)));
+    var targetCount = checkedIds.length ? checkedIds.length : list.length;
+    var totalSets = targetCount * aiCount;
     var scopeHint = (scope === 'extended'
       ? '当前范围「扩展搭配库（' + ST.extLibPids.length + ' 款）」：列表商品仅作主搭配商品，扩展搭配库商品仅作为附属搭配；'
       : '当前范围「当前列表商品」：主搭配与附属搭配均从当前列表商品中互相匹配；') +
+      '每款生成 ' + aiCount + ' 套（共 ' + totalSets + ' 套），' +
       (imgMode === 'both' ? '同步生成「摆拍图 + 模特图」至待审核搭配' : imgMode === 'flatlay' ? '仅生成「摆拍图」至待审核搭配' : '仅生成「模特图」至待审核搭配');
+    var batchBtnText = ST.todoBatchLoading
+      ? '⏳ 正在调用后端生成搭配…'
+      : ('✨ AI 一键搭配' + (checkedIds.length ? '已选 ' + checkedIds.length + ' 款' : '列表商品（' + list.length + ' 款）') + (aiCount > 1 ? ' · 共 ' + totalSets + ' 套' : ''));
 
     return '<div class="stack">' +
       renderTodoSubTabs() +
       '<div class="todo-banner">' +
         '<div>' +
           '<h2>当前列表商品库（共 ' + D.products.length + ' 款）</h2>' +
-          '<p>' + scopeHint + '</p>' +
+          '<p id="todo_scope_hint">' + scopeHint + '</p>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
           '<div class="scope-wrap">' +
@@ -2183,10 +2191,18 @@
             '<button type="button" class="scope-pill' + (imgMode === 'flatlay' ? ' on' : '') + '" data-act="todo-img-mode" data-v="flatlay">仅摆拍图</button>' +
             '<button type="button" class="scope-pill' + (imgMode === 'model' ? ' on' : '') + '" data-act="todo-img-mode" data-v="model">仅模特图</button>' +
           '</div>' +
+          '<div class="scope-wrap" title="每款主商品生成的搭配套装数量（1~10 套，单次最多 40 套）">' +
+            '<span class="scope-lbl">生成数量</span>' +
+            [1, 2, 3, 5].map(function (n) {
+              return '<button type="button" class="scope-pill' + (aiCount === n ? ' on' : '') + '" data-act="todo-ai-count" data-v="' + n + '">' + n + '套</button>';
+            }).join('') +
+            '<input type="number" class="scope-num-inp" id="todo_ai_count" min="1" max="10" step="1" value="' + aiCount + '" aria-label="自定义每款生成数量">' +
+            '<span class="scope-unit">套/款</span>' +
+          '</div>' +
           (pendingTotal > 0
             ? '<button class="btn btn-soft" data-act="nav-bundles" data-audit="pending">查看待审核搭配（' + pendingTotal + '）→</button>'
             : '') +
-          '<button class="btn btn-ai" data-act="ai-batch-todo"' + (ST.todoBatchLoading ? ' disabled' : '') + '>' + (ST.todoBatchLoading ? '⏳ 正在调用后端生成搭配…' : ('✨ AI 一键搭配' + (checkedIds.length ? '已选 ' + checkedIds.length + ' 款' : '列表商品（' + list.length + ' 款）'))) + '</button>' +
+          '<button class="btn btn-ai" id="ai_batch_todo_btn" data-act="ai-batch-todo"' + (ST.todoBatchLoading ? ' disabled' : '') + '>' + batchBtnText + '</button>' +
           aiScenePill('batch_pair') +
         '</div>' +
       '</div>' +
@@ -3661,57 +3677,88 @@
     return (matched[0] || active[0]);
   }
 
-  function buildAiPairForProduct(mainPid, scope, listPids, imageMode) {
+  function buildAiPairForProduct(mainPid, scope, listPids, imageMode, variantOpts) {
     var mp = PM[mainPid];
     if (!mp) return null;
     var cat = catOf(mainPid);
-    var matchPids = [];
+    var opts = variantOpts || {};
+    var vIdx = Number(opts.variantIdx) || 0;
+    var totalCount = Math.max(1, Number(opts.totalCount) || 1);
+    var usedKeys = opts.usedComboKeys || {};
+    var pool = [];
     if (scope === 'list') {
-      var pool = (listPids || []).filter(function (id) { return id !== mainPid && PM[id]; });
-      if (!pool.length) return null;
-      var diffCat = pool.filter(function (id) { return catOf(id) !== cat; });
-      var sameCat = pool.filter(function (id) { return catOf(id) === cat; });
-      var picked = [];
-      var seenCats = {};
-      diffCat.forEach(function (id) {
-        var c = catOf(id);
-        if (picked.length < 2 && !seenCats[c]) {
-          picked.push(id);
-          seenCats[c] = true;
-        }
-      });
-      diffCat.concat(sameCat).forEach(function (id) {
-        if (picked.length < 2 && picked.indexOf(id) < 0) picked.push(id);
-      });
-      matchPids = picked;
+      pool = (listPids || []).filter(function (id) { return id !== mainPid && PM[id]; });
     } else {
-      var extPool = ST.extLibPids.filter(function (id) { return id !== mainPid && PM[id]; });
-      if (!extPool.length) {
-        extPool = D.products.map(function (p) { return p.id; }).filter(function (id) { return id !== mainPid; });
-      }
-      var extDiff = extPool.filter(function (id) { return catOf(id) !== cat; });
-      var extSame = extPool.filter(function (id) { return catOf(id) === cat; });
-      var extPicked = [];
-      var extSeen = {};
-      extDiff.forEach(function (id) {
-        var c = catOf(id);
-        if (extPicked.length < 2 && !extSeen[c]) {
-          extPicked.push(id);
-          extSeen[c] = true;
-        }
-      });
-      extDiff.concat(extSame).forEach(function (id) {
-        if (extPicked.length < 2 && extPicked.indexOf(id) < 0) extPicked.push(id);
-      });
-      matchPids = extPicked;
+      pool = ST.extLibPids.filter(function (id) { return id !== mainPid && PM[id]; });
+      if (!pool.length) pool = D.products.map(function (p) { return p.id; }).filter(function (id) { return id !== mainPid; });
     }
-    if (!matchPids.length) return null;
+    if (!pool.length) return null;
+    var diffCat = pool.filter(function (id) { return catOf(id) !== cat; });
+    var sameCat = pool.filter(function (id) { return catOf(id) === cat; });
+    var ordered = diffCat.concat(sameCat);
+    var combos = [];
+    var seenCombo = {};
+    function pushCombo(arr) {
+      if (!arr.length) return;
+      var k = arr.slice().sort(function (a, b) { return a - b; }).join('_');
+      if (seenCombo[k]) return;
+      seenCombo[k] = true;
+      combos.push(arr);
+    }
+    if (ordered.length === 1) {
+      pushCombo([ordered[0]]);
+    } else {
+      for (var i = 0; i < diffCat.length && combos.length < 40; i++) {
+        var ci = catOf(diffCat[i]);
+        for (var j = i + 1; j < diffCat.length && combos.length < 40; j++) {
+          if (catOf(diffCat[j]) !== ci) pushCombo([diffCat[i], diffCat[j]]);
+        }
+      }
+      for (var i2 = 0; i2 < diffCat.length && combos.length < 40; i2++) {
+        for (var j2 = 0; j2 < ordered.length && combos.length < 40; j2++) {
+          if (diffCat[i2] !== ordered[j2]) pushCombo([diffCat[i2], ordered[j2]]);
+        }
+      }
+      for (var i3 = 0; i3 < sameCat.length && combos.length < 40; i3++) {
+        for (var j3 = i3 + 1; j3 < sameCat.length && combos.length < 40; j3++) {
+          pushCombo([sameCat[i3], sameCat[j3]]);
+        }
+      }
+    }
+    if (!combos.length) return null;
+    var mainColors = colorOptionsOf(mp);
+    var mainColorPool = mainColors.length ? mainColors : [null];
+    var mainColor = mainColorPool[vIdx % mainColorPool.length];
+    var matchPids = null;
+    for (var ci0 = 0; ci0 < combos.length; ci0++) {
+      var comboOnlyKey = 'pids:' + combos[ci0].slice().sort(function (a, b) { return a - b; }).join('_');
+      if (!usedKeys[comboOnlyKey]) {
+        matchPids = combos[ci0];
+        usedKeys[comboOnlyKey] = true;
+        var mcK0 = mainColor ? (mainColor.id || mainColor.name || '') : '';
+        usedKeys[mcK0 + '|' + combos[ci0].slice().sort(function (a, b) { return a - b; }).join('_')] = true;
+        break;
+      }
+    }
+    for (var cs = 0; cs < mainColorPool.length && !matchPids; cs++) {
+      var candMc = mainColorPool[(vIdx + cs) % mainColorPool.length];
+      var mcKey = candMc ? (candMc.id || candMc.name || '') : '';
+      for (var ci2 = 0; ci2 < combos.length; ci2++) {
+        var ck = mcKey + '|' + combos[ci2].slice().sort(function (a, b) { return a - b; }).join('_');
+        if (!usedKeys[ck]) {
+          mainColor = candMc;
+          matchPids = combos[ci2];
+          usedKeys[ck] = true;
+          break;
+        }
+      }
+    }
+    if (!matchPids) return null;
     var mode = imageMode || ST.todoAiImageMode || 'both';
     var genImages = mode === 'both' ? ['flatlay', 'model'] : (mode === 'flatlay' ? ['flatlay'] : ['model']);
     var pids = [mainPid].concat(matchPids);
     var look = resolveOutfitLook(pids);
     var mod = pickModelForProduct(mainPid);
-    var mainColor = defaultColorOf(mainPid);
     var matchColors = {};
     matchPids.forEach(function (mpid) {
       matchColors[mpid] = pickHarmoniousColor(mpid, mainColor && mainColor.name) || defaultColorOf(mpid);
@@ -3725,7 +3772,7 @@
       mainColor: mainColor,
       matchPids: matchPids,
       matchColors: matchColors,
-      name: mp.title.slice(0, 8) + (mainColor ? '·' + mainColor.name : '') + ' AI搭配',
+      name: mp.title.slice(0, 8) + (mainColor ? '·' + mainColor.name : '') + ' AI搭配' + (totalCount > 1 ? ' 方案' + (vIdx + 1) : ''),
       tplName: ST.bundle.name,
       rate: ST.bundle.rate,
       source: 'ai',
@@ -4740,6 +4787,10 @@
         ST.todoAiImageMode = (v === 'flatlay' || v === 'model') ? v : 'both';
         render();
         break;
+      case 'todo-ai-count':
+        ST.todoAiCount = Math.max(1, Math.min(10, Math.floor(Number(v) || 1)));
+        render();
+        break;
       case 'ai-batch-todo':
         if (ST.todoBatchLoading) break;
         var curList = filteredTodoProducts();
@@ -4748,10 +4799,17 @@
         var targets = checkedProds.length ? checkedProds : curList;
         var scope = ST.todoAiScope || 'list';
         var imgMode = ST.todoAiImageMode || 'both';
+        var countInp = document.getElementById('todo_ai_count');
+        if (countInp) ST.todoAiCount = Math.max(1, Math.min(10, Math.floor(Number(countInp.value) || 1)));
+        var countPerProduct = Math.max(1, Math.min(10, Math.floor(Number(ST.todoAiCount) || 1)));
         var listPids = curList.map(function (p) { return p.id; });
         if (!targets.length) { toast('当前列表没有可搭配的商品'); break; }
         if (scope === 'list' && listPids.length < 2) {
           toast('「当前列表商品」至少需要 2 款商品才能互相搭配，请放宽筛选或切换为「扩展搭配库」');
+          break;
+        }
+        if (targets.length * countPerProduct > 40) {
+          toast('单次最多生成 40 套搭配（当前 ' + targets.length + ' 款 × ' + countPerProduct + ' 套 = ' + (targets.length * countPerProduct) + ' 套），请减少勾选商品或调小生成数量');
           break;
         }
         var modeLbl = imgMode === 'both' ? '摆拍图 + 模特图' : (imgMode === 'flatlay' ? '摆拍图' : '模特图');
@@ -4762,7 +4820,8 @@
             productIds: targets.map(function (p) { return p.id; }),
             scope: scope,
             listPids: listPids,
-            imageMode: imgMode
+            imageMode: imgMode,
+            countPerProduct: countPerProduct
           }).then(function (res) {
             ST.todoBatchLoading = false;
             if (res && Array.isArray(res.pairedSets)) ST.pairedSets = res.pairedSets;
@@ -4771,7 +4830,7 @@
             var cntCreated = (res && Array.isArray(res.created)) ? res.created.length : 0;
             var engineLbl = (res && res.mode === 'live') ? 'AI 实时' : '后端规则引擎';
             var warnTxt = (res && Array.isArray(res.warnings) && res.warnings.length) ? ('（提示：' + res.warnings[0] + '）') : '';
-            toast(engineLbl + '（' + (scope === 'extended' ? '扩展搭配库' : '当前列表商品') + ' · ' + modeLbl + '）已生成 ' + cntCreated + ' 套搭配写入 SQLite' + warnTxt);
+            toast(engineLbl + '（' + (scope === 'extended' ? '扩展搭配库' : '当前列表商品') + ' · ' + modeLbl + ' · 每款 ' + countPerProduct + ' 套）已生成 ' + cntCreated + ' 套搭配写入 SQLite' + warnTxt);
           }).catch(function (err) {
             ST.todoBatchLoading = false;
             render();
@@ -4781,8 +4840,14 @@
         }
         var created = 0;
         targets.forEach(function (p) {
-          var rec = buildAiPairForProduct(p.id, scope, listPids, imgMode);
-          if (rec) {
+          var usedComboKeys = {};
+          for (var vi = 0; vi < countPerProduct; vi++) {
+            var rec = buildAiPairForProduct(p.id, scope, listPids, imgMode, {
+              variantIdx: vi,
+              totalCount: countPerProduct,
+              usedComboKeys: usedComboKeys
+            });
+            if (!rec) break;
             ST.pairedSets.unshift(rec);
             persistPair(rec, false);
             created++;
@@ -4790,7 +4855,7 @@
         });
         ST.todoFilter.checked = {};
         render();
-        toast('离线规则已按 SKU 颜色为 ' + created + ' 款商品生成搭配至「待审核搭配」');
+        toast('离线规则已按 SKU 颜色生成 ' + created + ' 套搭配（每款最多 ' + countPerProduct + ' 套）至「待审核搭配」');
         break;
       case 'open-create':
         ST.nav = 'bundles';
@@ -4977,9 +5042,44 @@
     }
   });
 
+  function syncTodoBatchCountUi(rawVal) {
+    var parsed = Math.floor(Number(rawVal));
+    var aiCount = Math.max(1, Math.min(10, parsed || 1));
+    ST.todoAiCount = aiCount;
+    var pills = document.querySelectorAll('[data-act="todo-ai-count"]');
+    for (var i = 0; i < pills.length; i++) {
+      var pv = Number(pills[i].getAttribute('data-v'));
+      pills[i].classList.toggle('on', pv === aiCount);
+    }
+    var list = filteredTodoProducts();
+    var checkedMap = ST.todoFilter.checked || {};
+    var checkedCount = list.filter(function (p) { return !!checkedMap[p.id]; }).length;
+    var targetCount = checkedCount ? checkedCount : list.length;
+    var totalSets = targetCount * aiCount;
+    var scope = ST.todoAiScope || 'list';
+    var imgMode = ST.todoAiImageMode || 'both';
+    var hintEl = document.getElementById('todo_scope_hint');
+    if (hintEl) {
+      hintEl.textContent = (scope === 'extended'
+        ? '当前范围「扩展搭配库（' + ST.extLibPids.length + ' 款）」：列表商品仅作主搭配商品，扩展搭配库商品仅作为附属搭配；'
+        : '当前范围「当前列表商品」：主搭配与附属搭配均从当前列表商品中互相匹配；') +
+        '每款生成 ' + aiCount + ' 套（共 ' + totalSets + ' 套），' +
+        (imgMode === 'both' ? '同步生成「摆拍图 + 模特图」至待审核搭配' : imgMode === 'flatlay' ? '仅生成「摆拍图」至待审核搭配' : '仅生成「模特图」至待审核搭配');
+    }
+    var btnEl = document.getElementById('ai_batch_todo_btn');
+    if (btnEl && !ST.todoBatchLoading) {
+      btnEl.textContent = '✨ AI 一键搭配' + (checkedCount ? '已选 ' + checkedCount + ' 款' : '列表商品（' + list.length + ' 款）') + (aiCount > 1 ? ' · 共 ' + totalSets + ' 套' : '');
+    }
+    return aiCount;
+  }
+
   document.addEventListener('input', function (e) {
     var t = e.target;
     var bind = t.getAttribute('data-bind');
+    if (t.id === 'todo_ai_count') {
+      if (t.value !== '') syncTodoBatchCountUi(t.value);
+      return;
+    }
     if (t.id === 'aic_api_key') { ST.aiDraftApiKey = t.value; return; }
     if (t.id === 'aic_catalog_kw') {
       var akwPos = t.selectionStart;
@@ -5120,6 +5220,10 @@
         render();
         toast(mrec.enabled ? '已启用模特「' + mrec.name + '」' : '已停用模特「' + mrec.name + '」');
       }
+      return;
+    }
+    if (t.id === 'todo_ai_count') {
+      t.value = syncTodoBatchCountUi(t.value);
       return;
     }
     if (t.hasAttribute('data-todo-filter')) {

@@ -563,6 +563,14 @@ async function handleApi(req, res, urlObj) {
       if (!targets.length) return sendJson(res, 400, { ok: false, error: '请选择至少 1 款待搭配商品' });
 
       const scope = body.scope === 'extended' ? 'extended' : 'list';
+      const countPerProduct = Math.max(1, Math.min(10, Math.floor(Number(body.countPerProduct) || 1)));
+      const MAX_TOTAL_BATCH_PAIRS = 40;
+      if (targets.length * countPerProduct > MAX_TOTAL_BATCH_PAIRS) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: `单次最多生成 ${MAX_TOTAL_BATCH_PAIRS} 套搭配（当前 ${targets.length} 款 × ${countPerProduct} 套 = ${targets.length * countPerProduct} 套），请减少勾选商品或调小每款生成数量`
+        });
+      }
       const listPids = Array.isArray(body.listPids) ? body.listPids.map(Number).filter((id) => byId.has(id)) : allProducts.map((p) => p.id);
       if (scope === 'list' && listPids.length < 2) {
         return sendJson(res, 400, { ok: false, error: '「当前列表商品」至少需要 2 款商品才能互相搭配，请放宽筛选或切换为「扩展搭配库」' });
@@ -585,6 +593,7 @@ async function handleApi(req, res, urlObj) {
         models,
         bundleCfg,
         imageMode: body.imageMode || 'both',
+        countPerProduct,
         nextCodeFn: () => `DP-${baseNum + seqOffset++}`
       });
 
@@ -597,7 +606,7 @@ async function handleApi(req, res, urlObj) {
         scope === 'extended' ? '扩展搭配库' : '当前列表',
         result.created.length,
         result.warnings.length ? 'partial' : 'ok',
-        result.notice || (result.warnings.length ? result.warnings.slice(0, 2).join('；') : `已写入 SQLite ${result.created.length} 套待审核搭配`)
+        result.notice || (result.warnings.length ? result.warnings.slice(0, 2).join('；') : `已写入 SQLite ${result.created.length} 套待审核搭配（每款 ${countPerProduct} 套）`)
       );
       return sendJson(res, 200, {
         ...result,
