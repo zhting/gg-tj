@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 const woniugou = require('./woniugou');
 const auth = require('./auth');
+const ai = require('./ai');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DEFAULT_DB_PATH = path.resolve(ROOT_DIR, process.env.DB_PATH || 'data/ggtj.db');
@@ -1071,6 +1072,11 @@ function getAiRelayConfig(includeKey = false) {
     };
   }
   const availableModels = Array.isArray(saved.availableModels) ? saved.availableModels : [];
+  const rawMeta = Array.isArray(saved.availableModelMeta) && saved.availableModelMeta.length
+    ? saved.availableModelMeta
+    : availableModels;
+  const modelCatalog = ai.buildModelCatalog(rawMeta, 2000);
+  const modelsByType = ai.groupModelsByType(modelCatalog);
   const out = {
     enabled,
     mode: enabled && apiKey ? 'live' : 'mock',
@@ -1081,7 +1087,9 @@ function getAiRelayConfig(includeKey = false) {
     defaultImageModel,
     timeoutMs,
     scenes,
-    availableModels,
+    availableModels: modelCatalog.length ? modelCatalog.map((m) => m.id) : availableModels,
+    modelCatalog,
+    modelsByType,
     lastTestedAt: saved.lastTestedAt || '',
     lastTestStatus: saved.lastTestStatus || ''
   };
@@ -1099,6 +1107,7 @@ function updateAiRelayConfig(payload) {
     defaultImageModel: payload.defaultImageModel != null ? (String(payload.defaultImageModel).trim() || 'gpt-image-1') : (cur.defaultImageModel || 'gpt-image-1'),
     timeoutMs: payload.timeoutMs != null ? Math.max(5000, Math.min(180000, Number(payload.timeoutMs) || 30000)) : (cur.timeoutMs || 30000),
     availableModels: Array.isArray(payload.availableModels) ? payload.availableModels : (cur.availableModels || []),
+    availableModelMeta: Array.isArray(payload.availableModelMeta) ? payload.availableModelMeta : (cur.availableModelMeta || []),
     lastTestedAt: payload.lastTestedAt !== undefined ? String(payload.lastTestedAt) : (cur.lastTestedAt || ''),
     lastTestStatus: payload.lastTestStatus !== undefined ? String(payload.lastTestStatus) : (cur.lastTestStatus || ''),
     scenes: {}

@@ -1336,4 +1336,127 @@ img { display: block; max-width: 100%; }
 .kpi-card .k-val { font-size: 22px; font-weight: 800; color: var(--ink); margin-top: 4px; }
 .kpi-card .k-sub { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
 
+/* ---------- AI 按类型分类模型选择器与目录 ---------- */
+.ai-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ai-picker-row .inp {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 12px;
+  background: #fff;
+}
+.ai-picker-toggle {
+  flex-shrink: 0;
+  padding: 5px 8px;
+  font-size: 11px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #f8fafc;
+  color: var(--ink-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ai-picker-toggle:hover { border-color: #a78bfa; color: #6d28d9; background: #f5f3ff; }
+.ai-cat-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.ai-cat-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ai-cat-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.ai-cat-tab:hover { border-color: #c4b5fd; color: #6d28d9; }
+.ai-cat-tab.on { background: #6d28d9; border-color: #6d28d9; color: #fff; }
+.ai-cat-tab .cnt {
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, .07);
+}
+.ai-cat-tab.on .cnt { background: rgba(255, 255, 255, .24); color: #fff; }
+.ai-cat-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.ai-cat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fafbfd;
+}
+.ai-cat-item:hover { border-color: #c4b5fd; background: #fff; }
+.ai-cat-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.ai-cat-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-cat-item-bot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ai-cat-vendor {
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.ai-cat-ops {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ai-cat-act {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid #ddd6fe;
+  background: #f5f3ff;
+  color: #6d28d9;
+  cursor: pointer;
+}
+.ai-cat-act:hover { background: #6d28d9; color: #fff; border-color: #6d28d9; }
+
+
 

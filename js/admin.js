@@ -615,9 +615,13 @@
     snailCatalogMode: HAS_API ? 'sample' : 'offline',
     snailTotal: HAS_API ? 0 : SNAIL_MALL_CATALOG.length,
     settings: { mode: 'sample', apiBase: 'https://api.woniugg.com/api/admin/', hasToken: false, tokenPreview: '', cnyToTwdRate: 4.4 },
-    aiConfig: { enabled: false, mode: 'mock', baseUrl: 'https://api.openai.com/v1', hasApiKey: false, apiKeyPreview: '', defaultModel: 'gpt-4o-mini', defaultImageModel: 'gpt-image-1', timeoutMs: 30000, availableModels: [], scenes: {} },
+    aiConfig: { enabled: false, mode: 'mock', baseUrl: 'https://api.openai.com/v1', hasApiKey: false, apiKeyPreview: '', defaultModel: 'gpt-4o-mini', defaultImageModel: 'gpt-image-1', timeoutMs: 30000, availableModels: [], modelCatalog: [], modelsByType: { chat: [], image: [], other: [] }, scenes: {} },
     aiTestResult: null,
     aiSceneTestMap: {},
+    aiCatalogTab: 'chat',
+    aiCatalogKw: '',
+    aiCustomModelFields: {},
+    aiDraftApiKey: '',
     dictionaries: { organizes: [], category_tree: [], scopes: [], dpa_groups: [], purchase_groups: [] },
     dictSyncedAt: '',
     syncLogs: [],
@@ -2975,6 +2979,58 @@
     return ST.prodTab === 'local' ? renderLocalProductsView() : renderSnailPullView();
   }
 
+  var COMMON_CHAT_MODELS = ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1', 'claude-3-5-sonnet-20241022', 'gemini-2.5-flash', 'deepseek-chat', 'qwen-plus'];
+  var COMMON_IMG_MODELS = ['gpt-image-1', 'dall-e-3', 'flux-pro', 'flux-dev', 'sdxl'];
+
+  function clientClassifyModel(raw) {
+    var id = String((raw && typeof raw === 'object' ? (raw.id || raw.name) : raw) || '').trim();
+    if (!id) return null;
+    if (raw && typeof raw === 'object' && (raw.type === 'chat' || raw.type === 'image' || raw.type === 'other') && raw.subLabel) {
+      return { id: id, type: raw.type, subType: raw.subType || raw.type, subLabel: raw.subLabel, ownedBy: raw.ownedBy || raw.owned_by || '' };
+    }
+    var ownedBy = (raw && typeof raw === 'object') ? String(raw.owned_by || raw.ownedBy || '') : '';
+    if (/(?:^|[\/_-])(?:bge-)?rerank(?:er)?(?:$|[\/_.-])/i.test(id)) return { id: id, type: 'other', subType: 'rerank', subLabel: '重排', ownedBy: ownedBy };
+    if (/(?:^|[\/_-])(?:text-)?embed(?:ding|der)?s?(?:$|[\/_.-])|(?:^|[\/_-])(?:bge|gte|e5|voyage|jina-embed)(?:$|[\/_.-])/i.test(id)) return { id: id, type: 'other', subType: 'embedding', subLabel: '向量嵌入', ownedBy: ownedBy };
+    if (/(?:^|[\/_-])(?:sora|veo|kling|runway|pika|luma|hailuo|cogvideo|hunyuan-video|seedance|vidu|video-gen|text-to-video|image-to-video)(?:$|[\/_.-])/i.test(id)) return { id: id, type: 'other', subType: 'video', subLabel: '视频生成', ownedBy: ownedBy };
+    if (/(?:^|[\/_-])(?:whisper|tts|elevenlabs|playht|cosyvoice|suno|udio|asr|speech|transcribe|audio)(?:$|[\/_.-])|gpt-4o.*(?:audio|transcribe|tts|realtime)/i.test(id)) return { id: id, type: 'other', subType: 'audio', subLabel: '语音/音频', ownedBy: ownedBy };
+    if (/(?:^|[\/_-])(?:omni-)?moderation(?:$|[\/_.-])|llama-guard|shieldgemma/i.test(id)) return { id: id, type: 'other', subType: 'moderation', subLabel: '内容风控', ownedBy: ownedBy };
+    if (/(?:^|[\/_-])(?:gpt-image|chatgpt-image|dall-?e|imagen|flux|stable-diffusion|sdxl|sd-?3|sd-turbo|sd-lightning|midjourney|mj[_-]|ideogram|recraft|seedream|kolors|cogview|wanx|qwen-image|z-image|hidream|kandinsky|playground-v|aura-flow|nano-banana|bria|jimeng|img-?gen|text-to-image|t2i|image-gen(?:eration)?|image-edit|kontext)(?:$|[\/_.-])|grok.*image|gemini.*image|hunyuan.*image|step-.*image|janus.*image|doubao-seedream/i.test(id)) {
+      return { id: id, type: 'image', subType: 'image', subLabel: '图像生成', ownedBy: ownedBy };
+    }
+    if (/(?:^|[\/_-])(?:gpt-|chatgpt-|o[134](?:$|[\/_.-])|claude|gemini|deepseek|qwen|qwq|glm|chatglm|llama|mistral|mixtral|gemma|yi-|moonshot|kimi|doubao|abab|minimax|ernie|hunyuan|spark|baichuan|step-|command-|grok|sonar|phi-|jamba|nova-|codestral|devstral|pixtral|coder|sonnet|opus|haiku|flash|instruct|chat|reasoning)/i.test(id)) {
+      return { id: id, type: 'chat', subType: 'chat', subLabel: '文本对话', ownedBy: ownedBy };
+    }
+    return { id: id, type: 'other', subType: 'unknown', subLabel: '未分类', ownedBy: ownedBy };
+  }
+
+  function getAiModelCatalog(cfg) {
+    var src = (cfg && Array.isArray(cfg.modelCatalog) && cfg.modelCatalog.length)
+      ? cfg.modelCatalog
+      : ((cfg && Array.isArray(cfg.availableModels)) ? cfg.availableModels : []);
+    var seen = {};
+    var out = [];
+    src.forEach(function (item) {
+      var entry = clientClassifyModel(item);
+      if (!entry || seen[entry.id]) return;
+      seen[entry.id] = true;
+      out.push(entry);
+    });
+    return out;
+  }
+
+  function splitCatalogByType(catalog) {
+    var res = { chat: [], image: [], other: [], unknown: [] };
+    (catalog || []).forEach(function (m) {
+      if (m.type === 'image') res.image.push(m);
+      else if (m.type === 'chat') res.chat.push(m);
+      else {
+        res.other.push(m);
+        if (m.subType === 'unknown') res.unknown.push(m);
+      }
+    });
+    return res;
+  }
+
   function collectAiConfigForm() {
     var cfg = ST.aiConfig || {};
     var scenes = cfg.scenes || {};
@@ -2984,8 +3040,10 @@
       var mEl = document.getElementById('ais_model_' + k);
       var tEl = document.getElementById('ais_temp_' + k);
       var eEl = document.getElementById('ais_en_' + k);
+      var mv = mEl ? mEl.value.trim() : sc.model;
+      if (mv === '__custom__') mv = sc.model || '';
       outScenes[k] = {
-        model: mEl ? mEl.value.trim() : sc.model,
+        model: mv,
         temperature: (sc.type === 'chat' && tEl) ? Number(tEl.value) : null,
         enabled: eEl ? eEl.checked : sc.enabled !== false
       };
@@ -2997,52 +3055,141 @@
     var dmEl = document.getElementById('aic_default_model');
     var dimEl = document.getElementById('aic_default_img_model');
     var toEl = document.getElementById('aic_timeout');
+    var dmVal = dmEl ? dmEl.value.trim() : (cfg.defaultModel || 'gpt-4o-mini');
+    var dimVal = dimEl ? dimEl.value.trim() : (cfg.defaultImageModel || 'gpt-image-1');
+    if (dmVal === '__custom__') dmVal = cfg.defaultModel || 'gpt-4o-mini';
+    if (dimVal === '__custom__') dimVal = cfg.defaultImageModel || 'gpt-image-1';
     var payload = {
       enabled: enEl ? enEl.checked : false,
       baseUrl: baseEl ? baseEl.value.trim() : (cfg.baseUrl || 'https://api.openai.com/v1'),
-      defaultModel: dmEl ? dmEl.value.trim() : (cfg.defaultModel || 'gpt-4o-mini'),
-      defaultImageModel: dimEl ? dimEl.value.trim() : (cfg.defaultImageModel || 'gpt-image-1'),
+      defaultModel: dmVal,
+      defaultImageModel: dimVal,
       timeoutMs: toEl ? (Number(toEl.value) || 30000) : (cfg.timeoutMs || 30000),
       scenes: outScenes
     };
+    var draftKey = (keyEl && keyEl.value.trim()) || ST.aiDraftApiKey || '';
     if (clrEl && clrEl.checked) payload.clearApiKey = true;
-    else if (keyEl && keyEl.value.trim()) payload.apiKey = keyEl.value.trim();
+    else if (draftKey) payload.apiKey = draftKey;
     return payload;
+  }
+
+  function syncAiFormToState() {
+    if (!ST.aiConfig || !document.getElementById('aic_base_url')) return;
+    var keyEl = document.getElementById('aic_api_key');
+    if (keyEl) ST.aiDraftApiKey = keyEl.value;
+    var form = collectAiConfigForm();
+    ST.aiConfig.enabled = form.enabled;
+    ST.aiConfig.baseUrl = form.baseUrl;
+    ST.aiConfig.defaultModel = form.defaultModel;
+    ST.aiConfig.defaultImageModel = form.defaultImageModel;
+    ST.aiConfig.timeoutMs = form.timeoutMs;
+    if (ST.aiConfig.scenes && form.scenes) {
+      Object.keys(form.scenes).forEach(function (k) {
+        if (!ST.aiConfig.scenes[k]) return;
+        ST.aiConfig.scenes[k].enabled = form.scenes[k].enabled;
+        ST.aiConfig.scenes[k].model = form.scenes[k].model;
+        if (ST.aiConfig.scenes[k].type === 'chat' && form.scenes[k].temperature != null && !Number.isNaN(form.scenes[k].temperature)) {
+          ST.aiConfig.scenes[k].temperature = form.scenes[k].temperature;
+        }
+      });
+    }
+  }
+
+  function renderModelPickerHtml(fieldId, sceneType, currentValue, grouped, placeholder) {
+    var val = String(currentValue || '').trim();
+    var isImg = sceneType === 'image';
+    var typedList = isImg ? grouped.image : grouped.chat;
+    var presets = isImg ? COMMON_IMG_MODELS : COMMON_CHAT_MODELS;
+    var typedIds = {};
+    typedList.forEach(function (m) { typedIds[m.id] = true; });
+    var presetList = presets.filter(function (id) { return !typedIds[id]; });
+    var presetIds = {};
+    presetList.forEach(function (id) { presetIds[id] = true; });
+    var unknownList = grouped.unknown.filter(function (m) { return !typedIds[m.id] && !presetIds[m.id]; });
+    var unknownIds = {};
+    unknownList.forEach(function (m) { unknownIds[m.id] = true; });
+
+    var knownOption = !val || typedIds[val] || presetIds[val] || unknownIds[val];
+    var forceCustom = Boolean(ST.aiCustomModelFields && ST.aiCustomModelFields[fieldId]);
+    var useCustom = forceCustom || !knownOption;
+
+    if (useCustom) {
+      return '<div class="ai-picker-row">' +
+        '<input class="inp" id="' + esc(fieldId) + '" value="' + esc(val) + '" placeholder="' + esc(placeholder || (isImg ? '输入图像模型 ID' : '输入文本模型 ID')) + '">' +
+        '<button type="button" class="ai-picker-toggle" data-act="ai-model-mode" data-field="' + esc(fieldId) + '" data-mode="select">选列表</button>' +
+      '</div>';
+    }
+
+    var optsHtml = '';
+    if (typedList.length) {
+      optsHtml += '<optgroup label="中转站 · ' + (isImg ? '图像' : '文本') + '模型（' + typedList.length + ' 个）">' +
+        typedList.map(function (m) {
+          return '<option value="' + esc(m.id) + '"' + (m.id === val ? ' selected' : '') + '>' + esc(m.id) + (m.ownedBy ? ' · ' + esc(m.ownedBy) : '') + '</option>';
+        }).join('') +
+      '</optgroup>';
+    }
+    if (presetList.length) {
+      optsHtml += '<optgroup label="常用推荐 · ' + (isImg ? '图像' : '文本') + '模型（' + presetList.length + ' 个）">' +
+        presetList.map(function (id) {
+          return '<option value="' + esc(id) + '"' + (id === val ? ' selected' : '') + '>' + esc(id) + '</option>';
+        }).join('') +
+      '</optgroup>';
+    }
+    if (unknownList.length) {
+      optsHtml += '<optgroup label="中转站 · 未分类模型（' + unknownList.length + ' 个）">' +
+        unknownList.map(function (m) {
+          return '<option value="' + esc(m.id) + '"' + (m.id === val ? ' selected' : '') + '>' + esc(m.id) + (m.ownedBy ? ' · ' + esc(m.ownedBy) : '') + '</option>';
+        }).join('') +
+      '</optgroup>';
+    }
+    optsHtml += '<option value="__custom__">手动输入自定义模型 ID…</option>';
+
+    return '<div class="ai-picker-row">' +
+      '<select class="inp ai-model-sel" id="' + esc(fieldId) + '" data-aic-picker="1" data-prev="' + esc(val) + '">' + optsHtml + '</select>' +
+      '<button type="button" class="ai-picker-toggle" data-act="ai-model-mode" data-field="' + esc(fieldId) + '" data-mode="custom" title="切换为手动输入任意模型 ID">自定义</button>' +
+    '</div>';
   }
 
   function renderAiConfigView() {
     var cfg = ST.aiConfig || {
       enabled: false, mode: 'mock', baseUrl: 'https://api.openai.com/v1',
       hasApiKey: false, apiKeyPreview: '', defaultModel: 'gpt-4o-mini',
-      defaultImageModel: 'gpt-image-1', timeoutMs: 30000, availableModels: [], scenes: {}
+      defaultImageModel: 'gpt-image-1', timeoutMs: 30000, availableModels: [], modelCatalog: [], scenes: {}
     };
     var scenes = cfg.scenes || {};
     var sceneKeys = Object.keys(scenes);
     var liveReady = cfg.mode === 'live';
-    var commonChatModels = ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1', 'claude-3-5-sonnet-20241022', 'gemini-2.5-flash', 'deepseek-chat', 'qwen-plus'];
-    var commonImgModels = ['gpt-image-1', 'dall-e-3', 'flux-pro', 'flux-dev', 'sdxl'];
-    var fetchedModels = Array.isArray(cfg.availableModels) ? cfg.availableModels : [];
-    var chatOptions = fetchedModels.concat(commonChatModels).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
-    var imgOptions = fetchedModels.concat(commonImgModels).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+    var catalog = getAiModelCatalog(cfg);
+    var grouped = splitCatalogByType(catalog);
+    var totalFetched = catalog.length;
+    var activeTab = ST.aiCatalogTab || 'chat';
+    if (!['chat', 'image', 'other', 'all'].includes(activeTab)) activeTab = 'chat';
+    var kw = String(ST.aiCatalogKw || '').trim().toLowerCase();
+    var tabList = activeTab === 'all' ? catalog : (grouped[activeTab] || []);
+    var filteredCatalog = kw
+      ? tabList.filter(function (m) {
+          return m.id.toLowerCase().indexOf(kw) > -1 ||
+            (m.ownedBy && m.ownedBy.toLowerCase().indexOf(kw) > -1) ||
+            (m.subLabel && m.subLabel.toLowerCase().indexOf(kw) > -1);
+        })
+      : tabList;
+
     var testRes = ST.aiTestResult || null;
     var keyHint = cfg.hasApiKey
       ? ('已安全保存 Key：' + (cfg.apiKeyPreview || '••••') + '（留空表示保留原 Key）')
-      : '尚未填写 API Key，保存后默认走本地模拟输出';
+      : '尚未填写 API Key，保存后默认走本地规则引擎';
 
     return '<div class="stack">' +
-      '<datalist id="ai_chat_models">' + chatOptions.map(function (m) { return '<option value="' + esc(m) + '"></option>'; }).join('') + '</datalist>' +
-      '<datalist id="ai_img_models">' + imgOptions.map(function (m) { return '<option value="' + esc(m) + '"></option>'; }).join('') + '</datalist>' +
-
       '<div class="snail-banner" style="background:linear-gradient(135deg,#f5f3ff,#fff5f8);border-color:#ddd6fe">' +
         '<div class="snail-banner-l">' +
           '<div class="snail-banner-hd">' +
             '<h2>🤖 AI 中转站配置 · 分场景模型路由</h2>' +
             (liveReady
               ? '<span class="snail-conn-pill"><i class="snail-dot"></i>实时中转已启用</span>'
-              : '<span class="snail-conn-pill is-sample"><i class="snail-dot"></i>未启用 · 模拟模式</span>') +
-            (fetchedModels.length ? '<span class="tag tag-purple">已拉取 ' + fetchedModels.length + ' 个可用模型</span>' : '') +
+              : '<span class="snail-conn-pill is-sample"><i class="snail-dot"></i>未启用 · 规则模式</span>') +
+            (totalFetched ? '<span class="tag tag-purple">已按类型分类 ' + totalFetched + ' 个模型（文本 ' + grouped.chat.length + ' / 图像 ' + grouped.image.length + ' / 其他 ' + grouped.other.length + '）</span>' : '') +
           '</div>' +
-          '<p>支持任意 OpenAI 兼容格式中转站（OneAPI / NewAPI / OpenRouter / 自建网关），可为 6 个 AI 业务场景分别指定文本或图像模型与参数，配置持久化在 SQLite（' + esc(ST.dbPath) + '）。</p>' +
+          '<p>支持任意 OpenAI 兼容格式中转站（OneAPI / NewAPI / OpenRouter / 自建网关），自动按模型类型分类列出全部可选模型，为 6 个 AI 业务场景分别路由文本或图像模型。</p>' +
         '</div>' +
         '<div class="snail-banner-r">' +
           '<button type="button" class="btn btn-soft btn-sm" data-act="ai-cfg-test">🔌 测试连接 & 拉取模型</button>' +
@@ -3057,7 +3204,7 @@
       '<div class="ai-cfg-card">' +
         '<div class="ai-cfg-hd">' +
           '<div><h3>全局中转站连接参数</h3><p>API Key 仅写入后端 SQLite 或服务端 <code>.env</code>（<code>AI_RELAY_API_KEY</code>），接口不会明文回显</p></div>' +
-          '<label class="switch"><input type="checkbox" id="aic_enabled"' + (cfg.enabled ? ' checked' : '') + '><span class="track"></span><span>' + (cfg.enabled ? '启用中转站实时调用' : '关闭（使用模拟输出）') + '</span></label>' +
+          '<label class="switch"><input type="checkbox" id="aic_enabled"' + (cfg.enabled ? ' checked' : '') + '><span class="track"></span><span>' + (cfg.enabled ? '启用中转站实时调用' : '关闭（使用后端规则引擎）') + '</span></label>' +
         '</div>' +
         '<div class="ai-cfg-grid">' +
           '<div class="field span-2"><label>中转站 Base URL（兼容 OpenAI /v1 接口）</label>' +
@@ -3071,7 +3218,7 @@
             '</div>' +
           '</div>' +
           '<div class="field"><label>API Key（Authorization: Bearer）</label>' +
-            '<input class="inp" type="password" id="aic_api_key" placeholder="sk-...">' +
+            '<input class="inp" type="password" id="aic_api_key" placeholder="sk-..." value="' + esc(ST.aiDraftApiKey || '') + '">' +
             '<div style="font-size:11px;color:var(--ink-3);margin-top:4px">' + esc(keyHint) + '</div>' +
             (cfg.hasApiKey ? '<label class="pill-chk" style="margin-top:6px;width:fit-content"><input type="checkbox" id="aic_clear_key"><span>清空已保存 API Key</span></label>' : '') +
           '</div>' +
@@ -3079,25 +3226,70 @@
             '<input class="inp" type="number" id="aic_timeout" min="5000" max="180000" step="1000" value="' + esc(cfg.timeoutMs || 30000) + '">' +
             '<div style="font-size:11px;color:var(--ink-3);margin-top:4px">生图场景建议 ≥ 30000ms</div>' +
           '</div>' +
-          '<div class="field"><label>默认文本兜底模型</label>' +
-            '<input class="inp" id="aic_default_model" list="ai_chat_models" value="' + esc(cfg.defaultModel || 'gpt-4o-mini') + '">' +
+          '<div class="field"><label>默认文本兜底模型（已按「文本对话」筛选）</label>' +
+            renderModelPickerHtml('aic_default_model', 'chat', cfg.defaultModel || 'gpt-4o-mini', grouped, '如 gpt-4o-mini') +
           '</div>' +
-          '<div class="field"><label>默认图像兜底模型</label>' +
-            '<input class="inp" id="aic_default_img_model" list="ai_img_models" value="' + esc(cfg.defaultImageModel || 'gpt-image-1') + '">' +
+          '<div class="field"><label>默认图像兜底模型（已按「图像生成」筛选）</label>' +
+            renderModelPickerHtml('aic_default_img_model', 'image', cfg.defaultImageModel || 'gpt-image-1', grouped, '如 gpt-image-1') +
           '</div>' +
         '</div>' +
       '</div>' +
 
       '<div class="ai-cfg-card">' +
         '<div class="ai-cfg-hd">' +
-          '<div><h3>各 AI 使用场景模型分配（共 ' + sceneKeys.length + ' 个场景）</h3><p>支持直接输入任意模型 ID，或点击上方「测试连接 & 拉取模型」从下拉列表选择中转站实际支持模型；保存后各业务页面立即显示对应模型名。</p></div>' +
+          '<div><h3>可用模型目录 · 按模型类型分类（共 ' + totalFetched + ' 个）</h3><p>点击标签切换查看中转站拉取的全部模型；支持一键设为默认模型或批量应用到所有同类场景</p></div>' +
+        '</div>' +
+        '<div class="ai-cat-bar">' +
+          '<div class="ai-cat-tabs">' +
+            '<button type="button" class="ai-cat-tab' + (activeTab === 'chat' ? ' on' : '') + '" data-act="ai-cat-tab" data-v="chat">文本对话 <span class="cnt">' + grouped.chat.length + '</span></button>' +
+            '<button type="button" class="ai-cat-tab' + (activeTab === 'image' ? ' on' : '') + '" data-act="ai-cat-tab" data-v="image">图像生成 <span class="cnt">' + grouped.image.length + '</span></button>' +
+            '<button type="button" class="ai-cat-tab' + (activeTab === 'other' ? ' on' : '') + '" data-act="ai-cat-tab" data-v="other">其他类型 <span class="cnt">' + grouped.other.length + '</span></button>' +
+            '<button type="button" class="ai-cat-tab' + (activeTab === 'all' ? ' on' : '') + '" data-act="ai-cat-tab" data-v="all">全部 <span class="cnt">' + totalFetched + '</span></button>' +
+          '</div>' +
+          '<input class="inp" id="aic_catalog_kw" style="width:220px;padding:5px 10px;font-size:12px" placeholder="搜索模型 ID / 厂商 / 类型…" value="' + esc(ST.aiCatalogKw || '') + '">' +
+        '</div>' +
+        (!totalFetched
+          ? '<div style="font-size:12px;color:var(--ink-3);padding:10px 0">暂未从中转站拉取模型列表；下方各下拉框已先列出常用推荐模型，点击上方「🔌 测试连接 & 拉取模型」后将自动按类型展示全部可用模型。</div>'
+          : (!filteredCatalog.length
+            ? '<div style="font-size:12px;color:var(--ink-3);padding:10px 0">当前分类或搜索条件下无匹配模型。</div>'
+            : '<div class="ai-cat-list">' +
+                filteredCatalog.map(function (m) {
+                  var tagCls = m.type === 'image' ? 'tag-pink' : (m.type === 'chat' ? 'tag-blue' : 'tag-gray');
+                  var opsHtml = '';
+                  if (m.type === 'chat') {
+                    opsHtml = '<button type="button" class="ai-cat-act" data-act="ai-cat-apply" data-target="default_chat" data-model="' + esc(m.id) + '">默认</button>' +
+                      '<button type="button" class="ai-cat-act" data-act="ai-cat-apply" data-target="all_chat" data-model="' + esc(m.id) + '">全文本</button>';
+                  } else if (m.type === 'image') {
+                    opsHtml = '<button type="button" class="ai-cat-act" data-act="ai-cat-apply" data-target="default_image" data-model="' + esc(m.id) + '">默认</button>' +
+                      '<button type="button" class="ai-cat-act" data-act="ai-cat-apply" data-target="all_image" data-model="' + esc(m.id) + '">全图像</button>';
+                  } else if (m.subType === 'unknown') {
+                    opsHtml = '<button type="button" class="ai-cat-act" data-act="ai-cat-apply" data-target="default_chat" data-model="' + esc(m.id) + '">作文本</button>' +
+                      '<button type="button" class="ai-cat-act" data-act="ai-cat-apply" data-target="default_image" data-model="' + esc(m.id) + '">作图像</button>';
+                  }
+                  return '<div class="ai-cat-item">' +
+                    '<div class="ai-cat-item-top">' +
+                      '<span class="ai-cat-id" title="' + esc(m.id) + '">' + esc(m.id) + '</span>' +
+                      '<span class="tag ' + tagCls + '" style="flex-shrink:0">' + esc(m.subLabel) + '</span>' +
+                    '</div>' +
+                    '<div class="ai-cat-item-bot">' +
+                      '<span class="ai-cat-vendor">' + esc(m.ownedBy || '中转站提供') + '</span>' +
+                      (opsHtml ? '<div class="ai-cat-ops">' + opsHtml + '</div>' : '') +
+                    '</div>' +
+                  '</div>';
+                }).join('') +
+              '</div>')) +
+      '</div>' +
+
+      '<div class="ai-cfg-card">' +
+        '<div class="ai-cfg-hd">' +
+          '<div><h3>各 AI 使用场景模型分配（共 ' + sceneKeys.length + ' 个场景）</h3><p>每个下拉框严格按场景类型（文本 / 图像）列出全部对应可用模型与常用推荐；也可点击右侧「自定义」手动输入任意模型 ID。</p></div>' +
         '</div>' +
         '<div class="pg-tbl-wrap"><table class="ai-scene-tbl">' +
           '<thead><tr>' +
             '<th style="width:66px">启用</th>' +
             '<th>AI 使用场景</th>' +
             '<th style="width:82px">类型</th>' +
-            '<th style="width:270px">指定模型（可手动输入或下拉选）</th>' +
+            '<th style="width:320px">指定模型（按类型完整列出）</th>' +
             '<th style="width:110px">Temperature</th>' +
             '<th style="width:190px">单场景试调</th>' +
           '</tr></thead>' +
@@ -3110,7 +3302,7 @@
                 '<td><label class="switch"><input type="checkbox" id="ais_en_' + esc(k) + '"' + (sc.enabled !== false ? ' checked' : '') + '><span class="track"></span></label></td>' +
                 '<td><div style="font-weight:700;color:var(--ink)">' + esc(sc.label) + '</div><div style="font-size:11.5px;color:var(--ink-3);margin-top:2px">' + esc(sc.desc) + ' · <code>' + esc(k) + '</code></div></td>' +
                 '<td><span class="tag ' + (isImg ? 'tag-pink' : 'tag-blue') + '">' + (isImg ? '图像' : '文本') + '</span></td>' +
-                '<td><input class="inp" style="padding:6px 10px;font-size:12px" id="ais_model_' + esc(k) + '" list="' + (isImg ? 'ai_img_models' : 'ai_chat_models') + '" value="' + esc(sc.model || '') + '" placeholder="' + (isImg ? '如 gpt-image-1' : '如 gpt-4o-mini') + '"></td>' +
+                '<td>' + renderModelPickerHtml('ais_model_' + k, sc.type, sc.model || '', grouped, isImg ? '如 gpt-image-1' : '如 gpt-4o-mini') + '</td>' +
                 '<td>' + (isImg
                   ? '<span style="font-size:11.5px;color:var(--ink-3)">不适用</span>'
                   : '<input class="inp" type="number" step="0.1" min="0" max="2" style="width:82px;padding:6px 8px;font-size:12px" id="ais_temp_' + esc(k) + '" value="' + esc(sc.temperature != null ? sc.temperature : 0.7) + '">') +
@@ -4159,15 +4351,27 @@
         break;
       case 'ai-cfg-test':
         if (!HAS_API) { toast('离线模式无法测试中转站，请运行 npm start 启动本地服务'); break; }
-        var tb = (document.getElementById('aic_base_url') ? document.getElementById('aic_base_url').value : '').trim();
-        var tk = (document.getElementById('aic_api_key') ? document.getElementById('aic_api_key').value : '').trim();
-        ST.aiTestResult = { pending: true, msg: '正在请求 ' + tb + '/models 检测连通性并拉取可用模型...' };
+        syncAiFormToState();
+        var tb = (ST.aiConfig && ST.aiConfig.baseUrl) || '';
+        var tk = (ST.aiDraftApiKey || '').trim();
+        ST.aiTestResult = { pending: true, msg: '正在请求 ' + tb + '/models 检测连通性并拉取全部模型...' };
         render();
         API.testAiConfig({ baseUrl: tb, apiKey: tk }).then(function (res) {
-          if (res && res.aiConfig) ST.aiConfig = res.aiConfig;
+          if (res && res.aiConfig) {
+            ST.aiConfig.availableModels = res.aiConfig.availableModels || [];
+            ST.aiConfig.modelCatalog = res.aiConfig.modelCatalog || [];
+            ST.aiConfig.modelsByType = res.aiConfig.modelsByType || { chat: [], image: [], other: [] };
+            ST.aiConfig.lastTestedAt = res.aiConfig.lastTestedAt || '';
+            ST.aiConfig.lastTestStatus = res.aiConfig.lastTestStatus || '';
+          }
           if (res && res.ok) {
-            ST.aiTestResult = { ok: true, msg: '连接成功！耗时 ' + res.latencyMs + 'ms，拉取到 ' + (res.models ? res.models.length : 0) + ' 个可用模型（已自动填入下拉候选项）。' };
-            toast('AI 中转站连接成功，已拉取 ' + (res.models ? res.models.length : 0) + ' 个模型');
+            var mbt = res.modelsByType || { chat: [], image: [], other: [] };
+            var totalCnt = res.models ? res.models.length : 0;
+            ST.aiTestResult = {
+              ok: true,
+              msg: '连接成功！耗时 ' + res.latencyMs + 'ms，共拉取 ' + totalCnt + ' 个模型（文本 ' + mbt.chat.length + ' / 图像 ' + mbt.image.length + ' / 其他 ' + mbt.other.length + '），已按类型填入下拉列表。'
+            };
+            toast('AI 中转站连接成功，共分类 ' + totalCnt + ' 个模型');
           } else {
             ST.aiTestResult = { ok: false, msg: '连接失败（' + (res && res.latencyMs ? res.latencyMs + 'ms' : '-') + '）：' + ((res && res.error) || '未知错误') };
             toast('AI 中转站测试失败');
@@ -4183,17 +4387,72 @@
         var cfgPayload = collectAiConfigForm();
         API.saveAiConfig(cfgPayload).then(function (res) {
           if (res && res.aiConfig) ST.aiConfig = res.aiConfig;
-          var keyInp = document.getElementById('aic_api_key');
-          if (keyInp) keyInp.value = '';
+          ST.aiDraftApiKey = '';
           render();
-          toast('AI 中转站及各场景模型配置已写入 SQLite（' + (ST.aiConfig.mode === 'live' ? '实时中转' : '本地模拟') + '）');
+          toast('AI 中转站及各场景模型配置已写入 SQLite（' + (ST.aiConfig.mode === 'live' ? '实时中转' : '规则模式') + '）');
         }).catch(function (err) {
           apiFailToast('保存 AI 中转站配置', err);
         });
         break;
+      case 'ai-cat-tab':
+        syncAiFormToState();
+        ST.aiCatalogTab = v || 'chat';
+        render();
+        break;
+      case 'ai-cat-apply':
+        syncAiFormToState();
+        var applyModel = el.getAttribute('data-model') || '';
+        var applyTarget = el.getAttribute('data-target') || '';
+        if (!applyModel || !ST.aiConfig) break;
+        if (applyTarget === 'default_chat') {
+          ST.aiConfig.defaultModel = applyModel;
+          delete ST.aiCustomModelFields.aic_default_model;
+          toast('已将默认文本模型设为 ' + applyModel + '（记得保存配置）');
+        } else if (applyTarget === 'default_image') {
+          ST.aiConfig.defaultImageModel = applyModel;
+          delete ST.aiCustomModelFields.aic_default_img_model;
+          toast('已将默认图像模型设为 ' + applyModel + '（记得保存配置）');
+        } else if (applyTarget === 'all_chat') {
+          ST.aiConfig.defaultModel = applyModel;
+          delete ST.aiCustomModelFields.aic_default_model;
+          Object.keys(ST.aiConfig.scenes || {}).forEach(function (k) {
+            if (ST.aiConfig.scenes[k].type === 'chat') {
+              ST.aiConfig.scenes[k].model = applyModel;
+              delete ST.aiCustomModelFields['ais_model_' + k];
+            }
+          });
+          toast('已将全部文本场景设为 ' + applyModel + '（记得保存配置）');
+        } else if (applyTarget === 'all_image') {
+          ST.aiConfig.defaultImageModel = applyModel;
+          delete ST.aiCustomModelFields.aic_default_img_model;
+          Object.keys(ST.aiConfig.scenes || {}).forEach(function (k) {
+            if (ST.aiConfig.scenes[k].type === 'image') {
+              ST.aiConfig.scenes[k].model = applyModel;
+              delete ST.aiCustomModelFields['ais_model_' + k];
+            }
+          });
+          toast('已将全部图像场景设为 ' + applyModel + '（记得保存配置）');
+        }
+        render();
+        break;
+      case 'ai-model-mode':
+        syncAiFormToState();
+        var fId = el.getAttribute('data-field') || '';
+        var fMode = el.getAttribute('data-mode') || 'custom';
+        if (fId) {
+          if (fMode === 'custom') ST.aiCustomModelFields[fId] = true;
+          else delete ST.aiCustomModelFields[fId];
+          render();
+          if (fMode === 'custom') {
+            var nextInp = document.getElementById(fId);
+            if (nextInp) { nextInp.focus(); if (nextInp.select) nextInp.select(); }
+          }
+        }
+        break;
       case 'ai-scene-test':
         var scKey = el.getAttribute('data-scene');
         if (!HAS_API) { toast('离线模式无法试调模型'); break; }
+        syncAiFormToState();
         ST.aiSceneTestMap[scKey] = { pending: true, msg: '试调中...' };
         render();
         API.runAiScene(scKey, scKey.indexOf('img_') === 0 ? 'minimalist studio flatlay of white sport sneakers, clean white background' : '请仅回复“连通成功”四个字。').then(function (res) {
@@ -4719,6 +4978,16 @@
   document.addEventListener('input', function (e) {
     var t = e.target;
     var bind = t.getAttribute('data-bind');
+    if (t.id === 'aic_api_key') { ST.aiDraftApiKey = t.value; return; }
+    if (t.id === 'aic_catalog_kw') {
+      var akwPos = t.selectionStart;
+      syncAiFormToState();
+      ST.aiCatalogKw = t.value;
+      render();
+      var nextAkw = document.getElementById('aic_catalog_kw');
+      if (nextAkw) { nextAkw.focus(); try { nextAkw.setSelectionRange(akwPos, akwPos); } catch (err) {} }
+      return;
+    }
     if (bind === 'tplName') { ST.bundle.name = t.value; markDirty(); return; }
     if (bind === 'tplRate') { ST.bundle.rate = parseFloat(t.value) || 0.8; markDirty(); render(); return; }
     if (t.hasAttribute('data-slot-name')) { ST.bundle.slots[+t.getAttribute('data-slot-name')].name = t.value; markDirty(); return; }
@@ -4928,6 +5197,27 @@
         persistPair(rec, true);
         render();
         toast(rec.enabled ? '已启用「' + rec.name + '」' : '已停用「' + rec.name + '」');
+      }
+      return;
+    }
+    if (t.id === 'aic_enabled') {
+      syncAiFormToState();
+      ST.aiConfig.enabled = t.checked;
+      render();
+      return;
+    }
+    if (t.hasAttribute('data-aic-picker')) {
+      if (t.value === '__custom__') {
+        var prevVal = t.getAttribute('data-prev') || '';
+        t.value = prevVal;
+        syncAiFormToState();
+        ST.aiCustomModelFields[t.id] = true;
+        render();
+        var customInp = document.getElementById(t.id);
+        if (customInp) { customInp.focus(); if (customInp.select) customInp.select(); }
+      } else {
+        syncAiFormToState();
+        t.setAttribute('data-prev', t.value);
       }
       return;
     }
