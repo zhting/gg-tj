@@ -3442,7 +3442,7 @@
         '<p>查看前台商城写入 SQLite 的真实订单、SKU 库存扣减结果与推荐埋点漏斗数据</p>' +
       '</div>';
       topRight = '<div class="adm-top-r">' +
-        '<a class="btn btn-soft" href="../shop/index.html#/cart?demo=basic" target="_blank">打开前台商城 ↗</a>' +
+        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         '<button class="btn btn-primary" data-act="refresh-orders">↻ 刷新数据</button>' +
       '</div>';
       bodyHtml = renderOrdersView();
@@ -3468,7 +3468,7 @@
       topRight = '<div class="adm-top-r">' +
         mockPill +
         syncPill +
-        '<a class="btn btn-soft" href="../shop/index.html#/cart?demo=basic" target="_blank">打开前台原型 ↗</a>' +
+        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         (isLocalTab
           ? '<button class="btn btn-primary" data-act="switch-prod-tab" data-v="snail">🐌 去蜗牛购拉取单品</button>'
           : '<button class="btn btn-primary" data-act="snail-pull-all">⬇️ 全量拉取未导入（' + unpulledCount + '）</button>') +
@@ -3482,7 +3482,7 @@
       topRight = '<div class="adm-top-r">' +
         mockPill +
         syncPill +
-        '<a class="btn btn-soft" href="../shop/index.html#/cart?demo=basic" target="_blank">打开前台原型 ↗</a>' +
+        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         '<button class="btn btn-primary" data-act="open-model-modal">＋ 新增模特</button>' +
       '</div>';
       bodyHtml = renderModelsView();
@@ -3497,7 +3497,7 @@
       topRight = '<div class="adm-top-r">' +
         mockPill +
         syncPill +
-        '<a class="btn btn-soft" href="../shop/index.html#/cart?demo=basic" target="_blank">打开前台原型 ↗</a>' +
+        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         '<button class="btn btn-primary" data-act="nav-bundles" data-audit="pending">查看待审核搭配（' + pendingCount + '）</button>' +
       '</div>';
       bodyHtml = renderTodoProductsView();
@@ -3512,7 +3512,7 @@
       topRight = '<div class="adm-top-r">' +
         mockPill +
         syncPill +
-        '<a class="btn btn-soft" href="../shop/index.html#/cart?demo=basic" target="_blank">打开前台原型 ↗</a>' +
+        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
       '</div>';
       bodyHtml = renderPickMainView();
     } else if (isCreate) {
@@ -3527,7 +3527,7 @@
         mockPill +
         syncPill +
         '<button class="btn btn-ghost" data-act="save-back">保存并返回</button>' +
-        '<a class="btn btn-soft" href="../shop/index.html#/cart?demo=basic" target="_blank">打开前台原型 ↗</a>' +
+        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         '<button class="btn btn-primary" data-act="publish">发布至前台原型</button>' +
       '</div>';
       bodyHtml = '<div class="grid-2">' +
@@ -3555,7 +3555,7 @@
         mockPill +
         syncPill +
         '<button class="btn btn-ghost" data-act="reset-all">恢复默认</button>' +
-        '<a class="btn btn-soft" href="../shop/index.html#/cart?demo=basic" target="_blank">打开前台原型 ↗</a>' +
+        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         '<button class="btn btn-primary" data-act="open-create">＋ 新建搭配</button>' +
       '</div>';
       bodyHtml = renderBundlesListView();
@@ -3633,7 +3633,7 @@
         '<div class="adm-side-foot">' +
           '<div style="display:flex;align-items:center;gap:5px;margin-bottom:4px">' + (hasMock ? mockTag(true, '模拟') : '<span class="tag tag-ok">实时</span>') + '<span style="font-size:11px;color:var(--ink-3)">' + (hasMock ? '含示例商品数据' : '后台生产数据') + '</span></div>' +
           '<div>生效套装：<b>' + esc(ST.bundle.name) + '</b></div>' +
-          '<a href="../shop/index.html#/cart?demo=basic" target="_blank">📱 打开前台商城验证 ↗</a>' +
+          '<a href="../shop/index.html" target="_blank">📱 打开前台商城 ↗</a>' +
           (HAS_API ? '<div class="adm-user-row"><span>👤 <b>' + esc((ST.currentUser && ST.currentUser.username) || 'admin') + '</b></span><button type="button" class="adm-logout-btn" data-act="admin-logout">退出登录</button></div>' : '') +
         '</div>' +
       '</aside>' +

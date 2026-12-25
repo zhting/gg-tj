@@ -191,7 +191,7 @@
           '</form>' +
           '<div class="adm-login-foot">' +
             '<span>服务端 Session + 图形验证码校验</span>' +
-            '<a href="../shop/index.html#/cart?demo=basic" target="_blank">前往前台商城 ↗</a>' +
+            '<a href="../shop/index.html" target="_blank">前往前台商城 ↗</a>' +
           '</div>' +
         '</div>' +
       '</div>';
