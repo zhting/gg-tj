@@ -540,6 +540,14 @@ async function fetchWoniugouJson(config, relPath, query) {
   return json && json.body !== undefined ? json.body : json;
 }
 
+function pickBestSkuImage(skus) {
+  if (!Array.isArray(skus)) return '';
+  const inStock = skus.find((s) => s && s.productImageUrl && Number(s.inventory) > 0);
+  if (inStock) return inStock.productImageUrl;
+  const any = skus.find((s) => s && s.productImageUrl);
+  return any ? any.productImageUrl : '';
+}
+
 function normalizeProductDetail(body, categoryTree) {
   const ext = body.productExt || {};
   const suppliers = Array.isArray(body.productSuppliers) ? body.productSuppliers : [];
@@ -549,6 +557,7 @@ function normalizeProductDetail(body, categoryTree) {
   const catPath = [topCat, rawPath[1] || rawPath[0], rawPath[2] || rawPath[1] || rawPath[0]];
 
   const images = (Array.isArray(body.productImages) ? body.productImages : [])
+    .filter((im) => im && im.url && im.status !== 0 && im.status !== '0' && im.status !== false)
     .slice()
     .sort((a, b) => (a.priority || 0) - (b.priority || 0))
     .map((im) => ({ ...im, url: normalizeUrl(im.url) }));
@@ -585,17 +594,22 @@ function normalizeProductDetail(body, categoryTree) {
     videoImageUrl: normalizeUrl(v.videoImageUrl)
   }));
 
+  // Woniugou productImages[0] / productImageUrl frequently contains a size chart,
+  // while SKU photos show the actual product variant (matching admin's prodImg()).
+  const rawMainUrl = normalizeUrl(body.productImageUrl);
+  const skuMainImage = pickBestSkuImage(skus);
   const mainImage =
-    normalizeUrl(body.productImageUrl) ||
+    skuMainImage ||
+    rawMainUrl ||
     (images[0] && images[0].url) ||
-    (skus[0] && skus[0].productImageUrl) ||
     '../image/products/p249800_main.jpg';
 
   const carouselImages = [];
-  const pushU = (u) => { if (u && !carouselImages.includes(u) && carouselImages.length < 8) carouselImages.push(u); };
+  const pushU = (u) => { if (u && !carouselImages.includes(u) && carouselImages.length < 12) carouselImages.push(u); };
   pushU(mainImage);
-  images.forEach((im) => pushU(im.url));
   skus.forEach((sk) => pushU(sk.productImageUrl));
+  images.forEach((im) => pushU(im.url));
+  pushU(rawMainUrl);
 
   const firstPurchaseCny = skus.length ? (skus[0].avgPurchasePrice || skus[0].purchasePrice || 0) : 0;
 
@@ -817,6 +831,7 @@ module.exports = {
   normalizeUrl,
   parseProductParamsHtml,
   normalizeProductDetail,
+  pickBestSkuImage,
   getEffectiveMode,
   syncDictionaries,
   listProducts,

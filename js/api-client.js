@@ -129,8 +129,24 @@
             });
             merged.push(Object.assign({}, base, { productSkus: updatedSkus }));
           } else {
-            var mainImg = p.productImageUrl || (p.carouselImages && p.carouselImages[0]) || (skus[0] && skus[0].productImageUrl) || '../image/placeholder.png';
-            var carImgs = Array.isArray(p.carouselImages) && p.carouselImages.length ? p.carouselImages : [mainImg];
+            var skuImg = '';
+            if (p.source === 'woniugou') {
+              var inStockSku = skus.filter(function (s) { return s && s.productImageUrl && Number(s.inventory) > 0; })[0];
+              var anySku = skus.filter(function (s) { return s && s.productImageUrl; })[0];
+              skuImg = (inStockSku && inStockSku.productImageUrl) || (anySku && anySku.productImageUrl) || '';
+            }
+            var mainImg = skuImg || p.productImageUrl || (p.carouselImages && p.carouselImages[0]) || (skus[0] && skus[0].productImageUrl) || '../image/placeholder.png';
+            var carImgs = [];
+            var pushCar = function (u) { if (u && carImgs.indexOf(u) < 0 && carImgs.length < 12) carImgs.push(u); };
+            if (p.source === 'woniugou') {
+              pushCar(mainImg);
+              skus.forEach(function (s) { pushCar(s.productImageUrl); });
+              (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
+              pushCar(p.productImageUrl);
+            } else {
+              (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
+              if (!carImgs.length) pushCar(mainImg);
+            }
             merged.push(Object.assign({}, p, {
               productImageUrl: mainImg,
               carouselImages: carImgs,
