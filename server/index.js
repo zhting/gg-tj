@@ -559,18 +559,14 @@ async function handleApi(req, res, urlObj) {
       const allProducts = db.listAllProducts();
       const byId = new Map(allProducts.map((p) => [p.id, p]));
       const targetIds = Array.isArray(body.productIds) ? body.productIds.map(Number).filter((id) => byId.has(id)) : [];
-      const targets = targetIds.map((id) => byId.get(id)).slice(0, 20);
+      const targets = targetIds.map((id) => byId.get(id)).slice(0, 40);
       if (!targets.length) return sendJson(res, 400, { ok: false, error: '请选择至少 1 款待搭配商品' });
 
       const scope = body.scope === 'extended' ? 'extended' : 'list';
-      const countPerProduct = Math.max(1, Math.min(10, Math.floor(Number(body.countPerProduct) || 1)));
-      const MAX_TOTAL_BATCH_PAIRS = 40;
-      if (targets.length * countPerProduct > MAX_TOTAL_BATCH_PAIRS) {
-        return sendJson(res, 400, {
-          ok: false,
-          error: `单次最多生成 ${MAX_TOTAL_BATCH_PAIRS} 套搭配（当前 ${targets.length} 款 × ${countPerProduct} 套 = ${targets.length * countPerProduct} 套），请减少勾选商品或调小每款生成数量`
-        });
-      }
+      const rawTotal = body.totalCount != null
+        ? Number(body.totalCount)
+        : (body.countPerProduct != null ? targets.length * Math.max(1, Number(body.countPerProduct)) : 3);
+      const totalCount = Math.max(1, Math.min(30, Math.floor(rawTotal || 3)));
       const listPids = Array.isArray(body.listPids) ? body.listPids.map(Number).filter((id) => byId.has(id)) : allProducts.map((p) => p.id);
       if (scope === 'list' && listPids.length < 2) {
         return sendJson(res, 400, { ok: false, error: '「当前列表商品」至少需要 2 款商品才能互相搭配，请放宽筛选或切换为「扩展搭配库」' });
@@ -593,7 +589,7 @@ async function handleApi(req, res, urlObj) {
         models,
         bundleCfg,
         imageMode: body.imageMode || 'both',
-        countPerProduct,
+        totalCount,
         nextCodeFn: () => `DP-${baseNum + seqOffset++}`
       });
 
@@ -606,7 +602,7 @@ async function handleApi(req, res, urlObj) {
         scope === 'extended' ? '扩展搭配库' : '当前列表',
         result.created.length,
         result.warnings.length ? 'partial' : 'ok',
-        result.notice || (result.warnings.length ? result.warnings.slice(0, 2).join('；') : `已写入 SQLite ${result.created.length} 套待审核搭配（每款 ${countPerProduct} 套）`)
+        result.notice || (result.warnings.length ? result.warnings.slice(0, 2).join('；') : `已写入 SQLite ${result.created.length} 套待审核搭配（目标 ${totalCount} 套）`)
       );
       return sendJson(res, 200, {
         ...result,
