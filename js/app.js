@@ -125,7 +125,16 @@
   function seed(id, n) { return (id * 9301 + 49297) % n; }
   function soldOf(p) { return 300 + seed(p.id, 4700); }
   function leftOf(p) { return 3 + seed(p.id, 20); }
-  function cover(p) { return p.productImageUrl || (p.carouselImages || [])[0]; }
+  function cover(p) {
+    if (!p) return '';
+    if (p.source === 'woniugou' && Array.isArray(p.productSkus) && p.productSkus.length) {
+      var inStock = p.productSkus.filter(function (s) { return s && s.productImageUrl && Number(s.inventory) > 0; })[0];
+      if (inStock) return inStock.productImageUrl;
+      var anySku = p.productSkus.filter(function (s) { return s && s.productImageUrl; })[0];
+      if (anySku) return anySku.productImageUrl;
+    }
+    return p.productImageUrl || (p.carouselImages || [])[0];
+  }
   function findSku(p, v1, v2) {
     var attrs = Array.isArray(p && p.productAttributes) ? p.productAttributes : [];
     var skus = Array.isArray(p && p.productSkus) ? p.productSkus : [];

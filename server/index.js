@@ -145,6 +145,36 @@ function buildShopBootstrapPayload(visitorId) {
     brands[p.id] = p.brand || '逛逛自營';
     catTreeMap[p.id] = p.catPath;
     // Strip supplier/cost fields from public storefront response
+    const publicSkus = (p.productSkus || []).map((s) => ({
+      id: s.id,
+      productId: s.productId,
+      name: s.name,
+      productAttributeValueId1: s.productAttributeValueId1,
+      productAttributeValueId2: s.productAttributeValueId2,
+      attrVal1: s.attrVal1,
+      attrVal2: s.attrVal2,
+      price: s.price,
+      appPrice: s.appPrice,
+      depletionPrice: s.depletionPrice,
+      inventory: s.inventory,
+      shopDelivery: s.shopDelivery,
+      productImageUrl: s.productImageUrl
+    }));
+    const isWoniugou = p.source === 'woniugou';
+    const mainImg = isWoniugou
+      ? (woniugou.pickBestSkuImage(publicSkus) || p.productImageUrl || (Array.isArray(p.carouselImages) && p.carouselImages[0]) || '')
+      : (p.productImageUrl || (Array.isArray(p.carouselImages) && p.carouselImages[0]) || '');
+    const carouselImages = [];
+    const pushCar = (u) => { if (u && !carouselImages.includes(u) && carouselImages.length < 12) carouselImages.push(u); };
+    if (isWoniugou) {
+      pushCar(mainImg);
+      publicSkus.forEach((s) => pushCar(s.productImageUrl));
+      (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
+      pushCar(p.productImageUrl);
+    } else {
+      (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
+      if (!carouselImages.length && mainImg) pushCar(mainImg);
+    }
     return {
       id: p.id,
       source: p.source,
@@ -162,24 +192,10 @@ function buildShopBootstrapPayload(visitorId) {
       catPath: p.catPath,
       brand: p.brand,
       paramRows: p.paramRows,
-      productImageUrl: p.productImageUrl,
-      carouselImages: p.carouselImages,
+      productImageUrl: mainImg,
+      carouselImages,
       productAttributes: p.productAttributes,
-      productSkus: (p.productSkus || []).map((s) => ({
-        id: s.id,
-        productId: s.productId,
-        name: s.name,
-        productAttributeValueId1: s.productAttributeValueId1,
-        productAttributeValueId2: s.productAttributeValueId2,
-        attrVal1: s.attrVal1,
-        attrVal2: s.attrVal2,
-        price: s.price,
-        appPrice: s.appPrice,
-        depletionPrice: s.depletionPrice,
-        inventory: s.inventory,
-        shopDelivery: s.shopDelivery,
-        productImageUrl: s.productImageUrl
-      }))
+      productSkus: publicSkus
     };
   });
   const pairedSets = db.listPairedSets()
