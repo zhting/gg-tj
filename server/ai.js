@@ -589,13 +589,88 @@ async function generateModelProfile({ aiConfig, input, existingModels }) {
   };
 }
 
-async function batchPairProducts({ aiConfig, targets, scope, listPids, allProducts, extLibPids, models, bundleCfg, imageMode, nextCodeFn }) {
+const MAX_PAIRS_PER_PRODUCT = 10;
+
+function buildRuleComboKey(mainColor, matchPids) {
+  const mcKey = mainColor ? (mainColor.id || mainColor.name || '') : '';
+  return `${mcKey}|${matchPids.slice().sort((a, b) => a - b).join('_')}`;
+}
+
+function buildFullComboKey(mainColor, matchPids, matchColors) {
+  const mcKey = mainColor ? (mainColor.id || mainColor.name || '') : '';
+  const items = matchPids.slice().sort((a, b) => a - b).map((id) => {
+    const c = matchColors && matchColors[id];
+    return `${id}:${c ? (c.id || c.name || '') : ''}`;
+  });
+  return `${mcKey}|${items.join(',')}`;
+}
+
+function buildCandidateMatchCombos(candidateIds, mainCat, byId) {
+  const diffCat = candidateIds.filter((id) => catOf(byId.get(id)) !== mainCat);
+  const sameCat = candidateIds.filter((id) => catOf(byId.get(id)) === mainCat);
+  const ordered = diffCat.concat(sameCat);
+  const combos = [];
+  const seen = new Set();
+  const pushCombo = (arr) => {
+    if (!arr.length) return;
+    const key = arr.slice().sort((a, b) => a - b).join('_');
+    if (seen.has(key)) return;
+    seen.add(key);
+    combos.push(arr);
+  };
+  if (ordered.length === 1) {
+    pushCombo([ordered[0]]);
+    return combos;
+  }
+  for (let i = 0; i < diffCat.length && combos.length < 40; i++) {
+    const ci = catOf(byId.get(diffCat[i]));
+    for (let j = i + 1; j < diffCat.length && combos.length < 40; j++) {
+      if (catOf(byId.get(diffCat[j])) !== ci) pushCombo([diffCat[i], diffCat[j]]);
+    }
+  }
+  for (let i = 0; i < diffCat.length && combos.length < 40; i++) {
+    for (let j = 0; j < ordered.length && combos.length < 40; j++) {
+      if (diffCat[i] !== ordered[j]) pushCombo([diffCat[i], ordered[j]]);
+    }
+  }
+  for (let i = 0; i < sameCat.length && combos.length < 40; i++) {
+    for (let j = i + 1; j < sameCat.length && combos.length < 40; j++) {
+      pushCombo([sameCat[i], sameCat[j]]);
+    }
+  }
+  return combos;
+}
+
+function pickMatchColorsForCombo(matchPids, mainColor, byId, offset) {
+  const out = {};
+  matchPids.forEach((mpid, idx) => {
+    const pObj = byId.get(mpid);
+    if (!offset) {
+      out[mpid] = pickHarmoniousColor(pObj, mainColor && mainColor.name) || defaultColorOf(pObj);
+      return;
+    }
+    const opts = colorOptionsOf(pObj);
+    const inStock = opts.filter((o) => o.stock > 0);
+    const pool = inStock.length ? inStock : opts;
+    if (!pool.length) {
+      out[mpid] = null;
+      return;
+    }
+    const base = pickHarmoniousColor(pObj, mainColor && mainColor.name) || pool[0];
+    const baseIdx = Math.max(0, pool.findIndex((o) => o.id === base.id && o.name === base.name));
+    out[mpid] = pool[(baseIdx + offset + idx) % pool.length];
+  });
+  return out;
+}
+
+async function batchPairProducts({ aiConfig, targets, scope, listPids, allProducts, extLibPids, models, bundleCfg, imageMode, countPerProduct, nextCodeFn }) {
   const byId = new Map(allProducts.map((p) => [Number(p.id), p]));
   const outfitLooks = (bundleCfg && bundleCfg.outfitLooks) || {};
   const tplName = (bundleCfg && bundleCfg.bundle && bundleCfg.bundle.name) || '運動穿搭三件組';
   const rate = (bundleCfg && bundleCfg.bundle && typeof bundleCfg.bundle.rate === 'number') ? bundleCfg.bundle.rate : 0.8;
   const imgMode = (imageMode === 'flatlay' || imageMode === 'model') ? imageMode : 'both';
   const genImages = imgMode === 'both' ? ['flatlay', 'model'] : [imgMode];
+  const perProduct = Math.max(1, Math.min(MAX_PAIRS_PER_PRODUCT, Math.floor(Number(countPerProduct) || 1)));
 
   const useLiveChat = Boolean(aiConfig && aiConfig.enabled && aiConfig.apiKey && aiConfig.scenes.batch_pair && aiConfig.scenes.batch_pair.enabled);
   const useLiveFlatlay = useLiveChat && genImages.includes('flatlay') && aiConfig.scenes.img_flatlay && aiConfig.scenes.img_flatlay.enabled;
@@ -620,152 +695,214 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
       continue;
     }
 
-    const mainColor = defaultColorOf(mp);
-    let matchPids = [];
-    let matchColors = {};
-    let pairName = '';
-    let styleLabel = '';
-    let aiMode = 'rule';
-    let aiNote = '后端规则引擎按跨品类与 SKU 颜色库存匹配';
+    const allMainColors = colorOptionsOf(mp);
+    const inStockMainColors = allMainColors.filter((o) => o.stock > 0);
+    const mainColorPool = inStockMainColors.length ? inStockMainColors : (allMainColors.length ? allMainColors : [null]);
+    const combos = buildCandidateMatchCombos(candidateIds, cat, byId);
+    const usedComboKeys = new Set();
+    const usedRuleKeys = new Set();
+    const usedFullKeys = new Set();
+    const usedSummaries = [];
+    let producedForMain = 0;
 
-    // Default rule pick (used directly when not live, or as fallback if LLM returns invalid IDs)
-    const diffCat = candidateIds.filter((id) => catOf(byId.get(id)) !== cat);
-    const sameCat = candidateIds.filter((id) => catOf(byId.get(id)) === cat);
-    const rulePicked = [];
-    const seenCats = new Set();
-    for (const id of diffCat) {
-      const c = catOf(byId.get(id));
-      if (rulePicked.length < 2 && !seenCats.has(c)) {
-        rulePicked.push(id);
-        seenCats.add(c);
-      }
-    }
-    for (const id of diffCat.concat(sameCat)) {
-      if (rulePicked.length < 2 && !rulePicked.includes(id)) rulePicked.push(id);
-    }
-    matchPids = rulePicked;
-    for (const mpid of matchPids) {
-      const pObj = byId.get(mpid);
-      matchColors[mpid] = pickHarmoniousColor(pObj, mainColor && mainColor.name) || defaultColorOf(pObj);
-    }
+    for (let variantIdx = 0; variantIdx < perProduct; variantIdx++) {
+      // Priority 1: pick a fresh matchPids product combination (while rotating mainColor for variety).
+      let pickedMainColor = mainColorPool[variantIdx % mainColorPool.length];
+      let matchPids = null;
+      let matchColors = null;
 
-    if (useLiveChat) {
-      const candDesc = candidateIds.slice(0, 30).map((id) => {
-        const pObj = byId.get(id);
-        const colors = colorOptionsOf(pObj).slice(0, 6).map((c) => `${c.name}(库存${c.stock})`).join('/');
-        return `- ID:${id} | 品类:${catOf(pObj)} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 颜色:[${colors}]`;
-      }).join('\n');
-      const prompt = [
-        `主商品：ID:${mainPid}，标题:${mp.title}，品类:${cat}，颜色:${mainColor ? mainColor.name : '默认'}`,
-        `候选池（${scope === 'extended' ? '扩展搭配库' : '当前列表'}）：\n${candDesc}`,
-        '请选出最多 2 件最合适的不同商品及颜色组成套装，严格只返回 JSON 对象：',
-        '{"name":"套装名(12字内)","matchPids":[商品ID1,商品ID2],"matchColors":["颜色1","颜色2"],"styleLabel":"风格标签","reason":"简短搭配理由"}'
-      ].join('\n\n');
-      const chatRes = await callChatScene(aiConfig, 'batch_pair', prompt, '你是电商服装搭配专家，只能选择候选池中的真实 ID，只输出合法 JSON 对象。');
-      if (chatRes.ok && chatRes.mode === 'live') {
-        const parsed = extractJsonFromText(chatRes.content);
-        const validIds = parsed && Array.isArray(parsed.matchPids)
-          ? [...new Set(parsed.matchPids.map(Number).filter((id) => id !== mainPid && candidateIds.includes(id) && byId.has(id)))].slice(0, 2)
-          : [];
-        if (validIds.length) {
-          anyLiveChat = true;
-          aiMode = 'live';
-          matchPids = validIds;
-          const nextMc = {};
-          const cNames = Array.isArray(parsed.matchColors) ? parsed.matchColors : [];
-          validIds.forEach((mpid, idx) => {
-            const pObj = byId.get(mpid);
-            const hitColor = cNames[idx] ? colorOptionsOf(pObj).find((o) => o.name.includes(cNames[idx])) : null;
-            nextMc[mpid] = hitColor || pickHarmoniousColor(pObj, mainColor && mainColor.name) || defaultColorOf(pObj);
-          });
-          matchColors = nextMc;
-          if (parsed.name) pairName = String(parsed.name).slice(0, 32);
-          if (parsed.styleLabel) styleLabel = String(parsed.styleLabel).slice(0, 24);
-          aiNote = `${chatRes.model} · ${String(parsed.reason || 'LLM 智能搭配').slice(0, 80)}`;
-        } else {
-          warnings.push(`商品 #${mainPid} AI 返回ID无效，已使用规则引擎兜底`);
+      for (const combo of combos) {
+        const comboOnlyKey = combo.slice().sort((a, b) => a - b).join('_');
+        if (!usedComboKeys.has(comboOnlyKey)) {
+          matchPids = combo.slice();
+          matchColors = pickMatchColorsForCombo(matchPids, pickedMainColor, byId, 0);
+          break;
         }
-      } else {
-        warnings.push(`商品 #${mainPid} AI 对话失败（${chatRes.error || chatRes.message}），已降级为规则引擎`);
       }
-    }
 
-    const mod = pickModelForProduct(models, mp);
-    const look = resolveLookUrl(outfitLooks, [mainPid].concat(matchPids));
-    let flatlayUrl = (mainColor && mainColor.image) || mp.productImageUrl || '';
-    let modelLookUrl = (mod && mod.photo) ? mod.photo : look.url;
-    const imgNotes = [];
+      // Priority 2: all item pairs used, reuse pairs with a different mainColor.
+      if (!matchPids) {
+        for (let cShift = 0; cShift < mainColorPool.length && !matchPids; cShift++) {
+          const mc = mainColorPool[(variantIdx + cShift) % mainColorPool.length];
+          for (const combo of combos) {
+            if (!usedRuleKeys.has(buildRuleComboKey(mc, combo))) {
+              pickedMainColor = mc;
+              matchPids = combo.slice();
+              matchColors = pickMatchColorsForCombo(matchPids, mc, byId, 0);
+              break;
+            }
+          }
+        }
+      }
 
-    if (useLiveFlatlay) {
-      const itemsText = [mp].concat(matchPids.map((id) => byId.get(id))).map((pObj, idx) => {
-        const cObj = idx === 0 ? mainColor : matchColors[pObj.id];
-        return `${cObj ? cObj.name + ' ' : ''}${pObj.title}`;
-      }).join(', ');
-      const imgRes = await callImageScene(
-        aiConfig,
-        'img_flatlay',
-        `Clean minimalist e-commerce flatlay photography of an athletic casual outfit set on pure white studio background: ${itemsText}. Crisp lighting, no text, no watermark.`,
-        `flatlay_${mainPid}`
+      // Priority 3: all (mainColor, matchPids) pairs used, vary match colors.
+      if (!matchPids) {
+        const maxColorShifts = Math.max(1, ...combos.flatMap((cb) => cb.map((id) => colorOptionsOf(byId.get(id)).length || 1)));
+        outer: for (let off = 1; off < maxColorShifts; off++) {
+          for (const mc of mainColorPool) {
+            for (const combo of combos) {
+              const candColors = pickMatchColorsForCombo(combo, mc, byId, off);
+              if (!usedFullKeys.has(buildFullComboKey(mc, combo, candColors))) {
+                pickedMainColor = mc;
+                matchPids = combo.slice();
+                matchColors = candColors;
+                break outer;
+              }
+            }
+          }
+        }
+      }
+
+      if (!matchPids) {
+        warnings.push(`商品 #${mainPid} 可用不重复组合已达上限，实际生成 ${producedForMain}/${perProduct} 套`);
+        break;
+      }
+
+      let mainColor = pickedMainColor;
+      let pairName = '';
+      let styleLabel = '';
+      let aiMode = 'rule';
+      let aiNote = '后端规则引擎按跨品类与 SKU 颜色库存匹配';
+
+      if (useLiveChat) {
+        const candDesc = candidateIds.slice(0, 30).map((id) => {
+          const pObj = byId.get(id);
+          const colors = colorOptionsOf(pObj).slice(0, 6).map((c) => `${c.name}(库存${c.stock})`).join('/');
+          return `- ID:${id} | 品类:${catOf(pObj)} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 颜色:[${colors}]`;
+        }).join('\n');
+        const promptParts = [
+          `主商品：ID:${mainPid}，标题:${mp.title}，品类:${cat}，颜色:${mainColor ? mainColor.name : '默认'}`,
+          `候选池（${scope === 'extended' ? '扩展搭配库' : '当前列表'}）：\n${candDesc}`
+        ];
+        if (perProduct > 1) {
+          promptParts.push(`当前为该主商品的第 ${variantIdx + 1}/${perProduct} 套方案，请与已生成方案差异化搭配。`);
+          if (usedSummaries.length) promptParts.push(`已生成方案（请勿重复）：${usedSummaries.join('；')}`);
+        }
+        promptParts.push(
+          '请选出最多 2 件最合适的不同商品及颜色组成套装，严格只返回 JSON 对象：',
+          '{"name":"套装名(12字内)","matchPids":[商品ID1,商品ID2],"matchColors":["颜色1","颜色2"],"styleLabel":"风格标签","reason":"简短搭配理由"}'
+        );
+        const chatRes = await callChatScene(aiConfig, 'batch_pair', promptParts.join('\n\n'), '你是电商服装搭配专家，只能选择候选池中的真实 ID，只输出合法 JSON 对象。');
+        if (chatRes.ok && chatRes.mode === 'live') {
+          const parsed = extractJsonFromText(chatRes.content);
+          const validIds = parsed && Array.isArray(parsed.matchPids)
+            ? [...new Set(parsed.matchPids.map(Number).filter((id) => id !== mainPid && candidateIds.includes(id) && byId.has(id)))].slice(0, 2)
+            : [];
+          if (validIds.length) {
+            const nextMc = {};
+            const cNames = Array.isArray(parsed.matchColors) ? parsed.matchColors : [];
+            validIds.forEach((mpid, idx) => {
+              const pObj = byId.get(mpid);
+              const hitColor = cNames[idx] ? colorOptionsOf(pObj).find((o) => o.name.includes(cNames[idx])) : null;
+              nextMc[mpid] = hitColor || pickHarmoniousColor(pObj, mainColor && mainColor.name) || defaultColorOf(pObj);
+            });
+            if (!usedFullKeys.has(buildFullComboKey(mainColor, validIds, nextMc))) {
+              anyLiveChat = true;
+              aiMode = 'live';
+              matchPids = validIds;
+              matchColors = nextMc;
+              if (parsed.name) pairName = String(parsed.name).slice(0, 32);
+              if (parsed.styleLabel) styleLabel = String(parsed.styleLabel).slice(0, 24);
+              aiNote = `${chatRes.model} · ${String(parsed.reason || 'LLM 智能搭配').slice(0, 80)}`;
+            } else {
+              warnings.push(`商品 #${mainPid} 第 ${variantIdx + 1} 套 AI 返回重复组合，已使用规则引擎去重兜底`);
+            }
+          } else {
+            warnings.push(`商品 #${mainPid} 第 ${variantIdx + 1} 套 AI 返回ID无效，已使用规则引擎兜底`);
+          }
+        } else {
+          warnings.push(`商品 #${mainPid} 第 ${variantIdx + 1} 套 AI 对话失败（${chatRes.error || chatRes.message}），已降级为规则引擎`);
+        }
+      }
+
+      usedComboKeys.add(matchPids.slice().sort((a, b) => a - b).join('_'));
+      usedRuleKeys.add(buildRuleComboKey(mainColor, matchPids));
+      usedFullKeys.add(buildFullComboKey(mainColor, matchPids, matchColors));
+      usedSummaries.push(
+        `${mainColor ? mainColor.name : '默认'} + [${matchPids.map((id) => `${id}:${(matchColors[id] && matchColors[id].name) || '默认'}`).join(', ')}]`
       );
-      if (imgRes.ok && imgRes.imageUrl) {
-        flatlayUrl = imgRes.imageUrl;
-        imgNotes.push('已生成AI摆拍图');
-      } else {
-        warnings.push(`商品 #${mainPid} 摆拍图生成失败：${imgRes.error || '未知错误'}`);
-      }
-    }
 
-    if (useLiveModelLook) {
-      const itemsText = [mp].concat(matchPids.map((id) => byId.get(id))).map((pObj, idx) => {
-        const cObj = idx === 0 ? mainColor : matchColors[pObj.id];
-        return `${cObj ? cObj.name + ' ' : ''}${pObj.title}`;
-      }).join(', ');
-      const modelDesc = mod ? `${mod.region} ${mod.gender === '女' ? 'female' : 'male'} model, ${mod.ageGroup}, ${mod.bodyType}` : 'East Asian fashion model';
-      const imgRes = await callImageScene(
-        aiConfig,
-        'img_model_look',
-        `Full-body studio lookbook photo of ${modelDesc}, wearing complete coordinated outfit: ${itemsText}. Clean neutral background, natural daylight, editorial e-commerce style.`,
-        `look_${mainPid}`
-      );
-      if (imgRes.ok && imgRes.imageUrl) {
-        modelLookUrl = imgRes.imageUrl;
-        imgNotes.push('已生成AI模特图');
-      } else {
-        warnings.push(`商品 #${mainPid} 模特图生成失败：${imgRes.error || '未知错误'}`);
-      }
-    }
+      const mod = pickModelForProduct(models, mp);
+      const look = resolveLookUrl(outfitLooks, [mainPid].concat(matchPids));
+      let flatlayUrl = (mainColor && mainColor.image) || mp.productImageUrl || '';
+      let modelLookUrl = (mod && mod.photo) ? mod.photo : look.url;
+      const imgNotes = [];
+      const imgSuffix = perProduct > 1 ? `_v${variantIdx + 1}` : '';
 
-    if (imgNotes.length) aiNote += ` · ${imgNotes.join(' / ')}`;
-    const colorLabel = (mainColor ? mainColor.name : '') + (matchPids.length ? ' × ' + matchPids.map((id) => (matchColors[id] ? matchColors[id].name : '')).filter(Boolean).join('/') : '');
-    const record = {
-      id: `ps_${mainPid}_${mainColor ? mainColor.id + '_' : ''}${matchPids.join('_')}_${Date.now().toString(36).slice(-4)}${crypto.randomBytes(2).toString('hex')}`,
-      code: nextCodeFn(),
-      auditStatus: 'pending',
-      mainPid,
-      mainColor,
-      matchPids,
-      matchColors,
-      name: pairName || `${mp.title.slice(0, 8)}${mainColor ? '·' + mainColor.name : ''} ${aiMode === 'live' ? 'AI搭配' : '智能搭配'}`,
-      tplName,
-      rate,
-      source: aiMode === 'live' ? 'ai' : 'rule',
-      genImages,
-      flatlayUrl,
-      modelLookUrl,
-      matchedModel: mod ? { code: mod.code, name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
-      styleLabel: styleLabel || ((scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色')),
-      enabled: true,
-      isLive: false,
-      isMock: mp.isMock !== false && aiMode !== 'live',
-      aiMode,
-      aiNote
-    };
-    created.push(record);
+      if (useLiveFlatlay) {
+        const itemsText = [mp].concat(matchPids.map((id) => byId.get(id))).map((pObj, idx) => {
+          const cObj = idx === 0 ? mainColor : matchColors[pObj.id];
+          return `${cObj ? cObj.name + ' ' : ''}${pObj.title}`;
+        }).join(', ');
+        const imgRes = await callImageScene(
+          aiConfig,
+          'img_flatlay',
+          `Clean minimalist e-commerce flatlay photography of an athletic casual outfit set on pure white studio background: ${itemsText}. Crisp lighting, no text, no watermark.`,
+          `flatlay_${mainPid}${imgSuffix}`
+        );
+        if (imgRes.ok && imgRes.imageUrl) {
+          flatlayUrl = imgRes.imageUrl;
+          imgNotes.push('已生成AI摆拍图');
+        } else {
+          warnings.push(`商品 #${mainPid} 第 ${variantIdx + 1} 套摆拍图生成失败：${imgRes.error || '未知错误'}`);
+        }
+      }
+
+      if (useLiveModelLook) {
+        const itemsText = [mp].concat(matchPids.map((id) => byId.get(id))).map((pObj, idx) => {
+          const cObj = idx === 0 ? mainColor : matchColors[pObj.id];
+          return `${cObj ? cObj.name + ' ' : ''}${pObj.title}`;
+        }).join(', ');
+        const modelDesc = mod ? `${mod.region} ${mod.gender === '女' ? 'female' : 'male'} model, ${mod.ageGroup}, ${mod.bodyType}` : 'East Asian fashion model';
+        const imgRes = await callImageScene(
+          aiConfig,
+          'img_model_look',
+          `Full-body studio lookbook photo of ${modelDesc}, wearing complete coordinated outfit: ${itemsText}. Clean neutral background, natural daylight, editorial e-commerce style.`,
+          `look_${mainPid}${imgSuffix}`
+        );
+        if (imgRes.ok && imgRes.imageUrl) {
+          modelLookUrl = imgRes.imageUrl;
+          imgNotes.push('已生成AI模特图');
+        } else {
+          warnings.push(`商品 #${mainPid} 第 ${variantIdx + 1} 套模特图生成失败：${imgRes.error || '未知错误'}`);
+        }
+      }
+
+      if (imgNotes.length) aiNote += ` · ${imgNotes.join(' / ')}`;
+      const colorLabel = (mainColor ? mainColor.name : '') + (matchPids.length ? ' × ' + matchPids.map((id) => (matchColors[id] ? matchColors[id].name : '')).filter(Boolean).join('/') : '');
+      const defaultName = `${mp.title.slice(0, 8)}${mainColor ? '·' + mainColor.name : ''} ${aiMode === 'live' ? 'AI搭配' : '智能搭配'}${perProduct > 1 ? ` 方案${variantIdx + 1}` : ''}`;
+      const record = {
+        id: `ps_${mainPid}_${mainColor ? mainColor.id + '_' : ''}${matchPids.join('_')}_${Date.now().toString(36).slice(-4)}${crypto.randomBytes(2).toString('hex')}`,
+        code: nextCodeFn(),
+        auditStatus: 'pending',
+        mainPid,
+        mainColor,
+        matchPids,
+        matchColors,
+        name: pairName || defaultName,
+        tplName,
+        rate,
+        source: aiMode === 'live' ? 'ai' : 'rule',
+        genImages,
+        flatlayUrl,
+        modelLookUrl,
+        matchedModel: mod ? { code: mod.code, name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
+        styleLabel: styleLabel || ((scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色')),
+        enabled: true,
+        isLive: false,
+        isMock: mp.isMock !== false && aiMode !== 'live',
+        aiMode,
+        aiNote
+      };
+      created.push(record);
+      producedForMain++;
+    }
   }
 
   return {
     ok: true,
     mode: anyLiveChat ? 'live' : 'rule',
+    countPerProduct: perProduct,
     created,
     warnings,
     notice: anyLiveChat
