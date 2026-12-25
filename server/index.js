@@ -423,14 +423,21 @@ async function handleApi(req, res, urlObj) {
           db.updateAiRelayConfig({ lastTestedAt: db.nowIso(), lastTestStatus: `失败: ${msg}` });
           return sendJson(res, 200, { ok: false, latencyMs, error: String(msg), aiConfig: db.getAiRelayConfig(false) });
         }
-        const list = Array.isArray(json && json.data) ? json.data.map((m) => m.id).filter(Boolean).sort().slice(0, 200) : [];
+        const rawList = Array.isArray(json && json.data)
+          ? json.data
+          : (Array.isArray(json && json.models) ? json.models : (Array.isArray(json) ? json : []));
+        const modelCatalog = ai.buildModelCatalog(rawList, 2000);
+        const list = modelCatalog.map((m) => m.id);
+        const modelsByType = ai.groupModelsByType(modelCatalog);
+        const statusMsg = `连接成功 · 共 ${list.length} 个模型（文本 ${modelsByType.chat.length} / 图像 ${modelsByType.image.length} / 其他 ${modelsByType.other.length}，${latencyMs}ms）`;
         const updated = db.updateAiRelayConfig({
           availableModels: list,
+          availableModelMeta: modelCatalog,
           lastTestedAt: db.nowIso(),
-          lastTestStatus: `连接成功 · 获取 ${list.length} 个模型 (${latencyMs}ms)`
+          lastTestStatus: statusMsg
         });
-        db.addSyncLog('测试AI中转站', 'live', baseUrl, list.length, 'ok', `耗时 ${latencyMs}ms，可用模型 ${list.length} 个`);
-        return sendJson(res, 200, { ok: true, latencyMs, models: list, aiConfig: updated });
+        db.addSyncLog('测试AI中转站', 'live', baseUrl, list.length, 'ok', `耗时 ${latencyMs}ms，文本 ${modelsByType.chat.length} · 图像 ${modelsByType.image.length} · 其他 ${modelsByType.other.length}`);
+        return sendJson(res, 200, { ok: true, latencyMs, models: list, modelCatalog, modelsByType, aiConfig: updated });
       } catch (err) {
         clearTimeout(timer);
         const latencyMs = Date.now() - t0;

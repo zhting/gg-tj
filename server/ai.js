@@ -776,6 +776,120 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
   };
 }
 
+const OTHER_MODEL_RULES = [
+  { subType: 'rerank', subLabel: '重排', re: /(?:^|[\/_-])(?:bge-)?rerank(?:er)?(?:$|[\/_.-])/i },
+  { subType: 'embedding', subLabel: '向量嵌入', re: /(?:^|[\/_-])(?:text-)?embed(?:ding|der)?s?(?:$|[\/_.-])|(?:^|[\/_-])(?:bge|gte|e5|voyage|jina-embed)(?:$|[\/_.-])/i },
+  { subType: 'video', subLabel: '视频生成', re: /(?:^|[\/_-])(?:sora|veo|kling|runway|pika|luma|hailuo|cogvideo|hunyuan-video|seedance|vidu|wan\d.*(?:t2v|i2v|video)|video-gen|text-to-video|image-to-video)(?:$|[\/_.-])/i },
+  { subType: 'audio', subLabel: '语音/音频', re: /(?:^|[\/_-])(?:whisper|tts|elevenlabs|playht|cosyvoice|suno|udio|asr|speech|transcribe|audio)(?:$|[\/_.-])|gpt-4o.*(?:audio|transcribe|tts|realtime)/i },
+  { subType: 'moderation', subLabel: '内容风控', re: /(?:^|[\/_-])(?:omni-)?moderation(?:$|[\/_.-])|llama-guard|shieldgemma/i }
+];
+
+const IMAGE_MODEL_RE = /(?:^|[\/_-])(?:gpt-image|chatgpt-image|dall-?e|imagen|flux|stable-diffusion|sdxl|sd-?3|sd-turbo|sd-lightning|midjourney|mj[_-]|ideogram|recraft|seedream|kolors|cogview|wanx|qwen-image|z-image|hidream|kandinsky|playground-v|aura-flow|nano-banana|bria|jimeng|img-?gen|text-to-image|t2i|image-gen(?:eration)?|image-edit|kontext)(?:$|[\/_.-])|grok.*image|gemini.*image|hunyuan.*image|step-.*image|janus.*image|doubao-seedream/i;
+
+const CHAT_MODEL_RE = /(?:^|[\/_-])(?:gpt-|chatgpt-|o[134](?:$|[\/_.-])|claude|gemini|deepseek|qwen|qwq|glm|chatglm|llama|mistral|mixtral|gemma|yi-|moonshot|kimi|doubao|abab|minimax|ernie|hunyuan|spark|baichuan|step-|command-|grok|sonar|phi-|jamba|nova-|codestral|devstral|pixtral|coder|sonnet|opus|haiku|flash|instruct|chat|reasoning)/i;
+
+function classifyModel(rawItem) {
+  const isObj = rawItem && typeof rawItem === 'object';
+  const id = String(isObj ? (rawItem.id || rawItem.name || rawItem.model || '') : (rawItem || '')).trim();
+  const ownedBy = isObj ? String(rawItem.owned_by || rawItem.ownedBy || rawItem.provider || '').trim() : '';
+
+  if (!id) return null;
+
+  // Preserve previously classified compact meta entries if passed back
+  if (isObj && (rawItem.type === 'chat' || rawItem.type === 'image' || rawItem.type === 'other') && rawItem.subLabel && !rawItem.supported_endpoint_types && !rawItem.architecture) {
+    return {
+      id,
+      type: rawItem.type,
+      subType: String(rawItem.subType || rawItem.type),
+      subLabel: String(rawItem.subLabel),
+      ownedBy
+    };
+  }
+
+  // 1. Check explicit relay metadata (OneAPI/NewAPI supported_endpoint_types, OpenRouter architecture/modalities, type/task/capabilities)
+  const endpoints = isObj && Array.isArray(rawItem.supported_endpoint_types)
+    ? rawItem.supported_endpoint_types.map((x) => String(x || '').toLowerCase())
+    : [];
+  const rawType = isObj ? String(rawItem.type || rawItem.task || rawItem.category || '').toLowerCase() : '';
+  const archModality = isObj && rawItem.architecture && typeof rawItem.architecture.modality === 'string'
+    ? rawItem.architecture.modality.toLowerCase()
+    : '';
+  const outputMods = isObj && Array.isArray(rawItem.output_modalities)
+    ? rawItem.output_modalities.map((x) => String(x || '').toLowerCase())
+    : (isObj && rawItem.architecture && Array.isArray(rawItem.architecture.output_modalities)
+      ? rawItem.architecture.output_modalities.map((x) => String(x || '').toLowerCase())
+      : (archModality.includes('->') ? archModality.split('->')[1].split('+').map((s) => s.trim()) : []));
+  const caps = isObj && rawItem.capabilities && typeof rawItem.capabilities === 'object' ? rawItem.capabilities : null;
+
+  if (endpoints.some((e) => e.includes('embed')) || /embedding/.test(rawType)) {
+    return { id, type: 'other', subType: 'embedding', subLabel: '向量嵌入', ownedBy };
+  }
+  if (endpoints.some((e) => e.includes('rerank')) || /rerank/.test(rawType)) {
+    return { id, type: 'other', subType: 'rerank', subLabel: '重排', ownedBy };
+  }
+  if (/video|t2v|i2v/.test(rawType) || (outputMods.includes('video') && !outputMods.includes('text'))) {
+    return { id, type: 'other', subType: 'video', subLabel: '视频生成', ownedBy };
+  }
+  if (/audio|tts|stt|whisper|speech|transcri/.test(rawType) || endpoints.some((e) => e.includes('audio') || e.includes('tts') || e.includes('transcri'))) {
+    return { id, type: 'other', subType: 'audio', subLabel: '语音/音频', ownedBy };
+  }
+  if (/moderation/.test(rawType) || endpoints.some((e) => e.includes('moderation'))) {
+    return { id, type: 'other', subType: 'moderation', subLabel: '内容风控', ownedBy };
+  }
+
+  const metaSaysImage =
+    endpoints.some((e) => e.includes('image') || e.includes('dalle') || e.includes('midjourney') || e === 'mj') ||
+    /image[_-]?gen|text[_-]?to[_-]?image|t2i|dalle|diffusion/.test(rawType) ||
+    outputMods.includes('image') ||
+    Boolean(caps && (caps.image_generation || caps.imageGeneration));
+
+  if (metaSaysImage) {
+    return { id, type: 'image', subType: 'image', subLabel: '图像生成', ownedBy };
+  }
+
+  // 2. Check model ID patterns (non-chat/non-image first, then image, then chat)
+  for (const rule of OTHER_MODEL_RULES) {
+    if (rule.re.test(id)) {
+      return { id, type: 'other', subType: rule.subType, subLabel: rule.subLabel, ownedBy };
+    }
+  }
+  if (IMAGE_MODEL_RE.test(id)) {
+    return { id, type: 'image', subType: 'image', subLabel: '图像生成', ownedBy };
+  }
+  if (
+    endpoints.some((e) => ['openai', 'openai-response', 'anthropic', 'gemini', 'chat'].includes(e)) ||
+    /chat|completion|text|llm|language/.test(rawType) ||
+    CHAT_MODEL_RE.test(id)
+  ) {
+    return { id, type: 'chat', subType: 'chat', subLabel: '文本对话', ownedBy };
+  }
+
+  return { id, type: 'other', subType: 'unknown', subLabel: '未分类', ownedBy };
+}
+
+function buildModelCatalog(rawItems, maxItems = 2000) {
+  const arr = Array.isArray(rawItems) ? rawItems : [];
+  const seen = new Map();
+  for (const item of arr) {
+    const entry = classifyModel(item);
+    if (!entry) continue;
+    if (!seen.has(entry.id)) seen.set(entry.id, entry);
+  }
+  return Array.from(seen.values())
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .slice(0, maxItems);
+}
+
+function groupModelsByType(catalog) {
+  const out = { chat: [], image: [], other: [] };
+  for (const m of (Array.isArray(catalog) ? catalog : [])) {
+    if (m.type === 'image') out.image.push(m.id);
+    else if (m.type === 'chat') out.chat.push(m.id);
+    else out.other.push(m.id);
+  }
+  return out;
+}
+
 module.exports = {
   GENERATED_DIR,
   colorOptionsOf,
@@ -792,5 +906,8 @@ module.exports = {
   pickModelForProduct,
   recommendPlans,
   generateModelProfile,
-  batchPairProducts
+  batchPairProducts,
+  classifyModel,
+  buildModelCatalog,
+  groupModelsByType
 };
