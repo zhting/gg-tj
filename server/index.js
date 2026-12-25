@@ -155,6 +155,10 @@ function buildShopBootstrapPayload(visitorId) {
       minPrice: p.minPrice,
       maxPrice: p.maxPrice,
       status: p.status,
+      isNew: Boolean(p.isNew),
+      gender: p.gender != null ? Number(p.gender) : 0,
+      tags: p.tags || '',
+      organize: p.organize || '',
       catPath: p.catPath,
       brand: p.brand,
       paramRows: p.paramRows,
@@ -178,7 +182,9 @@ function buildShopBootstrapPayload(visitorId) {
       }))
     };
   });
-  const pairedSets = db.listPairedSets().filter((r) => r.auditStatus === 'approved' && r.enabled);
+  const pairedSets = db.listPairedSets()
+    .filter((r) => r.auditStatus === 'approved' && r.enabled)
+    .sort((a, b) => (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0));
   return {
     serverTime: db.nowIso(),
     products: publicProducts,
