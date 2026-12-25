@@ -528,22 +528,9 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 /* ==========================================================
    獨立演示場景切換欄 & 多商品服裝搭配擴展
    ========================================================== */
-.demo-bar { background: #1e2433; color: #fff; padding: 8px 10px; font-size: 12px; }
-.demo-bar .db-top { display: flex; align-items: center; gap: 6px; }
-.demo-bar .db-tabs { flex: 1; display: flex; background: rgba(255,255,255,.1); border-radius: 6px; padding: 2px; gap: 2px; }
-.demo-bar .db-tab { flex: 1; text-align: center; padding: 5px 4px; border-radius: 5px; font-size: 12px; color: rgba(255,255,255,.78); cursor: pointer; white-space: nowrap; transition: all .15s; }
-.demo-bar .db-tab.on { background: var(--pink-grad); color: #fff; font-weight: bold; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
-.demo-bar .db-reset { flex-shrink: 0; background: rgba(255,255,255,.14); color: #fff; border-radius: 5px; padding: 5px 8px; font-size: 11px; cursor: pointer; }
-.demo-bar .db-desc { margin-top: 6px; font-size: 11px; color: rgba(255,255,255,.82); line-height: 1.45; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.demo-bar .db-admin { flex-shrink: 0; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.26); color: #fff; border-radius: 5px; padding: 3px 8px; font-size: 11px; white-space: nowrap; }
-.demo-bar .db-subs { display: flex; gap: 6px; margin-top: 6px; }
-.demo-bar .db-sub { flex: 1; text-align: center; padding: 4px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,.22); color: rgba(255,255,255,.85); font-size: 11px; cursor: pointer; }
-.demo-bar .db-sub.on { background: rgba(253,32,88,.22); border-color: #ff6b8b; color: #fff; font-weight: bold; }
-
-.home-demo-entry { background: #1e2433; color: #fff; padding: 6px 10px; display: flex; align-items: center; gap: 6px; font-size: 11px; }
-.home-demo-entry .lbl { color: #ff85a1; font-weight: bold; flex-shrink: 0; }
-.home-demo-entry a { flex: 1; text-align: center; background: rgba(255,255,255,.12); color: #fff; padding: 4px 6px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
-.home-demo-entry a.on { background: var(--pink-grad); font-weight: bold; }
+/* 推薦卡片快捷加購 */
+.rc-foot { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 2px; }
+.rc-add { flex-shrink: 0; background: var(--pink-grad); color: #fff; border: 0; border-radius: 6px; padding: 2px 7px; font-size: 11px; line-height: 1.5; cursor: pointer; }
 
 /* 購物車商品類別標籤與服裝搭配掛載 */
 .ct-item-wrap { border-bottom: 1px solid #f5f5f5; padding-bottom: 10px; margin-bottom: 10px; }
