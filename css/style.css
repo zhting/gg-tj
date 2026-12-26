@@ -564,6 +564,8 @@ i.q { font-style: normal; display: inline-flex; align-items: center; justify-con
 .bd-card.attached::before { content: ""; position: absolute; top: -7px; left: 32px; width: 12px; height: 12px; background: #FFF0F4; border-left: 1.5px solid #ff9eb5; border-top: 1.5px solid #ff9eb5; transform: rotate(45deg); z-index: 1; }
 .bd-card.attached .bd-hd { border-radius: 7px 7px 0 0; }
 .bd-subhd { background: #fff8fa; border-bottom: 1px dashed #ffd6e0; padding: 5px 10px; font-size: 11px; color: #555; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.bd-subhd > .ellipsis { flex: 1; min-width: 0; }
+.bd-subhd > span:last-child:not(.ellipsis) { flex-shrink: 0; color: #888; max-width: 44%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bd-subhd b { color: #222; }
 .bd-subhd a { color: var(--pink); font-weight: bold; cursor: pointer; flex-shrink: 0; }
 .ct-filter-tip { margin: 4px 0 10px; background: #f8f9fa; border: 1px dashed #ddd; border-radius: 6px; padding: 8px 10px; font-size: 12px; color: #666; text-align: center; }

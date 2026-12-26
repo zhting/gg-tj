@@ -89,6 +89,7 @@
     undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>',
     plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
     save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
     puzzle: '<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>'
   };
   function ico(name, cls) {
@@ -656,7 +657,13 @@
   function persistModel(rec, isUpdate) {
     saveModels();
     if (!HAS_API || !rec) return;
-    API.saveModel(rec, !!isUpdate).catch(function (err) { apiFailToast('保存模特', err); });
+    API.saveModel(rec, !!isUpdate).then(function (res) {
+      if (res && typeof res.photo === 'string' && res.photo !== rec.photo) {
+        rec.photo = res.photo;
+        saveModels();
+        render();
+      }
+    }).catch(function (err) { apiFailToast('保存模特', err); });
   }
   function removeModelApi(id) {
     saveModels();
@@ -2692,11 +2699,17 @@
       (list.length
         ? '<div class="model-grid">' +
             list.map(function (m) {
+              var hasPhoto = !!(m.photo && String(m.photo).trim());
               return '<div class="model-card' + (m.enabled ? '' : ' is-off') + '">' +
-                '<div class="model-photo" data-act="zoom-look" data-url="' + esc(m.photo) + '" data-key="' + esc(m.code + ' · ' + m.name) + '">' +
-                  '<img src="' + esc(m.photo) + '" alt="' + esc(m.name) + '">' +
-                  '<span class="mp-code">' + esc(m.code) + '</span>' +
-                '</div>' +
+                (hasPhoto
+                  ? '<div class="model-photo" data-act="zoom-look" data-url="' + esc(m.photo) + '" data-key="' + esc(m.code + ' · ' + m.name) + '">' +
+                      '<img src="' + esc(m.photo) + '" alt="' + esc(m.name) + '">' +
+                      '<span class="mp-code">' + esc(m.code) + '</span>' +
+                    '</div>'
+                  : '<div class="model-photo is-empty" data-act="edit-model" data-id="' + esc(m.id) + '" title="未上传参考形象图，点击编辑可上传">' +
+                      '<div class="mp-empty">' + ico('users', 'lg') + '<span>无参考图</span></div>' +
+                      '<span class="mp-code">' + esc(m.code) + '</span>' +
+                    '</div>') +
                 '<div class="model-body">' +
                   '<div class="model-hd">' +
                     '<div class="model-title">' +
@@ -2726,12 +2739,118 @@
     '</div>';
   }
 
+  function isPresetOutfitLookUrl(url) {
+    return /(?:^|\/)image\/outfits\//i.test(String(url || '').trim());
+  }
+
+  function renderModelHeaderAvatarHtml(photoUrl) {
+    var u = String(photoUrl || '').trim();
+    return u ? '<img id="md_photo_preview" src="' + esc(u) + '" alt="参考形象图">' : ico('users', 'lg');
+  }
+
+  function renderModelPhotoUploadInner(photoUrl, metaLabel) {
+    var u = String(photoUrl || '').trim();
+    if (!u) {
+      return '<div class="md-upload-empty" data-act="md-photo-pick">' +
+        '<div class="md-upload-empty-l">' +
+          '<span class="md-upload-ico">' + ico('upload') + '</span>' +
+          '<div style="min-width:0">' +
+            '<div class="md-upload-t">点击或拖拽上传参考形象图</div>' +
+            '<div class="md-upload-s">非必选 · 支持 JPG / PNG / WebP（AI 生图时将作为人物形象参考）</div>' +
+          '</div>' +
+        '</div>' +
+        '<span class="btn btn-ghost btn-xs">选择图片</span>' +
+      '</div>';
+    }
+    var subText = metaLabel || (/^data:image\//i.test(u) ? '待保存的新上传参考图' : '已保存的参考形象图');
+    return '<div class="md-upload-thumb" data-act="zoom-look" data-url="' + esc(u) + '" data-key="模特参考形象图" title="点击放大查看">' +
+        '<img src="' + esc(u) + '" alt="参考形象图">' +
+      '</div>' +
+      '<div class="md-upload-info">' +
+        '<div>' +
+          '<div class="md-upload-t">' + esc(subText) + '</div>' +
+          '<div class="md-upload-s">非必选 · 可随时上传替换或移除</div>' +
+        '</div>' +
+        '<div class="md-upload-acts">' +
+          '<button type="button" class="btn btn-ghost btn-xs" data-act="md-photo-pick">' + ico('upload', 'sm') + ' 更换参考图</button>' +
+          '<button type="button" class="btn btn-subtle is-danger btn-xs" data-act="md-photo-clear">' + ico('trash', 'sm') + ' 移除</button>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function updateModelPhotoUi(photoUrl, metaLabel) {
+    var u = String(photoUrl || '').trim();
+    var hiddenInp = document.getElementById('md_photo');
+    if (hiddenInp) hiddenInp.value = u;
+    var hdrBox = document.getElementById('md_photo_preview_box');
+    if (hdrBox) hdrBox.innerHTML = renderModelHeaderAvatarHtml(u);
+    var zone = document.getElementById('md_photo_upload_zone');
+    if (zone) {
+      zone.classList.toggle('has-photo', !!u);
+      zone.innerHTML = renderModelPhotoUploadInner(u, metaLabel);
+    }
+  }
+
+  function handleModelPhotoFile(file) {
+    if (!file) return;
+    if (!/^image\//i.test(file.type || '')) {
+      toast('请选择图片文件（JPG / PNG / WebP / GIF）');
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      toast('图片大小不能超过 12MB');
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      var rawDataUrl = String(reader.result || '');
+      if (!rawDataUrl) return;
+      // Gently resize very large images client-side so upload stays fast & crisp
+      if (file.size > 1.5 * 1024 * 1024 && !/image\/gif/i.test(file.type || '')) {
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var maxSide = 1600;
+            var w = img.naturalWidth || img.width;
+            var h = img.naturalHeight || img.height;
+            if (w > maxSide || h > maxSide) {
+              var scale = maxSide / Math.max(w, h);
+              w = Math.round(w * scale);
+              h = Math.round(h * scale);
+            }
+            var canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            var ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            var compressed = canvas.toDataURL('image/jpeg', 0.88);
+            updateModelPhotoUi(compressed, file.name);
+            toast('已上传预览「' + file.name + '」，点击「保存档案」生效');
+          } catch (err) {
+            updateModelPhotoUi(rawDataUrl, file.name);
+            toast('已上传预览「' + file.name + '」，点击「保存档案」生效');
+          }
+        };
+        img.onerror = function () {
+          updateModelPhotoUi(rawDataUrl, file.name);
+          toast('已上传预览「' + file.name + '」，点击「保存档案」生效');
+        };
+        img.src = rawDataUrl;
+      } else {
+        updateModelPhotoUi(rawDataUrl, file.name);
+        toast('已上传预览「' + file.name + '」，点击「保存档案」生效');
+      }
+    };
+    reader.onerror = function () { toast('读取图片文件失败，请重试'); };
+    reader.readAsDataURL(file);
+  }
+
   function openModelModal(modelId) {
     var m = modelId ? ST.models.filter(function (x) { return x.id === modelId; })[0] : null;
     var isEdit = !!m;
     var cur = m || {
       id: '', code: nextModelCode(), name: '',
-      photo: '../image/outfits/outfit_249800_250105_250151.jpg',
+      photo: '',
       region: '台湾', gender: '女', ageGroup: '25-34岁',
       occupation: '金融/白领', heightRange: '163-169cm (标准女)',
       height: 166, weight: 52, size: 'M / 37',
@@ -2739,16 +2858,15 @@
       interests: ['咖啡探店', '健身瑜伽'],
       styles: ['百搭通勤'], seasons: ['春', '秋'], enabled: true
     };
-    var lookOpts = Object.keys(ST.outfitLooks || {}).map(function (k) {
-      return { label: k, url: ST.outfitLooks[k] };
-    });
+    // 编辑器中不预填系统旧版默认参考形象图，仅回显自定义上传或 AI 生成的参考图
+    var initialPhoto = (cur.photo && !isPresetOutfitLookUrl(cur.photo)) ? String(cur.photo).trim() : '';
 
     openDrawer(
       '<div class="drawer-hd"><h3>' + (isEdit ? '编辑模特 · ' + esc(cur.code) : '新增模特档案') + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
       '<div class="drawer-bd stack" style="gap:12px">' +
         '<div class="sel-main-bar">' +
           '<div class="sel-main-bar-l">' +
-            '<img id="md_photo_preview" src="' + esc(cur.photo) + '" alt="" style="width:42px;height:54px">' +
+            '<div class="md-hdr-avatar" id="md_photo_preview_box">' + renderModelHeaderAvatarHtml(initialPhoto) + '</div>' +
             '<div style="min-width:0">' +
               '<div class="mc-t">AI 生成模特画像 <span id="md_ai_badge"></span></div>' +
               '<div class="mc-s">按当前所选地区、性别、年龄与职业自动补全档案</div>' +
@@ -2757,6 +2875,8 @@
           '<button type="button" class="btn btn-ai btn-xs" data-act="ai-gen-model">' + ico('sparkles', 'sm') + ' AI 生成</button>' +
         '</div>' +
         '<input type="hidden" id="md_id" value="' + esc(cur.id) + '">' +
+        '<input type="hidden" id="md_photo" value="' + esc(initialPhoto) + '">' +
+        '<input type="file" id="md_photo_file" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">' +
         '<div class="form-grid-2">' +
           '<div class="field"><label>模特名称</label><input class="inp" id="md_name" placeholder="如：台北通勤女模 · Annie" value="' + esc(cur.name) + '"></div>' +
           '<div class="field"><label>地区 / 市场</label><select class="sel" id="md_region">' +
@@ -2791,9 +2911,12 @@
           '</div>' +
           '<div class="field"><label>常穿尺码</label><input class="inp" id="md_size" value="' + esc(cur.size) + '" placeholder="M / 37"></div>' +
         '</div>' +
-        '<div class="field"><label>参考形象图</label><select class="sel" id="md_photo">' +
-          lookOpts.map(function (lo) { return '<option value="' + esc(lo.url) + '"' + (cur.photo === lo.url ? ' selected' : '') + '>' + esc(lo.label) + '</option>'; }).join('') +
-        '</select></div>' +
+        '<div class="field">' +
+          '<label>参考形象图 <span style="font-weight:400;color:var(--ink-3)">（选填）</span></label>' +
+          '<div class="md-upload-zone' + (initialPhoto ? ' has-photo' : '') + '" id="md_photo_upload_zone">' +
+            renderModelPhotoUploadInner(initialPhoto, '') +
+          '</div>' +
+        '</div>' +
         '<div class="field"><label>兴趣偏好</label><div class="pill-checks">' +
           MODEL_INTERESTS.map(function (it) {
             var chk = (cur.interests || []).indexOf(it) > -1;
@@ -4339,7 +4462,8 @@
           group: '模特档案',
           title: m.code + ' · ' + m.name,
           sub: (m.region || '台湾') + ' · ' + m.gender + ' · ' + m.ageGroup,
-          img: m.photo,
+          img: m.photo || '',
+          ico: 'users',
           run: function () { ST.nav = 'models'; render(); openModelModal(m.id); }
         });
       });
@@ -5847,10 +5971,8 @@
           if (prof.weight) document.getElementById('md_w').value = prof.weight;
           if (prof.size) document.getElementById('md_size').value = prof.size;
           if (prof.tier) document.getElementById('md_tier').value = prof.tier;
-          if (prof.photo) {
-            document.getElementById('md_photo').value = prof.photo;
-            var prv = document.getElementById('md_photo_preview');
-            if (prv) prv.src = prof.photo;
+          if (prof.photo && !isPresetOutfitLookUrl(prof.photo)) {
+            updateModelPhotoUi(prof.photo, 'AI 生成参考形象图');
           }
           if (Array.isArray(prof.interests)) {
             Array.prototype.slice.call(document.querySelectorAll('input[name="md_interests"]')).forEach(function (c) {
@@ -5896,6 +6018,14 @@
         }
         toast('当前为离线模式，无法调用后端生成服务');
         break;
+      case 'md-photo-pick':
+        var mdFileInp = document.getElementById('md_photo_file');
+        if (mdFileInp) mdFileInp.click();
+        break;
+      case 'md-photo-clear':
+        updateModelPhotoUi('', '');
+        toast('已移除参考形象图');
+        break;
       case 'save-model':
         var mdId = document.getElementById('md_id').value;
         var mdName = document.getElementById('md_name').value.trim();
@@ -5903,6 +6033,7 @@
         var mdInterests = Array.prototype.slice.call(document.querySelectorAll('input[name="md_interests"]:checked')).map(function (c) { return c.value; });
         var mdStyles = Array.prototype.slice.call(document.querySelectorAll('input[name="md_styles"]:checked')).map(function (c) { return c.value; });
         var mdSeasons = Array.prototype.slice.call(document.querySelectorAll('input[name="md_seasons"]:checked')).map(function (c) { return c.value; });
+        var mdPhotoEl = document.getElementById('md_photo');
         var mdPayload = {
           name: mdName,
           region: document.getElementById('md_region').value,
@@ -5915,7 +6046,7 @@
           weight: +document.getElementById('md_w').value || 55,
           size: document.getElementById('md_size').value,
           tier: document.getElementById('md_tier').value,
-          photo: document.getElementById('md_photo').value.trim() || '../image/outfits/outfit_249800_250105_250151.jpg',
+          photo: mdPhotoEl ? mdPhotoEl.value.trim() : '',
           interests: mdInterests.length ? mdInterests : ['咖啡探店'],
           styles: mdStyles.length ? mdStyles : ['日常休闲'],
           seasons: mdSeasons.length ? mdSeasons : ['秋']
@@ -6852,9 +6983,10 @@
       render();
       return;
     }
-    if (t.id === 'md_photo') {
-      var mpv = document.getElementById('md_photo_preview');
-      if (mpv) mpv.src = t.value;
+    if (t.id === 'md_photo_file') {
+      var pickedPhoto = t.files && t.files[0];
+      if (pickedPhoto) handleModelPhotoFile(pickedPhoto);
+      t.value = '';
       return;
     }
     if (t.hasAttribute('data-model-filter')) {
@@ -7035,6 +7167,27 @@
       };
       reader.readAsDataURL(file);
     }
+  });
+
+  /* ---------- 模特参考形象图拖拽上传 ---------- */
+  document.addEventListener('dragover', function (e) {
+    var zone = e.target && e.target.closest ? e.target.closest('#md_photo_upload_zone') : null;
+    if (!zone) return;
+    e.preventDefault();
+    zone.classList.add('is-dragover');
+  });
+  document.addEventListener('dragleave', function (e) {
+    var zone = e.target && e.target.closest ? e.target.closest('#md_photo_upload_zone') : null;
+    if (!zone) return;
+    if (!zone.contains(e.relatedTarget)) zone.classList.remove('is-dragover');
+  });
+  document.addEventListener('drop', function (e) {
+    var zone = e.target && e.target.closest ? e.target.closest('#md_photo_upload_zone') : null;
+    if (!zone) return;
+    e.preventDefault();
+    zone.classList.remove('is-dragover');
+    var file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) handleModelPhotoFile(file);
   });
 
   /* ---------- 全局键盘快捷键系统 ---------- */

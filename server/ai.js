@@ -53,6 +53,12 @@ function saveBase64Image(b64Data, prefix = 'img') {
   const hintMime = m ? m[1] : '';
   const clean = m ? m[2] : raw.replace(/^data:image\/[^;]+;base64,/, '');
   const buf = Buffer.from(clean, 'base64');
+  if (!buf || buf.length < 32) {
+    throw new Error('上传的图片无效或为空');
+  }
+  if (buf.length > MAX_REF_IMAGE_BYTES) {
+    throw new Error(`上传的图片超过 ${Math.round(MAX_REF_IMAGE_BYTES / 1024 / 1024)}MB 限制`);
+  }
   return saveImageBuffer(buf, prefix, hintMime);
 }
 
@@ -1146,7 +1152,7 @@ async function generateModelProfile({ aiConfig, input, existingModels }) {
     interests: occupation === '户外运动从业者' ? ['露营徒步', '摄影旅行'] : (occupation === '学生/校园' ? ['街头潮流', '城市骑行'] : (gender === '女' ? ['健身瑜伽', '咖啡探店'] : ['城市骑行', '差旅出行'])),
     styles: occupation === '户外运动从业者' ? ['户外机能', '运动街头'] : (occupation === '学生/校园' ? ['运动街头', '轻运动'] : ['百搭通勤', '商务休闲']),
     seasons: ['春', '秋'],
-    photo: (existingModels && existingModels.find((m) => m.gender === gender && m.photo)?.photo) || ''
+    photo: ''
   };
 
   let mode = 'rule';
@@ -1985,6 +1991,7 @@ module.exports = {
   resolveOutfitGender,
   extractJsonFromText,
   resolveProductRefImageUrl,
+  saveBase64Image,
   loadReferenceImage,
   loadReferenceImages,
   collectOutfitReferenceImages,
