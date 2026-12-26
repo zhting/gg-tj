@@ -29,7 +29,15 @@
     });
   }
   function money(n) { return Math.round(Number(n) || 0).toLocaleString('en-US'); }
-  function listPrice(p) { return Math.max(p.originalPrice || 0, p.maxPrice || 0); }
+  function listPrice(p, colorOrSku) {
+    if (colorOrSku && Number(colorOrSku.price) > 0) return Number(colorOrSku.price);
+    if (colorOrSku) {
+      var sp = Number(colorOrSku.depletionPrice || colorOrSku.appPrice || 0);
+      if (sp > 0) return sp;
+    }
+    if (!p) return 0;
+    return Number(p.minPrice) || Number(p.maxPrice) || Number(p.originalPrice) || 0;
+  }
   function catOf(pid) { return (B.categories && B.categories[pid]) || '其他'; }
   var CAT_TREE_MAP = {
     250358: ['服裝', '女裝', '短袖T恤'],
@@ -615,7 +623,27 @@
     snailCatalogMode: HAS_API ? 'sample' : 'offline',
     snailTotal: HAS_API ? 0 : SNAIL_MALL_CATALOG.length,
     settings: { mode: 'sample', apiBase: 'https://api.woniugg.com/api/admin/', hasToken: false, tokenPreview: '', cnyToTwdRate: 4.4 },
-    aiConfig: { enabled: false, mode: 'mock', baseUrl: 'https://api.openai.com/v1', hasApiKey: false, apiKeyPreview: '', defaultModel: 'gpt-4o-mini', defaultImageModel: 'gpt-image-1', timeoutMs: 30000, availableModels: [], modelCatalog: [], modelsByType: { chat: [], image: [], other: [] }, scenes: {} },
+    aiConfig: {
+      enabled: false,
+      mode: 'mock',
+      baseUrl: 'https://api.openai.com/v1',
+      hasApiKey: false,
+      apiKeyPreview: '',
+      defaultModel: 'gpt-4o-mini',
+      defaultImageModel: 'gpt-image-1',
+      timeoutMs: 30000,
+      availableModels: [],
+      modelCatalog: [],
+      modelsByType: { chat: [], image: [], other: [] },
+      scenes: {
+        batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '为列表商品生成单品组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+        create_plan: { label: '新建套装 · AI 推荐方案', desc: '根据主商品与风格偏好生成多套搭配建议', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+        model_persona: { label: '模特管理 · AI 生成模特档案', desc: '按受众地区/年龄/职业/兴趣生成模特人设文案', type: 'chat', model: 'gpt-4o-mini', temperature: 0.8, enabled: true },
+        img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '将套装内单品合成为干净平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+        img_model_look: { label: 'AI 图像 · 生成模特上身图', desc: '结合选定模特与套装单品生成全身试穿效果图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+        img_model_photo: { label: '模特管理 · AI 生成模特头像', desc: '按人口统计与身材条件生成模特形象照片', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true }
+      }
+    },
     aiTestResult: null,
     aiSceneTestMap: {},
     aiCatalogTab: 'chat',
@@ -678,7 +706,11 @@
     if (boot.user) ST.currentUser = boot.user;
     if (boot.orderSummary) ST.orderSummary = boot.orderSummary;
     if (boot.settings) ST.settings = boot.settings;
-    if (boot.aiConfig) ST.aiConfig = boot.aiConfig;
+    if (boot.aiConfig) {
+      var prevScenes = ST.aiConfig && ST.aiConfig.scenes ? ST.aiConfig.scenes : {};
+      ST.aiConfig = boot.aiConfig;
+      if (!ST.aiConfig.scenes || !Object.keys(ST.aiConfig.scenes).length) ST.aiConfig.scenes = prevScenes;
+    }
     if (boot.dictionaries) ST.dictionaries = boot.dictionaries;
     if (boot.dictSyncedAt) ST.dictSyncedAt = boot.dictSyncedAt;
     if (Array.isArray(boot.syncLogs)) ST.syncLogs = boot.syncLogs;
@@ -1631,12 +1663,17 @@
     return textHay.toLowerCase().indexOf(q.toLowerCase()) > -1;
   }
 
-  function pairBundlePrice(r) {
+  function pairListTotal(r) {
     var mp = PM[r.mainPid];
     if (!mp) return 0;
-    var listTotal = (mp.minPrice || listPrice(mp)) + r.matchPids.reduce(function (sum, id) {
-      return sum + (PM[id] ? listPrice(PM[id]) : 0);
+    var mc = pairMainColorOf(r);
+    return listPrice(mp, mc) + (r.matchPids || []).reduce(function (sum, id) {
+      return sum + (PM[id] ? listPrice(PM[id], pairMatchColorOf(r, id)) : 0);
     }, 0);
+  }
+
+  function pairBundlePrice(r) {
+    var listTotal = pairListTotal(r);
     var rate = typeof r.rate === 'number' ? r.rate : 0.8;
     return Math.round(listTotal * rate / 10) * 10;
   }
@@ -1699,9 +1736,7 @@
           rows.map(function (r) {
             var mp = PM[r.mainPid];
             var pids = [r.mainPid].concat(r.matchPids);
-            var listTotal = (mp.minPrice || listPrice(mp)) + r.matchPids.reduce(function (sum, id) {
-              return sum + (PM[id] ? listPrice(PM[id]) : 0);
-            }, 0);
+            var listTotal = pairListTotal(r);
             var costTotal = pids.reduce(function (sum, id) { return sum + costOf(id); }, 0);
             var rate = typeof r.rate === 'number' ? r.rate : 0.8;
             var bundlePrice = Math.round(listTotal * rate / 10) * 10;
@@ -1775,7 +1810,7 @@
                     '<img src="' + esc((rMainColor && rMainColor.image) || prodImg(mp)) + '" alt="">' +
                     '<div class="bundle-item-info">' +
                       '<span class="bundle-item-t">主品 · #' + mp.id + ' ' + esc(mp.title) + '</span>' +
-                      '<span class="bundle-item-m" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' + colorChipHtml(rMainColor, 'on') + '<span>NT$' + money((rMainColor && rMainColor.price) || mp.minPrice || listPrice(mp)) + '</span></span>' +
+                      '<span class="bundle-item-m" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' + colorChipHtml(rMainColor, 'on') + '<span>NT$' + money(listPrice(mp, rMainColor)) + '</span></span>' +
                     '</div>' +
                   '</div>' +
                   r.matchPids.map(function (id) {
@@ -1786,7 +1821,7 @@
                       '<img src="' + esc((mc && mc.image) || prodImg(p)) + '" alt="">' +
                       '<div class="bundle-item-info">' +
                         '<span class="bundle-item-t">搭配 · #' + id + ' ' + esc(p.title) + '</span>' +
-                        '<span class="bundle-item-m" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' + colorChipHtml(mc) + '<span>NT$' + money((mc && mc.price) || listPrice(p)) + '</span></span>' +
+                        '<span class="bundle-item-m" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' + colorChipHtml(mc) + '<span>NT$' + money(listPrice(p, mc)) + '</span></span>' +
                       '</div>' +
                     '</div>';
                   }).join('') +
@@ -1825,7 +1860,7 @@
       : emptyHtml;
 
     var tableHtml = rows.length
-      ? '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+      ? '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
           '<thead><tr>' +
             '<th>搭配编号</th>' +
             '<th>整套上身图与套装名</th>' +
@@ -1840,9 +1875,7 @@
             rows.map(function (r) {
               var mp = PM[r.mainPid];
               var pids = [r.mainPid].concat(r.matchPids);
-              var listTotal = (mp.minPrice || listPrice(mp)) + r.matchPids.reduce(function (sum, id) {
-                return sum + (PM[id] ? listPrice(PM[id]) : 0);
-              }, 0);
+              var listTotal = pairListTotal(r);
               var costTotal = pids.reduce(function (sum, id) { return sum + costOf(id); }, 0);
               var rate = typeof r.rate === 'number' ? r.rate : 0.8;
               var bundlePrice = Math.round(listTotal * rate / 10) * 10;
@@ -1869,6 +1902,7 @@
                   '</div>'
                 : '';
 
+              var rMainColor = pairMainColorOf(r);
               return '<tr class="' + (!isPending && !r.enabled ? 'is-off' : '') + '">' +
                 '<td style="white-space:nowrap"><span class="dp-code">' + esc(r.code || 'DP-1000') + '</span></td>' +
 
@@ -1883,8 +1917,8 @@
                   '</div>' +
                 '</div></td>' +
 
-                '<td><div class="pg-chips"><span class="pg-chip pp-clickable" data-act="preview-product" data-pid="' + mp.id + '" title="点击预览：' + esc(mp.title) + '"><img src="' + esc((pairMainColorOf(r) && pairMainColorOf(r).image) || prodImg(mp)) + '"><span>#' + mp.id + ' · ' + esc(mp.title) + '</span> ' + colorChipHtml(pairMainColorOf(r), 'on') + '</span></div>' +
-                  '<div class="pg-look-s" style="margin-top:3px">' + esc(catOf(mp.id)) + ' · NT$' + money(mp.minPrice || listPrice(mp)) + '</div>' +
+                '<td><div class="pg-chips"><span class="pg-chip pp-clickable" data-act="preview-product" data-pid="' + mp.id + '" title="点击预览：' + esc(mp.title) + '"><img src="' + esc((rMainColor && rMainColor.image) || prodImg(mp)) + '"><span>#' + mp.id + ' · ' + esc(mp.title) + '</span> ' + colorChipHtml(rMainColor, 'on') + '</span></div>' +
+                  '<div class="pg-look-s" style="margin-top:3px">' + esc(catOf(mp.id)) + ' · NT$' + money(listPrice(mp, rMainColor)) + '</div>' +
                 '</td>' +
 
                 '<td><div class="pg-chips">' +
@@ -2085,7 +2119,7 @@
         '</div>' +
       '</div>' +
 
-      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
         '<thead><tr>' +
           '<th>商品信息</th>' +
           '<th>品类（1级 › 2级 › 3级） / 品牌</th>' +
@@ -2230,7 +2264,7 @@
         '</div>' +
       '</div>' +
 
-      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
         '<thead><tr>' +
           '<th style="width:36px"><input type="checkbox"' + (allChecked ? ' checked' : '') + ' data-todo-chk-all="1"></th>' +
           '<th>商品信息</th>' +
@@ -2829,7 +2863,7 @@
         '</div>' +
       '</div>' +
 
-      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
         '<thead><tr>' +
           '<th style="width:36px"><input type="checkbox"' + (allChecked ? ' checked' : '') + (unpulledInList.length ? '' : ' disabled') + ' data-snail-chk-all="1"></th>' +
           '<th>蜗牛购单品信息 / 条码</th>' +
@@ -2936,7 +2970,7 @@
         '</div>' +
       '</div>' +
 
-      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
         '<thead><tr>' +
           '<th>商品信息</th>' +
           '<th>商品来源 / 履约</th>' +
@@ -3387,7 +3421,7 @@
           ? '<div class="card-bd"><div class="hint">加载中…</div></div>'
           : (!orders.length
             ? '<div class="card-bd"><div class="hint">暂无订单记录。前往前台商城加入商品或套装并提交订单，即可在此实时查看。</div></div>'
-            : '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>订单编号</th><th>状态</th><th>支付方式</th><th>收货人</th><th>商品/套装明细</th><th>实付金额</th><th>下单时间</th></tr></thead><tbody>' +
+            : '<div class="pg-tbl-wrap"><table class="pg-tbl"><thead><tr><th>订单编号</th><th>状态</th><th>支付方式</th><th>收货人</th><th>商品/套装明细</th><th>实付金额</th><th>下单时间</th></tr></thead><tbody>' +
                 orders.map(function (o) {
                   var addr = o.address || {};
                   var lineCount = (o.lines || []).reduce(function (s, l) { return s + (Number(l.qty) || 1); }, 0);
@@ -3414,7 +3448,7 @@
               : '<span class="hint">暂无埋点事件</span>') +
           '</div>' +
           ((a.recentEvents || []).length
-            ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>事件</th><th>访客 ID</th><th>参数</th><th>时间</th></tr></thead><tbody>' +
+            ? '<div class="pg-tbl-wrap"><table class="pg-tbl"><thead><tr><th>事件</th><th>访客 ID</th><th>参数</th><th>时间</th></tr></thead><tbody>' +
                 (a.recentEvents || []).slice(0, 15).map(function (ev) {
                   return '<tr><td><span class="tag tag-gray">' + esc(ev.eventName) + '</span></td>' +
                     '<td style="font-family:monospace;font-size:11px">' + esc(ev.visitorId || '-') + '</td>' +
@@ -3428,7 +3462,11 @@
     '</div>';
   }
 
+  var isImeComposing = false;
+  var searchDebounceTimer = null;
+
   function render() {
+    if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
     var isTodo = ST.nav === 'todo';
     var isProducts = ST.nav === 'products';
     var isModels = ST.nav === 'models';
@@ -3568,7 +3606,6 @@
       topRight = '<div class="adm-top-r">' +
         mockPill +
         syncPill +
-        '<button class="btn btn-ghost" data-act="reset-all">恢复默认</button>' +
         '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         '<button class="btn btn-primary" data-act="open-create">＋ 新建搭配</button>' +
       '</div>';
@@ -3636,18 +3673,19 @@
           '</div>' +
 
           '<div class="adm-nav-group">' +
-            '<button class="adm-nav-item' + (isAiConfig ? ' on' : '') + '" data-act="nav-ai-config">' +
-              '<span class="ico">🤖</span><span>AI 中转站配置</span>' +
+            '<button class="adm-nav-item' + (isAiConfig ? ' on' : '') + '" data-act="nav-ai-config" title="AI 中转站配置（当前：' + (ST.aiConfig && ST.aiConfig.mode === 'live' ? '实时中转' : '规则/模拟') + '）">' +
+              '<span class="ico">🤖</span><span>AI 中转站</span>' +
               (ST.aiConfig && ST.aiConfig.mode === 'live'
                 ? '<span class="adm-nav-badge" style="background:#dcfce7;color:#166534">实时</span>'
-                : '<span class="adm-nav-badge is-warn">规则/模拟</span>') +
+                : '<span class="adm-nav-badge is-warn">规则</span>') +
             '</button>' +
           '</div>' +
         '</nav>' +
         '<div class="adm-side-foot">' +
-          '<div style="display:flex;align-items:center;gap:5px;margin-bottom:4px">' + (hasMock ? mockTag(true, '模拟') : '<span class="tag tag-ok">实时</span>') + '<span style="font-size:11px;color:var(--ink-3)">' + (hasMock ? '含示例商品数据' : '后台生产数据') + '</span></div>' +
-          '<div>生效套装：<b>' + esc(ST.bundle.name) + '</b></div>' +
+          '<div style="display:flex;align-items:center;gap:5px;margin-bottom:4px">' + (hasMock ? mockTag(true, '模拟') : '<span class="tag tag-ok">实时</span>') + '<span style="font-size:11px;color:#94a3b8">' + (hasMock ? '含示例商品数据' : '后台生产数据') + '</span></div>' +
+          '<div>生效套装：<b style="color:#e2e8f0">' + esc(ST.bundle.name) + '</b></div>' +
           '<a href="../shop/index.html" target="_blank">📱 打开前台商城 ↗</a>' +
+          '<button type="button" class="adm-side-reset" data-act="reset-all" title="清空当前修改并恢复系统初始示例数据">↺ 恢复默认数据</button>' +
           (HAS_API ? '<div class="adm-user-row"><span>👤 <b>' + esc((ST.currentUser && ST.currentUser.username) || 'admin') + '</b></span><button type="button" class="adm-logout-btn" data-act="admin-logout">退出登录</button></div>' : '') +
         '</div>' +
       '</aside>' +
@@ -3953,6 +3991,7 @@
   }
 
   /* ---------- 弹窗 & Toast ---------- */
+  var pendingConfirmFn = null;
   function openModal(html, opts) {
     closeModal();
     var m = document.createElement('div');
@@ -3961,7 +4000,28 @@
     m.innerHTML = '<div class="modal-mask" data-act="close-modal"><div class="modal' + wideCls + '">' + html + '</div></div>';
     document.body.appendChild(m);
   }
-  function closeModal() { var m = document.getElementById('adm-modal'); if (m) m.remove(); }
+  function closeModal() {
+    pendingConfirmFn = null;
+    if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+    var m = document.getElementById('adm-modal');
+    if (m) m.remove();
+  }
+  function openConfirmModal(opts) {
+    var o = opts || {};
+    var danger = o.danger !== false;
+    openModal(
+      '<div class="modal-hd"><h3>' + esc(o.title || '确认操作') + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="modal-bd">' +
+        '<div class="confirm-msg">' + esc(o.message || '确定要执行此操作吗？') + '</div>' +
+        (o.detail ? '<div class="confirm-sub' + (danger ? ' is-danger' : '') + '">' + esc(o.detail) + '</div>' : '') +
+      '</div>' +
+      '<div class="modal-ft">' +
+        '<button type="button" class="btn btn-ghost" data-act="close-modal">' + esc(o.cancelText || '取消') + '</button>' +
+        '<button type="button" class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + '" data-act="confirm-modal-ok">' + esc(o.confirmText || '确认执行') + '</button>' +
+      '</div>'
+    );
+    pendingConfirmFn = typeof o.onConfirm === 'function' ? o.onConfirm : null;
+  }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
   var toastTimer;
   function toast(msg) {
@@ -4503,24 +4563,34 @@
         if (!HAS_API) { ST.snailLastSync = nowTimeLabel(); render(); }
         break;
       case 'snail-remove-local':
-        ST.snailPulled = ST.snailPulled.filter(function (r) { return r.id !== pid; });
-        ST.extLibPids = ST.extLibPids.filter(function (id) { return id !== pid; });
-        if (HAS_API) {
-          API.deleteProduct(pid).then(function () {
-            D.products = D.products.filter(function (p) { return p.id !== pid; });
-            delete PM[pid];
-            render();
-            toast('已从 SQLite 本地商品库移出 #' + pid);
-          }).catch(function (err) {
-            apiFailToast('移出商品', err);
-          });
-        } else {
-          saveSnailPulled();
-          saveExtLibPids();
-          syncPulledProductsIntoCatalog();
-          render();
-          toast('已从本地商品库移出蜗牛购单品 #' + pid);
-        }
+        var rmProd = PM[pid];
+        openConfirmModal({
+          title: '移出本地商品库',
+          message: '确定将商品 #' + pid + (rmProd ? '「' + rmProd.title + '」' : '') + ' 从本地商品库移出吗？',
+          detail: '移出后该商品将同时从扩展搭配库中移除，已关联该商品的搭配方案将不再显示该项。',
+          confirmText: '确认移出',
+          danger: true,
+          onConfirm: function () {
+            ST.snailPulled = ST.snailPulled.filter(function (r) { return r.id !== pid; });
+            ST.extLibPids = ST.extLibPids.filter(function (id) { return id !== pid; });
+            if (HAS_API) {
+              API.deleteProduct(pid).then(function () {
+                D.products = D.products.filter(function (p) { return p.id !== pid; });
+                delete PM[pid];
+                render();
+                toast('已从 SQLite 本地商品库移出 #' + pid);
+              }).catch(function (err) {
+                apiFailToast('移出商品', err);
+              });
+            } else {
+              saveSnailPulled();
+              saveExtLibPids();
+              syncPulledProductsIntoCatalog();
+              render();
+              toast('已从本地商品库移出蜗牛购单品 #' + pid);
+            }
+          }
+        });
         break;
       case 'nav-models':
         ST.nav = 'models';
@@ -4529,6 +4599,7 @@
         break;
       case 'nav-orders':
         ST.nav = 'orders';
+        render();
         fetchOrdersAndAnalytics(false);
         window.scrollTo(0, 0);
         break;
@@ -4693,10 +4764,20 @@
         openModelModal(recId);
         break;
       case 'del-model':
-        ST.models = ST.models.filter(function (x) { return x.id !== recId; });
-        removeModelApi(recId);
-        render();
-        toast('已删除该模特档案');
+        var delMd = ST.models.filter(function (x) { return x.id === recId; })[0];
+        openConfirmModal({
+          title: '删除模特档案',
+          message: '确定要删除模特档案' + (delMd ? '「' + (delMd.code ? delMd.code + ' · ' : '') + delMd.name + '」' : '') + '吗？',
+          detail: '删除后该模特将不再参与后续 AI 搭配的自动匹配，此操作无法撤销。',
+          confirmText: '确认删除',
+          danger: true,
+          onConfirm: function () {
+            ST.models = ST.models.filter(function (x) { return x.id !== recId; });
+            removeModelApi(recId);
+            render();
+            toast('已删除该模特档案');
+          }
+        });
         break;
       case 'ai-gen-model':
         var rg = document.getElementById('md_region').value || '台湾';
@@ -4827,19 +4908,30 @@
         }
         break;
       case 'approve-all':
-        var cnt = 0;
-        var approvedIds = [];
-        ST.pairedSets.forEach(function (r) {
-          if (r.auditStatus === 'pending') {
-            r.auditStatus = 'approved';
-            r.updatedAt = nowTimeLabel();
-            approvedIds.push(r.id);
-            cnt++;
+        var pendingToApprove = ST.pairedSets.filter(function (r) { return r.auditStatus === 'pending' && PM[r.mainPid]; });
+        if (!pendingToApprove.length) { toast('当前没有待审核的搭配方案'); break; }
+        openConfirmModal({
+          title: '批量审核通过',
+          message: '确定将全部 ' + pendingToApprove.length + ' 套待审核搭配方案一次性审核通过吗？',
+          detail: '通过后这些方案将移入「已审核搭配」列表，可供运营随时发布至前台商城。',
+          confirmText: '确认全部通过（' + pendingToApprove.length + ' 套）',
+          danger: false,
+          onConfirm: function () {
+            var cnt = 0;
+            var approvedIds = [];
+            ST.pairedSets.forEach(function (r) {
+              if (r.auditStatus === 'pending') {
+                r.auditStatus = 'approved';
+                r.updatedAt = nowTimeLabel();
+                approvedIds.push(r.id);
+                cnt++;
+              }
+            });
+            bulkApproveApi(approvedIds);
+            render();
+            toast('已将 ' + cnt + ' 套待审核搭配全部审核通过');
           }
         });
-        bulkApproveApi(approvedIds);
-        render();
-        toast('已将 ' + cnt + ' 套待审核搭配全部审核通过');
         break;
       case 'reject-pair':
         var rj = ST.pairedSets.filter(function (x) { return x.id === recId; })[0];
@@ -5071,10 +5163,22 @@
         if (pubRec) publishConfig(pubRec);
         break;
       case 'del-pair':
-        ST.pairedSets = ST.pairedSets.filter(function (x) { return x.id !== recId; });
-        removePairApi(recId);
-        render();
-        toast('已删除该条搭配记录');
+        var delRec = ST.pairedSets.filter(function (x) { return x.id === recId; })[0];
+        openConfirmModal({
+          title: '删除搭配方案',
+          message: '确定要删除搭配方案' + (delRec ? '「' + (delRec.code ? delRec.code + ' · ' : '') + delRec.name + '」' : '') + '吗？',
+          detail: delRec && delRec.isLive
+            ? '注意：该搭配当前正在「前台生效」展示中，删除后将从搭配列表移除，此操作无法撤销。'
+            : '删除后无法恢复该条搭配记录。',
+          confirmText: '确认删除',
+          danger: true,
+          onConfirm: function () {
+            ST.pairedSets = ST.pairedSets.filter(function (x) { return x.id !== recId; });
+            removePairApi(recId);
+            render();
+            toast('已删除该条搭配记录');
+          }
+        });
         break;
       case 'clear-filter':
         ST.listFilter = { kw: '', cat: 'all', minPrice: '', maxPrice: '' };
@@ -5082,7 +5186,21 @@
         break;
       case 'mode': ST.mode = v; render(); break;
       case 'publish': publishConfig(); break;
-      case 'reset-all': resetToDefault(); break;
+      case 'reset-all':
+        openConfirmModal({
+          title: '恢复系统默认数据',
+          message: '确定要重置当前搭配与编辑配置，恢复为系统初始示例数据吗？',
+          detail: '此操作将覆盖当前未保存的搭配槽位、折扣及默认配置，请谨慎确认。',
+          confirmText: '确认恢复默认',
+          danger: true,
+          onConfirm: function () { resetToDefault(); }
+        });
+        break;
+      case 'confirm-modal-ok':
+        var confirmFn = pendingConfirmFn;
+        closeModal();
+        if (typeof confirmFn === 'function') confirmFn();
+        break;
       case 'close-modal':
         if (!el.classList.contains('modal-mask') || e.target === el) closeModal();
         break;
@@ -5134,9 +5252,22 @@
         markDirty(); render(); toast('已新增槽位，点击「+ 添加商品」即可选品');
         break;
       case 'slot-del':
-        ST.bundle.slots.splice(sIdx, 1);
-        ST.previewPicks = {};
-        markDirty(); render(); toast('已删除槽位');
+        var delSlot = ST.bundle.slots[sIdx];
+        var delSlotIdx = sIdx;
+        openConfirmModal({
+          title: '删除搭配槽位',
+          message: '确定要删除槽位「' + (delSlot ? delSlot.name : ('槽位 ' + (delSlotIdx + 1))) + '」吗？',
+          detail: delSlot && delSlot.pool && delSlot.pool.length
+            ? '该槽位当前包含 ' + delSlot.pool.length + ' 款候选商品，删除后这些槽位配置将被移除。'
+            : '删除后该槽位将从当前套装模板中移除。',
+          confirmText: '确认删除槽位',
+          danger: true,
+          onConfirm: function () {
+            ST.bundle.slots.splice(delSlotIdx, 1);
+            ST.previewPicks = {};
+            markDirty(); render(); toast('已删除槽位');
+          }
+        });
         break;
       case 'open-picker':
         openProductPicker(sIdx, '');
@@ -5221,6 +5352,91 @@
     return aiCount;
   }
 
+  function scheduleSearchRender(t, applyFn, renderFn, immediate) {
+    if (!t || !t.id) return;
+    if (isImeComposing && !immediate) return;
+    var targetId = t.id;
+    var run = function () {
+      searchDebounceTimer = null;
+      var cur = document.getElementById(targetId);
+      if (!cur) return;
+      var val = cur.value;
+      var selStart = null, selEnd = null;
+      try { selStart = cur.selectionStart; selEnd = cur.selectionEnd; } catch (err) {}
+      applyFn(val);
+      renderFn(val);
+      var next = document.getElementById(targetId);
+      if (next) {
+        next.focus();
+        if (selStart != null && selEnd != null) {
+          try { next.setSelectionRange(selStart, selEnd); } catch (err) {}
+        }
+      }
+    };
+    if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+    if (immediate) run();
+    else searchDebounceTimer = setTimeout(run, 160);
+  }
+
+  function handleSearchInput(t, immediate) {
+    if (!t || !t.id) return false;
+    switch (t.id) {
+      case 'aic_catalog_kw':
+        scheduleSearchRender(t, function (v) { syncAiFormToState(); ST.aiCatalogKw = v; }, render, immediate);
+        return true;
+      case 'list_kw':
+        scheduleSearchRender(t, function (v) { ST.listFilter.kw = v; }, render, immediate);
+        return true;
+      case 'list_min_p':
+        scheduleSearchRender(t, function (v) { ST.listFilter.minPrice = v; }, render, immediate);
+        return true;
+      case 'list_max_p':
+        scheduleSearchRender(t, function (v) { ST.listFilter.maxPrice = v; }, render, immediate);
+        return true;
+      case 'lib_kw':
+        scheduleSearchRender(t, function (v) { ST.libFilter.kw = v; }, render, immediate);
+        return true;
+      case 'todo_kw':
+        scheduleSearchRender(t, function (v) { ST.todoFilter.kw = v; }, render, immediate);
+        return true;
+      case 'ext_kw':
+        scheduleSearchRender(t, function (v) { ST.extFilter.kw = v; }, render, immediate);
+        return true;
+      case 'ext_m_kw':
+        scheduleSearchRender(t, function () {}, function (v) { openAddExtLibModal(v); }, immediate);
+        return true;
+      case 'snail_kw':
+        scheduleSearchRender(t, function (v) { ST.snailFilter.kw = v; }, render, immediate);
+        return true;
+      case 'prod_kw':
+        scheduleSearchRender(t, function (v) { ST.prodFilter.kw = v; }, render, immediate);
+        return true;
+      case 'model_kw':
+        scheduleSearchRender(t, function (v) { ST.modelFilter.kw = v; }, render, immediate);
+        return true;
+      case 'pm_kw':
+        if (ST.pairModal) {
+          scheduleSearchRender(t, function (v) { if (ST.pairModal) ST.pairModal.kw = v; }, function () { if (ST.pairModal) openPairLibraryModal(); }, immediate);
+        }
+        return true;
+      case 'pk_kw':
+        var ps = +t.getAttribute('data-pk-slot');
+        scheduleSearchRender(t, function () {}, function (v) { openProductPicker(ps, v); }, immediate);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  document.addEventListener('compositionstart', function () {
+    isImeComposing = true;
+    if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+  });
+  document.addEventListener('compositionend', function (e) {
+    isImeComposing = false;
+    handleSearchInput(e.target, true);
+  });
+
   document.addEventListener('input', function (e) {
     var t = e.target;
     var bind = t.getAttribute('data-bind');
@@ -5229,111 +5445,14 @@
       return;
     }
     if (t.id === 'aic_api_key') { ST.aiDraftApiKey = t.value; return; }
-    if (t.id === 'aic_catalog_kw') {
-      var akwPos = t.selectionStart;
-      syncAiFormToState();
-      ST.aiCatalogKw = t.value;
-      render();
-      var nextAkw = document.getElementById('aic_catalog_kw');
-      if (nextAkw) { nextAkw.focus(); try { nextAkw.setSelectionRange(akwPos, akwPos); } catch (err) {} }
-      return;
-    }
     if (bind === 'tplName') { ST.bundle.name = t.value; markDirty(); return; }
     if (bind === 'tplRate') { ST.bundle.rate = parseFloat(t.value) || 0.8; markDirty(); render(); return; }
     if (t.hasAttribute('data-slot-name')) { ST.bundle.slots[+t.getAttribute('data-slot-name')].name = t.value; markDirty(); return; }
-    if (t.id === 'list_kw') {
-      var lv = t.value;
-      ST.listFilter.kw = lv;
-      render();
-      var nli = document.getElementById('list_kw');
-      if (nli) { nli.focus(); nli.setSelectionRange(lv.length, lv.length); }
-      return;
-    }
-    if (t.id === 'list_min_p' || t.id === 'list_max_p') {
-      var pvKey = t.id === 'list_min_p' ? 'minPrice' : 'maxPrice';
-      ST.listFilter[pvKey] = t.value;
-      var curId = t.id;
-      render();
-      var npEl = document.getElementById(curId);
-      if (npEl) npEl.focus();
-      return;
-    }
-    if (t.id === 'lib_kw') {
-      var lkv = t.value;
-      ST.libFilter.kw = lkv;
-      render();
-      var nlk = document.getElementById('lib_kw');
-      if (nlk) { nlk.focus(); nlk.setSelectionRange(lkv.length, lkv.length); }
-      return;
-    }
-    if (t.id === 'todo_kw') {
-      var tv = t.value;
-      ST.todoFilter.kw = tv;
-      render();
-      var ntk = document.getElementById('todo_kw');
-      if (ntk) { ntk.focus(); ntk.setSelectionRange(tv.length, tv.length); }
-      return;
-    }
-    if (t.id === 'ext_kw') {
-      var ev = t.value;
-      ST.extFilter.kw = ev;
-      render();
-      var nek = document.getElementById('ext_kw');
-      if (nek) { nek.focus(); nek.setSelectionRange(ev.length, ev.length); }
-      return;
-    }
-    if (t.id === 'ext_m_kw') {
-      var emv = t.value;
-      openAddExtLibModal(emv);
-      var nemk = document.getElementById('ext_m_kw');
-      if (nemk) { nemk.focus(); nemk.setSelectionRange(emv.length, emv.length); }
-      return;
-    }
-    if (t.id === 'snail_kw') {
-      var sv = t.value;
-      ST.snailFilter.kw = sv;
-      render();
-      var nsk = document.getElementById('snail_kw');
-      if (nsk) { nsk.focus(); nsk.setSelectionRange(sv.length, sv.length); }
-      return;
-    }
-    if (t.id === 'prod_kw') {
-      var prv2 = t.value;
-      ST.prodFilter.kw = prv2;
-      render();
-      var npk2 = document.getElementById('prod_kw');
-      if (npk2) { npk2.focus(); npk2.setSelectionRange(prv2.length, prv2.length); }
-      return;
-    }
-    if (t.id === 'model_kw') {
-      var mv = t.value;
-      ST.modelFilter.kw = mv;
-      render();
-      var nmk = document.getElementById('model_kw');
-      if (nmk) { nmk.focus(); nmk.setSelectionRange(mv.length, mv.length); }
-      return;
-    }
-    if (t.id === 'pm_kw') {
-      if (ST.pairModal) {
-        var pv = t.value;
-        ST.pairModal.kw = pv;
-        openPairLibraryModal();
-        var npk = document.getElementById('pm_kw');
-        if (npk) { npk.focus(); npk.setSelectionRange(pv.length, pv.length); }
-      }
-      return;
-    }
     if (t.id === 'pm_name') {
       if (ST.pairModal) ST.pairModal.name = t.value;
       return;
     }
-    if (t.id === 'pk_kw') {
-      var ps = +t.getAttribute('data-pk-slot');
-      var val = t.value;
-      openProductPicker(ps, val);
-      var ni = document.getElementById('pk_kw');
-      if (ni) { ni.focus(); ni.setSelectionRange(val.length, val.length); }
-    }
+    handleSearchInput(t, false);
   });
 
   document.addEventListener('change', function (e) {
