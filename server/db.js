@@ -77,20 +77,33 @@ function defaultPairedSets() {
   ];
 }
 
+function isLegacyPrototypeOutfitUrl(u) {
+  return /(?:^|\/)image\/outfits\//i.test(String(u || '').trim());
+}
+
+function sanitizeNonPrototypeUrl(u) {
+  const s = String(u || '').trim();
+  return (!s || isLegacyPrototypeOutfitUrl(s)) ? '' : s;
+}
+
+function sanitizeBundleCfgObject(cfg) {
+  const out = (cfg && typeof cfg === 'object') ? Object.assign({}, cfg) : {};
+  if (out.outfitLooks && typeof out.outfitLooks === 'object') {
+    const cleanLooks = {};
+    for (const [k, v] of Object.entries(out.outfitLooks)) {
+      const clean = sanitizeNonPrototypeUrl(v);
+      if (clean) cleanLooks[k] = clean;
+    }
+    out.outfitLooks = cleanLooks;
+  }
+  return out;
+}
+
 function defaultModels() {
   return [
     {
-      id: 'm_01', code: 'M-01', name: '阳光通勤男模 · Alex',
-      photo: '../image/outfits/outfit_249800_250105_250151.jpg',
-      region: '台湾', gender: '男', ageGroup: '25-34岁',
-      occupation: '金融/白领', heightRange: '177-183cm (高大)', height: 178, weight: 70, size: 'L / 42',
-      bodyType: '标准修身', tier: '高频老客 · 中高客单',
-      interests: ['城市骑行', '咖啡探店', '差旅出行'],
-      styles: ['百搭通勤', '商务休闲'], seasons: ['春', '秋', '冬'], enabled: true
-    },
-    {
-      id: 'm_02', code: 'M-02', name: '活力都市女模 · Mia',
-      photo: '../image/outfits/outfit_249800_250151_250358.jpg',
+      id: 'm_02', code: 'M-01', name: '活力都市女模 · Mia',
+      photo: '',
       region: '台湾', gender: '女', ageGroup: '18-29岁',
       occupation: '设计/创意', heightRange: '163-169cm (标准女)', height: 165, weight: 50, size: 'S / 37',
       bodyType: '纤瘦高挑', tier: '年轻白领 · 复购主力',
@@ -98,24 +111,68 @@ function defaultModels() {
       styles: ['百搭通勤', '轻运动'], seasons: ['春', '夏', '秋'], enabled: true
     },
     {
-      id: 'm_03', code: 'M-03', name: '街头机能男模 · Leo',
-      photo: '../image/outfits/outfit_249802_250105_250151.jpg',
-      region: '日本', gender: '男', ageGroup: '18-25岁',
-      occupation: '学生/校园', heightRange: '177-183cm (高大)', height: 182, weight: 74, size: 'XL / 43',
-      bodyType: '运动健硕', tier: '潮流新客 · 偏好大促套装',
-      interests: ['街头潮流', '城市骑行'],
-      styles: ['运动街头', '户外机能'], seasons: ['秋', '冬'], enabled: true
-    },
-    {
-      id: 'm_04', code: 'M-04', name: '户外机能女模 · Chloe',
-      photo: '../image/outfits/outfit_249858_250151_250358.jpg',
-      region: '欧美', gender: '女', ageGroup: '25-38岁',
-      occupation: '户外运动从业者', heightRange: '163-169cm (标准女)', height: 168, weight: 54, size: 'M / 38',
-      bodyType: '匀称标准', tier: '户外露营 · 高毛利客群',
-      interests: ['露营徒步', '摄影旅行'],
-      styles: ['户外机能', '运动街头'], seasons: ['春', '秋', '冬'], enabled: false
+      id: 'm_04', code: 'M-02', name: '优雅通勤女模 · Chloe',
+      photo: '',
+      region: '台湾', gender: '女', ageGroup: '25-38岁',
+      occupation: '金融/白领', heightRange: '163-169cm (标准女)', height: 168, weight: 54, size: 'M / 38',
+      bodyType: '匀称标准', tier: '高频老客 · 中高客单',
+      interests: ['咖啡探店', '摄影旅行'],
+      styles: ['商务休闲', '百搭通勤'], seasons: ['春', '秋', '冬'], enabled: true
     }
   ];
+}
+
+function purgeLegacyPrototypeOutfitImages(d) {
+  // 1) 清除 settings.bundle_cfg.outfitLooks 中所有原型时期穿搭图
+  const rawCfg = getSetting(d, 'bundle_cfg', '');
+  if (rawCfg) {
+    const parsed = safeJsonParse(rawCfg, null);
+    if (parsed && parsed.outfitLooks && typeof parsed.outfitLooks === 'object') {
+      const hasLegacy = Object.values(parsed.outfitLooks).some((u) => isLegacyPrototypeOutfitUrl(u));
+      if (hasLegacy) {
+        setSetting(d, 'bundle_cfg', JSON.stringify(sanitizeBundleCfgObject(parsed)));
+      }
+    }
+  }
+
+  // 2) 清除模特档案中的原型图与原型男模演示记录
+  d.prepare("UPDATE models SET photo = '' WHERE lower(photo) LIKE '%image/outfits/%'").run();
+  d.prepare("DELETE FROM models WHERE id IN ('m_01', 'm_03') AND is_mock = 1").run();
+
+  // 3) 清除搭配方案中的原型模特图 / 摆拍图与 matched_model_json 内残留原型图
+  d.prepare("UPDATE paired_sets SET model_look_url = '' WHERE lower(model_look_url) LIKE '%image/outfits/%'").run();
+  d.prepare("UPDATE paired_sets SET flatlay_url = '' WHERE lower(flatlay_url) LIKE '%image/outfits/%'").run();
+  const matchedRows = d.prepare("SELECT id, matched_model_json FROM paired_sets WHERE lower(coalesce(matched_model_json, '')) LIKE '%image/outfits/%'").all();
+  if (matchedRows.length) {
+    const updMatch = d.prepare('UPDATE paired_sets SET matched_model_json = ? WHERE id = ?');
+    for (const row of matchedRows) {
+      const mm = safeJsonParse(row.matched_model_json, null);
+      if (mm && typeof mm === 'object' && isLegacyPrototypeOutfitUrl(mm.photo)) {
+        mm.photo = '';
+        updMatch.run(JSON.stringify(mm), row.id);
+      }
+    }
+  }
+
+  // 4) 清除已保存购物车套装中的原型上身图 URL
+  const cartRows = d.prepare("SELECT visitor_id, bundles_json FROM shop_carts WHERE lower(coalesce(bundles_json, '')) LIKE '%image/outfits/%'").all();
+  if (cartRows.length) {
+    const updCart = d.prepare('UPDATE shop_carts SET bundles_json = ? WHERE visitor_id = ?');
+    for (const row of cartRows) {
+      const bundles = safeJsonParse(row.bundles_json, []);
+      if (Array.isArray(bundles)) {
+        let changed = false;
+        const cleaned = bundles.map((b) => {
+          if (b && isLegacyPrototypeOutfitUrl(b.lookUrl)) {
+            changed = true;
+            return Object.assign({}, b, { lookUrl: '' });
+          }
+          return b;
+        });
+        if (changed) updCart.run(JSON.stringify(cleaned), row.visitor_id);
+      }
+    }
+  }
 }
 
 function getDb() {
@@ -127,6 +184,7 @@ function getDb() {
   db.exec('PRAGMA foreign_keys = ON;');
   initSchema(db);
   seedIfEmpty(db);
+  purgeLegacyPrototypeOutfitImages(db);
   return db;
 }
 
@@ -557,7 +615,7 @@ function seedIfEmpty(d) {
       justSoldOut: B.justSoldOut || [],
       maxPerOrder: B.maxPerOrder || 2,
       bundle: B.bundle || { id: 'T01', name: '運動穿搭三件組', enabled: true, rate: 0.8, slots: [] },
-      outfitLooks: B.outfitLooks || {}
+      outfitLooks: {}
     }));
   }
   if (!getSetting(d, 'freight_rules', '')) {
@@ -861,8 +919,8 @@ function listPairedSets() {
       rate: r.rate,
       source: r.source,
       genImages: safeJsonParse(r.gen_images_json, ['model']),
-      flatlayUrl: r.flatlay_url,
-      modelLookUrl: r.model_look_url,
+      flatlayUrl: sanitizeNonPrototypeUrl(r.flatlay_url),
+      modelLookUrl: sanitizeNonPrototypeUrl(r.model_look_url),
       matchedModel: safeJsonParse(r.matched_model_json, null),
       styleLabel: r.style_label,
       enabled: Boolean(r.enabled),
@@ -925,7 +983,7 @@ function upsertPairedSet(r) {
     JSON.stringify(r.matchPids || []),
     JSON.stringify(r.matchColors || {}),
     r.name || '未命名套装', r.tplName || '運動穿搭三件組', typeof r.rate === 'number' ? r.rate : 0.8,
-    r.source || 'ai', JSON.stringify(r.genImages || ['model']), r.flatlayUrl || '', r.modelLookUrl || '',
+    r.source || 'ai', JSON.stringify(r.genImages || ['model']), sanitizeNonPrototypeUrl(r.flatlayUrl), sanitizeNonPrototypeUrl(r.modelLookUrl),
     r.matchedModel ? JSON.stringify(r.matchedModel) : null, r.styleLabel || '',
     r.enabled === false ? 0 : 1, r.isLive ? 1 : 0, isMock,
     String(r.aiMode || ''), String(r.aiNote || ''), r.updatedAt || nowShort()
@@ -949,7 +1007,7 @@ function bulkApprovePending(ids) {
 
 function listModels() {
   return getDb().prepare('SELECT * FROM models ORDER BY rowid DESC').all().map((m) => ({
-    id: m.id, code: m.code, name: m.name, photo: m.photo, region: m.region,
+    id: m.id, code: m.code, name: m.name, photo: sanitizeNonPrototypeUrl(m.photo), region: m.region,
     gender: m.gender, ageGroup: m.age_group, occupation: m.occupation,
     heightRange: m.height_range, height: m.height, weight: m.weight,
     size: m.size, bodyType: m.body_type, tier: m.tier,
@@ -990,7 +1048,7 @@ function upsertModel(m) {
       is_mock = excluded.is_mock,
       updated_at = excluded.updated_at
   `).run(
-    m.id, m.code, m.name, m.photo || '', m.region || '台湾', m.gender || '女',
+    m.id, m.code, m.name, sanitizeNonPrototypeUrl(m.photo), m.region || '台湾', m.gender || '女',
     m.ageGroup || '25-34岁', m.occupation || '金融/白领', m.heightRange || '163-169cm (标准女)',
     Number(m.height) || 166, Number(m.weight) || 52, m.size || 'M / 37',
     m.bodyType || '标准修身', m.tier || '年轻白领 · 复购主力',
@@ -1139,12 +1197,12 @@ function updateAiRelayConfig(payload) {
 
 function getBundleCfg() {
   const d = getDb();
-  return safeJsonParse(getSetting(d, 'bundle_cfg', '{}'), {});
+  return sanitizeBundleCfgObject(safeJsonParse(getSetting(d, 'bundle_cfg', '{}'), {}));
 }
 
 function saveBundleCfg(cfg) {
   const d = getDb();
-  setSetting(d, 'bundle_cfg', JSON.stringify(cfg));
+  setSetting(d, 'bundle_cfg', JSON.stringify(sanitizeBundleCfgObject(cfg)));
   setSetting(d, 'published_at', nowIso());
   return getBundleCfg();
 }
@@ -1153,6 +1211,7 @@ function resetDemoData() {
   const d = getDb();
   d.exec('DELETE FROM product_skus; DELETE FROM products; DELETE FROM paired_sets; DELETE FROM models;');
   seedIfEmpty(d);
+  purgeLegacyPrototypeOutfitImages(d);
   addSyncLog('重置数据', 'local', '演示业务数据', 0, 'ok', '保留管理员账号、API 令牌、AI 中转站配置与字典，已重置本地模拟商品/搭配/模特数据');
 }
 
@@ -1164,7 +1223,7 @@ function saveBundleCfgAndPublish(cfg, fromListId) {
       d.prepare('UPDATE paired_sets SET is_live = 0').run();
       d.prepare("UPDATE paired_sets SET is_live = 1, audit_status = 'approved', enabled = 1, updated_at = ? WHERE id = ?").run(nowShort(), String(fromListId));
     }
-    setSetting(d, 'bundle_cfg', JSON.stringify(cfg));
+    setSetting(d, 'bundle_cfg', JSON.stringify(sanitizeBundleCfgObject(cfg)));
     setSetting(d, 'published_at', nowIso());
     d.exec('COMMIT');
   } catch (err) {
