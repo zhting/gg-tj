@@ -10,7 +10,23 @@
   var IMG_MAP = window.GG_IMG || null; // 內聯版(artifact)使用 base64 映射
   var root = document.getElementById('app-root');
 
-  function img(p) { return (IMG_MAP && IMG_MAP[p]) || p; }
+  var IMG_FALLBACK_SVG = 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240">' +
+    '<rect width="240" height="240" fill="#f3f4f6"/>' +
+    '<rect x="78" y="74" width="84" height="66" rx="8" fill="none" stroke="#cbd5e1" stroke-width="5"/>' +
+    '<circle cx="104" cy="98" r="8" fill="#cbd5e1"/>' +
+    '<path d="M84 134l24-22 18 16 14-12 16 18" fill="none" stroke="#cbd5e1" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<text x="120" y="168" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="14">暫無圖片</text>' +
+    '</svg>'
+  );
+  function img(p) { return (IMG_MAP && IMG_MAP[p]) || p || IMG_FALLBACK_SVG; }
+  document.addEventListener('error', function (e) {
+    var el = e.target;
+    if (el && el.tagName === 'IMG' && !el.getAttribute('data-fb')) {
+      el.setAttribute('data-fb', '1');
+      el.src = IMG_FALLBACK_SVG;
+    }
+  }, true);
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function money(n) { return Number(n).toLocaleString('en-US'); }
 
@@ -193,7 +209,7 @@
       (p.campaignFlag ? '<span class="badge">限時活動</span>' : '') +
       '<div class="sold">已售 ' + soldOf(p) + ' 件</div></div>' +
       '<div class="content">' +
-      '<div class="title">' + (p.isNew ? '<img src="' + img('../image/new/tag-new.png') + '">' : '') + '<span>' + esc(p.title) + '</span></div>' +
+      '<div class="title">' + (p.isNew ? '<img src="' + img('../image/new/tag-new.png') + '">' : '') + esc(p.title) + '</div>' +
       '<div class="price"><span class="now nt' + (hasRange ? ' has-range' : '') + '">' + money(p.minPrice) + '</span>' + (showOri ? '<span class="ori">' + money(p.originalPrice) + '</span>' : '') + '</div>' +
       '<div class="btn-row"><button type="button" data-act="addon" data-id="' + p.id + '">加入購物車</button><span>倒數<em>' + leftOf(p) + '</em>組</span></div>' +
       '</div></div>';
@@ -229,6 +245,35 @@
     return true;
   }
 
+  function productMatchesSubCat(p, subName) {
+    if (!p || !subName || subName === '全部商品') return true;
+    var catPath = Array.isArray(p.catPath) ? p.catPath : [];
+    var hay = (catPath.join(' ') + ' ' + (p.title || '') + ' ' + (p.tags || '')).toLowerCase();
+    var rules = [
+      [/長袖t恤/, /長袖|长袖|衛衣|卫衣|打底/],
+      [/短袖t恤|t恤/, /t恤|短袖|tee|上衣/],
+      [/洋裝/, /洋裝|洋装|連衣裙|连衣裙/],
+      [/套裝/, /套裝|套装|兩件套|两件套|三件套/],
+      [/裙裝|褲裝/, /裙|褲|裤/],
+      [/襯衫/, /襯衫|衬衫|恤/],
+      [/外套/, /外套|夾克|夹克|西裝|西装|馬甲|马甲|背心|風衣|风衣|羽絨|羽绒|衛衣|卫衣/],
+      [/涼|拖鞋/, /涼鞋|凉鞋|拖鞋/],
+      [/單鞋|豆豆鞋|皮鞋/, /單鞋|单鞋|皮鞋|樂福|豆豆/],
+      [/高跟|雨鞋/, /高跟|雨鞋/],
+      [/戶外鞋|靴子/, /戶外|户外|工裝|工装|靴|高幫|高帮/],
+      [/休閒鞋|運動鞋/, /休閒鞋|休闲鞋|運動鞋|运动鞋|小白鞋|飛織|飞织|厚底|板鞋|慢跑|球鞋/],
+      [/斜背包|胸包|腰包/, /斜背|斜跨|斜挎|胸包|腰包|月牙包|休閒包|休闲包/],
+      [/側肩包|媽媽包/, /單肩|单肩|側肩|侧肩|托特|手提|媽媽包|女包/],
+      [/後背包|后背包/, /後背|后背|雙肩|双肩|背包/],
+      [/手拿|收納包/, /手拿|收納|收纳|零錢|卡包/]
+    ];
+    for (var i = 0; i < rules.length; i++) {
+      if (rules[i][0].test(subName.toLowerCase())) return rules[i][1].test(hay);
+    }
+    var parts = subName.toLowerCase().split(/[\/\s]+/).filter(Boolean);
+    return parts.some(function (tok) { return hay.indexOf(tok) > -1; });
+  }
+
   function renderHome() {
     var nav = D.nav.filter(function (n) { return n.isTopNavigation !== false; });
     var cur = nav.filter(function (n) { return n.id === S.cat; })[0] || nav[0];
@@ -242,38 +287,38 @@
       return productMatchesNavTab(p, cur.id);
     }).map(function (p) { return p.id; });
     var ids = dynamicIds.concat(staticIds).filter(function (id, idx, arr) { return arr.indexOf(id) === idx; });
-    if (S.sub) { // 子分類：用確定性的子集模擬篩選，但不隱藏後台新拉取商品
-      var idx = subs.map(function (s) { return s.id; }).indexOf(S.sub);
-      if (idx > 0) {
-        var subFiltered = ids.filter(function (id, i) {
-          var prod = PM[id];
-          if (prod && prod.source === 'woniugou') return true;
-          return (i + idx) % 2 === 0 || i % (idx + 2) === 0;
-        });
-        if (subFiltered.length) ids = subFiltered;
-      }
+    var activeSubObj = S.sub ? subs.filter(function (s) { return s.id === S.sub; })[0] : null;
+    if (activeSubObj && activeSubObj.name !== '全部商品') {
+      ids = ids.filter(function (id) { return productMatchesSubCat(PM[id], activeSubObj.name); });
     }
     var list = ids.map(function (id) { return PM[id]; }).filter(Boolean);
 
+    var gridContent = list.length
+      ? list.map(goodsCard).join('')
+      : '<div class="sub-empty">「' + esc(activeSubObj ? activeSubObj.name : cur.name) + '」暫無對應在售商品' +
+        (activeSubObj ? '<div><button type="button" data-act="sub-reset">查看「' + esc(cur.name) + '」全部商品</button></div>' : '') + '</div>';
+
     var html =
-      '<div class="page home-page" style="padding-bottom:64px">' +
+      '<div class="page home-page">' +
       '<header class="home-header fixed-top">' +
-        '<div class="brand-bar"><div class="brand"><img src="' + img('../image/logo-72.png') + '"><div style="min-width:0">' +
-          '<div class="brand-t1 ellipsis">逛逛海淘 · 逛逛運動</div><div class="brand-t2 ellipsis">好生活 慢慢逛 · 單筆滿NT$900免運費</div></div></div>' +
-          '<a class="fp-btn" data-act="footprints"><img src="' + img('../image/footprints.png') + '">歷史足跡</a></div>' +
+        '<div class="brand-bar">' +
+          '<img class="brand-ico" src="' + img('../image/logo-72.png') + '" alt="逛逛運動">' +
+          '<div class="home-search-pill" data-act="search"><img src="' + img('../image/news/20.png') + '" alt=""><span>搜尋外套、T恤、運動鞋、包袋…</span></div>' +
+          '<a class="fp-btn" data-act="footprints"><img src="' + img('../image/footprints.png') + '" alt="">足跡</a>' +
+        '</div>' +
         '<div class="cat-tabs"><div class="tabs hide-scroll" id="catTabs">' +
           nav.map(function (n) { return '<a class="tab' + (n.id === cur.id ? ' active' : '') + '" data-act="cat" data-id="' + n.id + '">' + esc(n.name) + '</a>'; }).join('') +
-        '</div><div class="search" data-act="search"><img src="' + img('../image/news/20.png') + '"><span>搜索</span></div></div>' +
+        '</div></div>' +
       '</header>' +
-      '<div style="height:95px"></div>' +
+      '<div style="height:93px"></div>' +
       (subs.length ? '<div class="sub-cats hide-scroll">' + subs.map(function (s, i) {
         var on = S.sub ? S.sub === s.id : i === 0;
         return '<a class="sub-cat' + (on ? ' active' : '') + '" data-act="sub" data-id="' + s.id + '"><img src="' + img(s.thumb) + '"><span>' + esc(s.name) + '</span></a>';
       }).join('') + '</div>' : '') +
       (cur.id === 2509 ? '<div class="home-banner"><img src="' + img('../image/banners/top_freight_banner.jpg') + '"></div>' : '') +
       '<div class="notice-bar"><span class="tag">公告</span><span class="ellipsis">全館 <b>單筆滿NT$900免運</b> · 支持7-11取貨付款 / 宅配到府</span></div>' +
-      '<div class="goods-grid">' + list.map(goodsCard).join('') + '</div>' +
-      '<div class="list-end">— 已經到底啦 —</div>' +
+      '<div class="goods-grid">' + gridContent + '</div>' +
+      (list.length ? '<div class="list-end">— 已經到底啦 —</div>' : '') +
       tabbar('home') +
       '</div>';
     root.innerHTML = html;
@@ -347,8 +392,8 @@
         '<a class="ic" data-act="fav" data-id="' + p.id + '"><img src="' + (fav ? img('../image/tech/like-active.png') : img('../image/tech/like.png')) + '">' + (fav ? '已收藏' : '收藏') + '</a>' +
         '<a class="ic" data-act="tab" data-v="cart"><img src="' + img('../image/tabbar/cart.png') + '">購物車' + (cartCount() ? '<i class="badge-num">' + cartCount() + '</i>' : '') + '</a>' +
         '<div class="btns">' +
-          '<button class="air" data-act="sku" data-mode="both" data-ship="air"><b class="nt">' + money(p.maxPrice) + '</b><span>空運價</span></button>' +
-          '<button class="sea" data-act="sku" data-mode="both" data-ship="sea"><b class="nt">' + money(p.minPrice) + '</b><span>海運價</span></button>' +
+          '<button class="air" data-act="sku" data-mode="both" data-ship="air"><b class="nt">' + money(p.maxPrice) + '</b><span>空運加購</span></button>' +
+          '<button class="sea" data-act="sku" data-mode="both" data-ship="sea"><b class="nt">' + money(p.minPrice) + '</b><span>海運加購</span></button>' +
         '</div>' +
       '</footer>' +
       '</div>';
@@ -375,6 +420,30 @@
      3. 選擇規格彈層
      ========================================================== */
   var SK = null; // { mode: cart|buy|both|edit, cartKey }
+  function autoPreselectSku(p, st) {
+    if (!p || !st || st.v1 != null || st.v2 != null) return;
+    var attrs = Array.isArray(p.productAttributes) ? p.productAttributes : [];
+    var skus = Array.isArray(p.productSkus) ? p.productSkus : [];
+    if (!attrs.length || !skus.length) return;
+    var inStock = skus.filter(function (s) { return Number(s.inventory) > 0; });
+    if (!inStock.length) return;
+    if (attrs.length === 1) {
+      var availV1 = (attrs[0].productAttributeValues || []).filter(function (v) {
+        return inStock.some(function (s) { return s.productAttributeValueId1 === v.id; });
+      });
+      if (availV1.length === 1) st.v1 = availV1[0].id;
+      return;
+    }
+    // 雙屬性：自動預選首個有貨主屬性（顏色）以展示對應實圖；若該色僅 1 個有貨尺碼則順帶預選
+    var firstV1 = inStock[0].productAttributeValueId1;
+    if (firstV1 != null) {
+      st.v1 = firstV1;
+      var availV2 = inStock.filter(function (s) { return s.productAttributeValueId1 === firstV1 && s.productAttributeValueId2 != null; });
+      var uniqV2 = [];
+      availV2.forEach(function (s) { if (uniqV2.indexOf(s.productAttributeValueId2) < 0) uniqV2.push(s.productAttributeValueId2); });
+      if (uniqV2.length === 1) st.v2 = uniqV2[0];
+    }
+  }
   function openSku(mode, cartKey) {
     var p, st;
     if (mode === 'edit') {
@@ -386,6 +455,7 @@
     } else {
       p = PM[DS.pid];
       st = DS;
+      autoPreselectSku(p, st);
     }
     SK = { mode: mode, cartKey: cartKey, st: st };
     drawSku();
@@ -427,7 +497,10 @@
     var maxQty = maxSkuQty(p, st);
     if (sku && st.qty > maxQty) st.qty = maxQty;
     var price = skuPrice(p, sku, st.ship);
-    var pic = (sku && sku.productImageUrl) || cover(p);
+    var colorSku = !sku && st.v1 != null && Array.isArray(p.productSkus)
+      ? p.productSkus.filter(function (s) { return s.productAttributeValueId1 === st.v1 && s.productImageUrl; })[0]
+      : null;
+    var pic = (sku && sku.productImageUrl) || (colorSku && colorSku.productImageUrl) || cover(p);
     var missing = attrs.filter(function (a, i) { return (i === 0 ? st.v1 : st.v2) == null; }).map(function (a) { return a.name; });
     var addr = S.address ? (S.address.type === 'store' ? '7-11 ' + S.address.store : S.address.city + S.address.area) : '請選擇收貨地址';
 
@@ -1107,9 +1180,12 @@
     var mp = PM[BC.main.pid];
     var msku = mp.productSkus.filter(function (s) { return s.id === BC.main.skuId; })[0];
     var list = [{
-      role: '你選的',
+      role: '主品',
       isMain: true,
       inCart: true,
+      slotIdx: -1,
+      swapCount: 0,
+      swapIdx: 0,
       pid: BC.main.pid,
       skuId: BC.main.skuId,
       title: mp.title,
@@ -1122,9 +1198,12 @@
         var cp = PM[r.inCart.pid];
         var csku = cp.productSkus.filter(function (s) { return s.id === r.inCart.skuId; })[0];
         list.push({
-          role: r.name,
+          role: '車內',
           isMain: false,
           inCart: true,
+          slotIdx: idx,
+          swapCount: 0,
+          swapIdx: 0,
           pid: r.inCart.pid,
           skuId: r.inCart.skuId,
           title: cp.title,
@@ -1135,15 +1214,19 @@
       } else {
         var it = recItem(r), rp = PM[it.pid];
         var rsku = rp.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
+        var sellable = r.items.filter(itemSellable);
         list.push({
           role: r.name,
           isMain: false,
           inCart: false,
+          slotIdx: idx,
+          swapCount: sellable.length,
+          swapIdx: Math.min(r.idx + 1, sellable.length),
           pid: it.pid,
           skuId: it.skuId,
           title: rp.title,
           spec: skuShort(rp, rsku) || it.size || '',
-          price: listPrice(rp),
+          price: listPrice(rp, rsku),
           attrs: 'data-act="b-quick" data-id="' + rp.id + '" data-slot="' + idx + '"'
         });
       }
@@ -1154,33 +1237,35 @@
     var entries = currentOutfitEntries();
     if (!entries.length) return '';
     var lookUrl = outfitLookUrl(entries.map(function (e) { return e.pid; }));
-    if (!lookUrl) return '';
-    var t = cardTotals();
-    return '<div class="bd-look' + (anim ? ' swap-in' : '') + '" id="bdLook">' +
-      '<div class="bd-look-media" data-act="b-look-zoom">' +
-        '<img src="' + img(lookUrl) + '" alt="整套上身效果">' +
-        '<span class="look-badge">整套搭配圖</span>' +
-        '<span class="look-zoom">放大</span>' +
-      '</div>' +
-      '<div class="bd-look-info">' +
-        '<div class="look-hd"><span>本套 ' + entries.length + ' 件穿搭</span>' +
-          '<div style="display:flex;align-items:center;gap:6px">' +
-            (BC && BC.colorSetCount > 1
-              ? '<button type="button" class="bd-swap-set" data-act="b-swap-set">↻ 換一套 ' + ((BC.colorSetIdx || 0) + 1) + '/' + BC.colorSetCount + '</button>'
-              : '') +
-            '<a data-act="b-look-zoom">大圖 ›</a>' +
-          '</div>' +
-        '</div>' +
-        '<div class="look-list">' +
-          entries.map(function (e) {
-            return '<div class="look-item" ' + e.attrs + '>' +
-              '<span class="li-tag' + (e.isMain ? ' main' : e.inCart ? ' cart' : '') + '">' + esc(e.role) + '</span>' +
-              '<span class="li-t ellipsis">' + esc(e.title) + '</span>' +
-              (e.spec ? '<span class="li-s">' + esc(e.spec) + '</span>' : '') +
-            '</div>';
-          }).join('') +
-        '</div>' +
-        '<div class="look-price"><span>含主商品套裝價 <b>NT$' + money(t.price) + '</b></span><s>NT$' + money(t.list) + '</s></div>' +
+    return '<div class="bd-look is-unified' + (anim ? ' swap-in' : '') + '" id="bdLook">' +
+      (lookUrl
+        ? '<div class="bd-look-media" data-act="b-look-zoom">' +
+            '<img src="' + img(lookUrl) + '" alt="整套上身效果">' +
+            '<span class="look-badge">整套圖</span>' +
+            '<span class="look-zoom">放大</span>' +
+          '</div>'
+        : '') +
+      '<div class="bd-u-items">' +
+        entries.map(function (e) {
+          var cls = e.isMain ? ' is-main' : (e.inCart ? ' is-incart' : '');
+          var specLabel = e.spec ? (esc(e.spec) + ' ▾') : (e.inCart ? '車內已有' : '選規格 ▾');
+          return '<div class="bd-u-item' + cls + '" ' + e.attrs + '>' +
+            '<img src="' + img(skuImg(e.pid, e.skuId)) + '" alt="">' +
+            '<div class="bd-u-body">' +
+              '<div class="bd-u-top">' +
+                '<span class="bd-u-tag">' + esc(e.role) + '</span>' +
+                '<span class="bd-u-title ellipsis">' + esc(e.title) + '</span>' +
+              '</div>' +
+              '<div class="bd-u-bot">' +
+                '<span class="bd-u-spec">' + specLabel + '</span>' +
+                '<span class="bd-u-pr">NT$' + money(e.price) + '</span>' +
+                (!e.inCart && e.swapCount > 1
+                  ? '<button type="button" class="bd-u-swap" data-act="b-swap" data-i="' + e.slotIdx + '">↻ 換款</button>'
+                  : '') +
+              '</div>' +
+            '</div>' +
+          '</div>';
+        }).join('') +
       '</div>' +
     '</div>';
   }
@@ -1215,64 +1300,23 @@
     var t = cardTotals();
     var c = outfitCounts();
     var text = c.add === 0
-      ? ('車內 ' + c.total + ' 件已齊，合併享套裝價，立省 <em>NT$' + money(t.saving) + '</em>')
-      : ('加 ' + c.add + ' 件湊成 ' + c.total + ' 件套，立省 <em>NT$' + money(t.saving) + '</em>');
-    return '<div class="bd-hd" id="bdHdTxt"><span class="tag">老客專屬</span>' +
-      (BC && BC.colorLabel ? '<span class="tag" style="background:#fff;color:var(--pink);border:1px solid #fbcfe8;margin-right:4px">' + esc(BC.colorLabel) + (BC.pairCode ? ' · ' + esc(BC.pairCode) : '') + '</span>' : '') +
-      text + '</div>';
+      ? ('已齊 ' + c.total + ' 件，合併省 <em>NT$' + money(t.saving) + '</em>')
+      : ('加 ' + c.add + ' 件成套省 <em>NT$' + money(t.saving) + '</em>');
+    return '<div class="bd-hd bd-hd-row" id="bdHdTxt">' +
+      '<div class="bd-hd-main ellipsis"><span class="tag">老客專屬</span>' + text + '</div>' +
+      (BC && BC.colorSetCount > 1
+        ? '<button type="button" class="bd-swap-set" data-act="b-swap-set">↻ 換一套 ' + ((BC.colorSetIdx || 0) + 1) + '/' + BC.colorSetCount + '</button>'
+        : '') +
+    '</div>';
   }
   function bundleBarHtml() {
     var t = cardTotals();
-    return '<div class="bd-bar">' +
+    return '<div class="bd-bar is-slim">' +
       '<div class="bd-sum" id="bdSum">' +
         '<div class="p1">套裝價 <b>NT$' + money(t.price) + '</b></div>' +
-        '<div class="p2"><s>原價 NT$' + money(t.list) + '</s><em>省 NT$' + money(t.saving) + '</em></div>' +
+        '<div class="p2"><s>原價 NT$' + money(t.list) + '</s><em>省 NT$' + money(t.saving) + '</em><a data-act="b-rule">規則 ▸</a></div>' +
       '</div>' +
       '<button type="button" class="bd-add" data-act="b-add">' + ctaLabel() + '</button>' +
-    '</div>' +
-    '<div class="bd-note">套裝價含主商品 · 僅展示對應 SKU 顏色搭配 · <a data-act="b-rule">退貨規則 ▸</a></div>';
-  }
-  function mainCardCompactHtml() {
-    var mp = PM[BC.main.pid];
-    if (!mp) return '';
-    var sku = mp.productSkus.filter(function (s) { return s.id === BC.main.skuId; })[0];
-    var specTxt = skuShort(mp, sku) || '';
-    var quickAttrs = 'data-act="b-quick" data-id="' + mp.id + '" data-ck="' + BC.lineKey + '"';
-    return '<div class="bd-rec is-sm is-main" id="bdRecMain">' +
-      '<div class="pic" ' + quickAttrs + '>' +
-        '<img src="' + img(skuImg(mp.id, BC.main.skuId)) + '" alt="">' +
-        '<span class="cat">主商品</span>' +
-        '<span class="swap" style="pointer-events:none;color:var(--pink);font-weight:bold">車內已有</span>' +
-      '</div>' +
-      '<div class="meta">' +
-        '<span class="brand">' + esc(brandOf(mp.id)) + '</span>' +
-        (specTxt ? '<button type="button" class="size" ' + quickAttrs + '>' + esc(specTxt) + '</button>' : '') +
-      '</div>' +
-      '<div class="lp">原價 NT$' + money(BC.main.price) + '</div>' +
-    '</div>';
-  }
-  function recCardCompactHtml(r, i, anim) {
-    var sellable = r.items.filter(itemSellable);
-    var it = r.inCart ? { pid: r.inCart.pid, skuId: r.inCart.skuId } : recItem(r);
-    if (!it || !PM[it.pid]) return '';
-    var p = PM[it.pid];
-    var sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
-    var specTxt = skuShort(p, sku) || it.size || '';
-    var quickAttrs = 'data-act="b-quick" data-id="' + p.id + '"' + (r.inCart ? ' data-ck="' + r.inCart.key + '"' : ' data-slot="' + i + '"');
-    var swapIdx = Math.min(r.idx + 1, sellable.length);
-    return '<div class="bd-rec is-sm' + (anim ? ' ' + anim : '') + '" id="bdRec' + i + '">' +
-      '<div class="pic" ' + quickAttrs + '>' +
-        '<img src="' + img(skuImg(p.id, it.skuId)) + '" alt="">' +
-        '<span class="cat">' + esc(r.name) + '</span>' +
-        (!r.inCart && sellable.length > 1
-          ? '<button type="button" class="swap" data-act="b-swap" data-i="' + i + '">↻ 換款 <small>' + swapIdx + '/' + sellable.length + '</small></button>'
-          : (r.inCart ? '<span class="swap" style="pointer-events:none;color:var(--pink);font-weight:bold">車內已有</span>' : '')) +
-      '</div>' +
-      '<div class="meta">' +
-        '<span class="brand">' + esc(brandOf(p.id)) + '</span>' +
-        (specTxt ? '<button type="button" class="size" ' + quickAttrs + '>' + esc(specTxt) + '</button>' : '') +
-      '</div>' +
-      '<div class="lp">原價 NT$' + money(r.inCart ? r.inCart.price : listPrice(p)) + '</div>' +
     '</div>';
   }
   function mainsHtml() {
@@ -1285,11 +1329,6 @@
       return '<a class="' + (c.key === BC.lineKey ? 'on' : '') + '" data-act="b-target" data-k="' + c.key + '">' + esc(p.title) + (col ? ' · ' + esc(col.name) : '') + '</a>';
     }).join('') + '</div>';
   }
-  function recsBodyHtml() {
-    var cards = [mainCardCompactHtml()].concat(BC.recs.map(function (r, i) { return recCardCompactHtml(r, i, ''); })).filter(Boolean);
-    if (!cards.length) return '';
-    return '<div class="bd-recs is-sm hide-scroll">' + cards.join('<span class="plus">+</span>') + '</div>';
-  }
   function bundleCardHtml(attached) {
     if (!BC) return '';
     return '<div class="ct-card bd-card' + (attached ? ' attached' : '') + '" id="bundleCard">' +
@@ -1297,7 +1336,6 @@
       bundleHeaderHtml() +
       mainsHtml() +
       outfitLookHtml(false) +
-      recsBodyHtml() +
       bundleBarHtml() +
       '</div>';
   }
@@ -1316,8 +1354,6 @@
     }
     if (j === r.idx && !explain) return;
     r.idx = j;
-    var el = document.getElementById('bdRec' + i);
-    if (el) el.outerHTML = recCardCompactHtml(r, i, 'swap-in');
     var look = document.getElementById('bdLook');
     if (look) look.outerHTML = outfitLookHtml(true);
     var hd = document.getElementById('bdHdTxt');
@@ -1326,7 +1362,7 @@
     if (sum) {
       var t = cardTotals();
       sum.innerHTML = '<div class="p1">套裝價 <b>NT$' + money(t.price) + '</b></div>' +
-        '<div class="p2"><s>原價 NT$' + money(t.list) + '</s><em>省 NT$' + money(t.saving) + '</em></div>';
+        '<div class="p2"><s>原價 NT$' + money(t.list) + '</s><em>省 NT$' + money(t.saving) + '</em><a data-act="b-rule">規則 ▸</a></div>';
     }
     track('bundle_swap', { template_id: BC.tpl.id, slot_index: i + 1, mode: 'pick', from_spu: from, to_spu: recItem(r).pid, candidate_pos: j + 1 });
     fbq('trackCustom', 'BundleSwap', { template_id: BC.tpl.id, slot_index: i + 1, mode: 'pick', content_ids: [String(recItem(r).pid)] });
@@ -2037,6 +2073,7 @@
     switch (a) {
       case 'cat': S.cat = id; S.sub = null; S.homeScroll = 0; renderHome(); break;
       case 'sub': S.sub = id; renderHome(); break;
+      case 'sub-reset': S.sub = null; renderHome(); break;
       case 'product':
         if (location.hash.replace('#', '') === '' || location.hash === '#/') S.homeScroll = window.scrollY;
         closeLayers(); go('/p/' + id); break;

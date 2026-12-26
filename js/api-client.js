@@ -183,22 +183,22 @@
             '</div>' +
           '</div>' +
           '<div id="login-err" class="adm-login-err" style="' + (noticeMsg ? '' : 'display:none') + '">' + (noticeMsg || '') + '</div>' +
-          '<form id="adm-login-form" class="adm-login-form" autocomplete="on">' +
+          '<form id="adm-login-form" class="adm-login-form" autocomplete="on" novalidate>' +
             '<div class="adm-login-field">' +
               '<label for="lg_user">管理员账号</label>' +
-              '<input class="inp" id="lg_user" name="username" type="text" placeholder="请输入账号" autocomplete="username" required autofocus>' +
+              '<input class="inp" id="lg_user" name="username" type="text" placeholder="请输入账号" autocomplete="username" autofocus>' +
             '</div>' +
             '<div class="adm-login-field">' +
               '<label for="lg_pass">登录密码</label>' +
               '<div class="adm-pass-wrap">' +
-                '<input class="inp" id="lg_pass" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" required>' +
+                '<input class="inp" id="lg_pass" name="password" type="password" placeholder="请输入密码" autocomplete="current-password">' +
                 '<button type="button" class="adm-pass-eye" id="lg_eye" title="显示/隐藏密码">显示</button>' +
               '</div>' +
             '</div>' +
             '<div class="adm-login-field">' +
               '<label for="lg_cap">验证码</label>' +
               '<div class="adm-captcha-row">' +
-                '<input class="inp" id="lg_cap" name="captcha" type="text" maxlength="6" placeholder="请输入右侧验证码" autocomplete="off" required>' +
+                '<input class="inp" id="lg_cap" name="captcha" type="text" maxlength="6" placeholder="请输入右侧验证码" autocomplete="off">' +
                 '<button type="button" class="adm-captcha-box" id="lg_cap_btn" title="点击刷新验证码">加载中…</button>' +
               '</div>' +
               '<div class="adm-captcha-tip">点击图形可换一张（不区分大小写）</div>' +
@@ -244,15 +244,18 @@
       passInp.type = show ? 'text' : 'password';
       eyeBtn.textContent = show ? '隐藏' : '显示';
     });
+    form.addEventListener('input', function () { showErr(''); });
 
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       if (busy) return;
-      var username = (document.getElementById('lg_user').value || '').trim();
+      var userInp = document.getElementById('lg_user');
+      var username = (userInp && userInp.value || '').trim();
       var password = passInp.value || '';
       var captchaCode = (capInp.value || '').trim();
-      if (!username || !password) { showErr('请输入账号和密码'); return; }
-      if (!captchaCode) { showErr('请输入图形验证码'); return; }
+      if (!username) { showErr('请输入管理员账号'); if (userInp) userInp.focus(); return; }
+      if (!password) { showErr('请输入登录密码'); passInp.focus(); return; }
+      if (!captchaCode) { showErr('请输入图形验证码'); capInp.focus(); return; }
 
       busy = true;
       submitBtn.disabled = true;
