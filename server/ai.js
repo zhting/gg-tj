@@ -845,15 +845,11 @@ async function callImageScene(cfg, sceneKey, prompt, prefix = 'ai', options = {}
 function resolveLookUrl(outfitLooks, pids) {
   const map = outfitLooks || {};
   const key = pids.slice().sort((a, b) => Number(a) - Number(b)).join('_');
-  if (map[key]) return { url: map[key], key, exact: true };
-  for (const k of Object.keys(map)) {
-    const parts = k.split('_').map(Number);
-    if (pids.filter((id) => parts.includes(Number(id))).length >= 2) {
-      return { url: map[k], key: k, exact: false };
-    }
+  const exactUrl = map[key];
+  if (exactUrl && !isPresetOutfitLookPath(exactUrl)) {
+    return { url: exactUrl, key, exact: true };
   }
-  const firstKey = Object.keys(map)[0];
-  return { url: firstKey ? map[firstKey] : '', key, exact: false };
+  return { url: '', key, exact: false };
 }
 
 function computeRulePlans({ mainProduct, mainColor, candidates, style, rate, skipSoldOut, matchPrefSize, justSoldOut, sizePref, outfitLooks }) {
@@ -1126,10 +1122,12 @@ function pickModelForProduct(models, mainProduct, matchProducts = []) {
     return { code: '', name: '男装默认模特', region: '台湾', gender: '男', ageGroup: '25-34岁', bodyType: '标准修身', photo: '' };
   }
 
-  // Unisex outfit: prefer unisex model if available, otherwise first enabled model
+  // Unisex outfit: prefer female or unisex model first (store catalog is womenswear-first)
+  const femaleHit = enabledModels.find((m) => m.gender === '女');
+  if (femaleHit) return femaleHit;
   const neutralHit = enabledModels.find((m) => m.gender === '中性');
   if (neutralHit) return neutralHit;
-  return enabledModels[0] || allModels[0] || null;
+  return enabledModels[0] || allModels.find((m) => m && m.gender === '女') || allModels[0] || null;
 }
 
 async function generateModelProfile({ aiConfig, input, existingModels }) {
@@ -1788,7 +1786,7 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
     const mod = pickModelForProduct(models, mp, matchProducts);
     const look = resolveLookUrl(outfitLooks, [mainPid].concat(matchPids));
     let flatlayUrl = resolveProductRefImageUrl(mp, mainColor);
-    let modelLookUrl = (mod && mod.photo) ? mod.photo : look.url;
+    let modelLookUrl = look.url || '';
     const imgSuffix = selectedPlans.length > 1 ? `_s${idx + 1}` : '';
 
     if (useLiveFlatlay || useLiveModelLook) {

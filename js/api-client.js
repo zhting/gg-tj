@@ -84,7 +84,12 @@
       if (Array.isArray(cfg.bundle.slots) && cfg.bundle.slots.length) B.bundle.slots = cfg.bundle.slots;
     }
     if (cfg.outfitLooks && typeof cfg.outfitLooks === 'object') {
-      B.outfitLooks = Object.assign({}, B.outfitLooks, cfg.outfitLooks);
+      var cleanLooks = {};
+      Object.keys(cfg.outfitLooks).forEach(function (k) {
+        var u = String(cfg.outfitLooks[k] || '').trim();
+        if (u && !/(?:^|\/)image\/outfits\//i.test(u)) cleanLooks[k] = u;
+      });
+      B.outfitLooks = cleanLooks;
     }
   }
 

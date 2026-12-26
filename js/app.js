@@ -846,9 +846,12 @@
     if (gMain === 'unisex' || gCand === 'unisex') return true;
     return gMain === gCand;
   }
+  function isLegacyOutfitLookUrl(u) {
+    return /(?:^|\/)image\/outfits\//i.test(String(u || '').trim());
+  }
   function normalizeLookUrl(u) {
     var s = String(u || '').trim();
-    if (!s) return '';
+    if (!s || isLegacyOutfitLookUrl(s)) return '';
     if (/^image\//.test(s)) return '../' + s;
     return s;
   }
@@ -1422,11 +1425,8 @@
   function outfitLookUrl(pids) {
     var looks = (B && B.outfitLooks) || {};
     var key = pids.slice().sort(function (a, b) { return a - b; }).join('_');
-    if (looks[key]) return looks[key];
-    var isWomen = pids.indexOf(250358) > -1 || pids.some(function (id) { return detectGenderSimple(PM[id]) === 'female'; });
-    var shoe = pids.filter(function (id) { return catOf(id) === '運動鞋'; })[0] || 249800;
-    var fallbackKey = isWomen ? (shoe + '_250151_250358') : (shoe + '_250105_250151');
-    return looks[fallbackKey] || looks[isWomen ? '249800_250151_250358' : '249800_250105_250151'] || looks['249800_250105_250151'] || '';
+    var exact = looks[key];
+    return exact ? normalizeLookUrl(exact) : '';
   }
   function currentOutfitEntries() {
     if (!BC) return [];
@@ -1523,7 +1523,7 @@
     '</div>';
   }
   function openLookZoom(pids, price, listTotal, entries, customLookUrl) {
-    var lookUrl = customLookUrl || outfitLookUrl(pids);
+    var lookUrl = normalizeLookUrl(customLookUrl) || outfitLookUrl(pids);
     if (!lookUrl) return;
     var itemsHtml = (entries || []).map(function (e) {
       return '<div class="lz-item"><img src="' + img(skuImg(e.pid, e.skuId)) + '" alt="">' +
@@ -1832,11 +1832,12 @@
   /* ---------- 購物車套裝分組（PRD §4.5） ---------- */
   function bundleGroupHtml(b) {
     var list = bundleList(b);
+    var bLookUrl = normalizeLookUrl(b.lookUrl) || outfitLookUrl(b.items.map(function (it) { return it.pid; }));
     return '<div class="bd-group' + (S.scrollBundleId === b.id ? ' flash' : '') + '" id="bg-' + b.id + '">' +
       '<div class="bg-hd"><a class="ck' + (b.checked ? ' on' : '') + '" data-act="b-check" data-b="' + b.id + '"></a>' +
         '<div class="bg-t"><div class="r1"><span class="tag">套裝</span><span class="nm ellipsis">' + esc(b.name) + '</span><b>NT$' + money(b.price) + '</b></div>' +
         '<div class="r2">原價 <s>NT$' + money(list) + '</s><em>省 NT$' + money(Math.max(0, list - b.price)) + '</em>' +
-          '<a class="bg-look-btn" data-act="bg-look-zoom" data-b="' + b.id + '">看上身效果 ›</a>' +
+          (bLookUrl ? '<a class="bg-look-btn" data-act="bg-look-zoom" data-b="' + b.id + '">看上身效果 ›</a>' : '') +
         '</div></div></div>' +
       b.items.map(function (it, k) {
         var p = PM[it.pid];

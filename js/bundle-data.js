@@ -49,15 +49,8 @@ window.GG_BUNDLE = {
   // 同一訂單同一套裝最多 N 套 §3.5
   maxPerOrder: 2,
 
-  // 整套上身效果圖（以排序後的商品 ID 組合為鍵，切換搭配款時同步更新上身圖）
-  outfitLooks: {
-    '249800_250105_250151': '../image/outfits/outfit_249800_250105_250151.jpg',
-    '249802_250105_250151': '../image/outfits/outfit_249802_250105_250151.jpg',
-    '249858_250105_250151': '../image/outfits/outfit_249858_250105_250151.jpg',
-    '249800_250151_250358': '../image/outfits/outfit_249800_250151_250358.jpg',
-    '249802_250151_250358': '../image/outfits/outfit_249802_250151_250358.jpg',
-    '249858_250151_250358': '../image/outfits/outfit_249858_250151_250358.jpg'
-  },
+  // 整套上身效果圖（由後台 AI 生圖或手動上傳維護，已移除舊原型時期預設圖）
+  outfitLooks: {},
 
   // 三個獨立演示場景預設數據（互不干擾）
   demos: {
@@ -107,7 +100,12 @@ window.GG_BUNDLE_DEFAULT = JSON.parse(JSON.stringify(window.GG_BUNDLE));
       if (Array.isArray(cfg.bundle.slots) && cfg.bundle.slots.length) B.bundle.slots = cfg.bundle.slots;
     }
     if (cfg.outfitLooks && typeof cfg.outfitLooks === 'object') {
-      B.outfitLooks = Object.assign({}, B.outfitLooks, cfg.outfitLooks);
+      var cleanLooks = {};
+      Object.keys(cfg.outfitLooks).forEach(function (k) {
+        var u = String(cfg.outfitLooks[k] || '').trim();
+        if (u && !/(?:^|\/)image\/outfits\//i.test(u)) cleanLooks[k] = u;
+      });
+      B.outfitLooks = cleanLooks;
     }
   } catch (e) {}
 })();
