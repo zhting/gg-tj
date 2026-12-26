@@ -28,8 +28,40 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
     });
   }
+  function decodeEntities(s) {
+    return String(s == null ? '' : s)
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/g, '&');
+  }
+  var ADM_IMG_FALLBACK = 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">' +
+    '<rect width="160" height="160" fill="#f1f5f9"/>' +
+    '<rect x="46" y="44" width="68" height="52" rx="6" fill="none" stroke="#cbd5e1" stroke-width="4"/>' +
+    '<circle cx="67" cy="63" r="6" fill="#cbd5e1"/>' +
+    '<path d="M52 90l18-16 14 12 10-9 14 13" fill="none" stroke="#cbd5e1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<text x="80" y="122" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="12">暂无图片</text>' +
+    '</svg>'
+  );
+  document.addEventListener('error', function (e) {
+    var el = e.target;
+    if (el && el.tagName === 'IMG' && !el.getAttribute('data-fb')) {
+      el.setAttribute('data-fb', '1');
+      el.src = ADM_IMG_FALLBACK;
+    }
+  }, true);
   function money(n) { return Math.round(Number(n) || 0).toLocaleString('en-US'); }
-  function listPrice(p) { return Math.max(p.originalPrice || 0, p.maxPrice || 0); }
+  function listPrice(p, colorOrSku) {
+    if (colorOrSku && Number(colorOrSku.price) > 0) return Number(colorOrSku.price);
+    if (colorOrSku) {
+      var sp = Number(colorOrSku.depletionPrice || colorOrSku.appPrice || 0);
+      if (sp > 0) return sp;
+    }
+    if (!p) return 0;
+    return Number(p.minPrice) || Number(p.maxPrice) || Number(p.originalPrice) || 0;
+  }
   function catOf(pid) { return (B.categories && B.categories[pid]) || '其他'; }
   var CAT_TREE_MAP = {
     250358: ['服裝', '女裝', '短袖T恤'],
@@ -615,7 +647,27 @@
     snailCatalogMode: HAS_API ? 'sample' : 'offline',
     snailTotal: HAS_API ? 0 : SNAIL_MALL_CATALOG.length,
     settings: { mode: 'sample', apiBase: 'https://api.woniugg.com/api/admin/', hasToken: false, tokenPreview: '', cnyToTwdRate: 4.4 },
-    aiConfig: { enabled: false, mode: 'mock', baseUrl: 'https://api.openai.com/v1', hasApiKey: false, apiKeyPreview: '', defaultModel: 'gpt-4o-mini', defaultImageModel: 'gpt-image-1', timeoutMs: 30000, availableModels: [], modelCatalog: [], modelsByType: { chat: [], image: [], other: [] }, scenes: {} },
+    aiConfig: {
+      enabled: false,
+      mode: 'mock',
+      baseUrl: 'https://api.openai.com/v1',
+      hasApiKey: false,
+      apiKeyPreview: '',
+      defaultModel: 'gpt-4o-mini',
+      defaultImageModel: 'gpt-image-1',
+      timeoutMs: 30000,
+      availableModels: [],
+      modelCatalog: [],
+      modelsByType: { chat: [], image: [], other: [] },
+      scenes: {
+        batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '为列表商品生成单品组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+        create_plan: { label: '新建套装 · AI 推荐方案', desc: '根据主商品与风格偏好生成多套搭配建议', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+        model_persona: { label: '模特管理 · AI 生成模特档案', desc: '按受众地区/年龄/职业/兴趣生成模特人设文案', type: 'chat', model: 'gpt-4o-mini', temperature: 0.8, enabled: true },
+        img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '将套装内单品合成为干净平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+        img_model_look: { label: 'AI 图像 · 生成模特上身图', desc: '结合选定模特与套装单品生成全身试穿效果图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+        img_model_photo: { label: '模特管理 · AI 生成模特头像', desc: '按人口统计与身材条件生成模特形象照片', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true }
+      }
+    },
     aiTestResult: null,
     aiSceneTestMap: {},
     aiCatalogTab: 'chat',
@@ -629,13 +681,27 @@
     orderSummary: { orderCount: 0, bundleOrderCount: 0, gmv: 0 },
     orders: [],
     ordersLoading: false,
+    orderFilter: { kw: '', status: 'all' },
     analytics: null,
     dbPath: 'data/ggtj.db',
     modelFilter: { kw: '', region: 'all', gender: 'all', ageGroup: 'all', occupation: 'all', heightRange: 'all', bodyType: 'all', interest: 'all', style: 'all' },
+    modelFiltersExpanded: false,
     todoAiScope: 'list', // 'list' | 'extended'
     todoAiImageMode: 'both', // 'both' | 'flatlay' | 'model'
     todoAiCount: 3, // 1..30 total best-matching sets across selected scope
     todoBatchLoading: false,
+    todoBatchProgress: null,
+    sidebarCollapsed: (function () {
+      try {
+        var saved = localStorage.getItem('gg_admin_side_collapsed');
+        if (saved === '1') return true;
+        if (saved === '0') return false;
+      } catch (e) {}
+      return typeof window !== 'undefined' && window.innerWidth <= 1080 && window.innerWidth > 820;
+    })(),
+    sidebarManual: (function () {
+      try { return localStorage.getItem('gg_admin_side_collapsed') !== null; } catch (e) { return false; }
+    })(),
     pairModal: null,
     extLibPids: loadExtLibPids(),
     models: loadModels(),
@@ -678,7 +744,11 @@
     if (boot.user) ST.currentUser = boot.user;
     if (boot.orderSummary) ST.orderSummary = boot.orderSummary;
     if (boot.settings) ST.settings = boot.settings;
-    if (boot.aiConfig) ST.aiConfig = boot.aiConfig;
+    if (boot.aiConfig) {
+      var prevScenes = ST.aiConfig && ST.aiConfig.scenes ? ST.aiConfig.scenes : {};
+      ST.aiConfig = boot.aiConfig;
+      if (!ST.aiConfig.scenes || !Object.keys(ST.aiConfig.scenes).length) ST.aiConfig.scenes = prevScenes;
+    }
     if (boot.dictionaries) ST.dictionaries = boot.dictionaries;
     if (boot.dictSyncedAt) ST.dictSyncedAt = boot.dictSyncedAt;
     if (Array.isArray(boot.syncLogs)) ST.syncLogs = boot.syncLogs;
@@ -801,6 +871,7 @@
       }
     }
     ST.snailLoading = true;
+    if (!silent) render();
     API.listWoniugouProducts(query).then(function (res) {
       var arr = (res && Array.isArray(res.content) ? res.content : []).map(normalizeWoniugouForUi).filter(Boolean);
       SNAIL_MALL_CATALOG = arr;
@@ -1021,7 +1092,7 @@
     ST.dirty = false;
     saveMeta({ publishedAt: ts });
     render();
-    toast(fromListRec ? '已将「' + fromListRec.name + '」发布至前台原型！' : '已保存并发布至前台原型！打开/刷新前台购物车即可体验最新搭配');
+    toast(fromListRec ? '已将「' + fromListRec.name + '」发布至前台商城！' : '已保存并发布至前台商城！打开/刷新前台购物车即可体验最新搭配');
   }
 
   function resetToDefault() {
@@ -1631,12 +1702,17 @@
     return textHay.toLowerCase().indexOf(q.toLowerCase()) > -1;
   }
 
-  function pairBundlePrice(r) {
+  function pairListTotal(r) {
     var mp = PM[r.mainPid];
     if (!mp) return 0;
-    var listTotal = (mp.minPrice || listPrice(mp)) + r.matchPids.reduce(function (sum, id) {
-      return sum + (PM[id] ? listPrice(PM[id]) : 0);
+    var mc = pairMainColorOf(r);
+    return listPrice(mp, mc) + (r.matchPids || []).reduce(function (sum, id) {
+      return sum + (PM[id] ? listPrice(PM[id], pairMatchColorOf(r, id)) : 0);
     }, 0);
+  }
+
+  function pairBundlePrice(r) {
+    var listTotal = pairListTotal(r);
     var rate = typeof r.rate === 'number' ? r.rate : 0.8;
     return Math.round(listTotal * rate / 10) * 10;
   }
@@ -1699,9 +1775,7 @@
           rows.map(function (r) {
             var mp = PM[r.mainPid];
             var pids = [r.mainPid].concat(r.matchPids);
-            var listTotal = (mp.minPrice || listPrice(mp)) + r.matchPids.reduce(function (sum, id) {
-              return sum + (PM[id] ? listPrice(PM[id]) : 0);
-            }, 0);
+            var listTotal = pairListTotal(r);
             var costTotal = pids.reduce(function (sum, id) { return sum + costOf(id); }, 0);
             var rate = typeof r.rate === 'number' ? r.rate : 0.8;
             var bundlePrice = Math.round(listTotal * rate / 10) * 10;
@@ -1774,8 +1848,8 @@
                   '<div class="bundle-item is-main pp-clickable" data-act="preview-product" data-pid="' + mp.id + '" title="点击预览商品详情">' +
                     '<img src="' + esc((rMainColor && rMainColor.image) || prodImg(mp)) + '" alt="">' +
                     '<div class="bundle-item-info">' +
-                      '<span class="bundle-item-t">主品 · #' + mp.id + ' ' + esc(mp.title) + '</span>' +
-                      '<span class="bundle-item-m" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' + colorChipHtml(rMainColor, 'on') + '<span>NT$' + money((rMainColor && rMainColor.price) || mp.minPrice || listPrice(mp)) + '</span></span>' +
+                      '<div class="bundle-item-head"><span class="bi-role is-main">主</span><span class="bundle-item-t">' + esc(mp.title) + '</span></div>' +
+                      '<div class="bundle-item-m"><span>#' + mp.id + '</span>' + colorChipHtml(rMainColor, 'on') + '<span class="bi-price">NT$' + money(listPrice(mp, rMainColor)) + '</span></div>' +
                     '</div>' +
                   '</div>' +
                   r.matchPids.map(function (id) {
@@ -1785,8 +1859,8 @@
                     return '<div class="bundle-item pp-clickable" data-act="preview-product" data-pid="' + id + '" title="点击预览商品详情">' +
                       '<img src="' + esc((mc && mc.image) || prodImg(p)) + '" alt="">' +
                       '<div class="bundle-item-info">' +
-                        '<span class="bundle-item-t">搭配 · #' + id + ' ' + esc(p.title) + '</span>' +
-                        '<span class="bundle-item-m" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' + colorChipHtml(mc) + '<span>NT$' + money((mc && mc.price) || listPrice(p)) + '</span></span>' +
+                        '<div class="bundle-item-head"><span class="bi-role">搭</span><span class="bundle-item-t">' + esc(p.title) + '</span></div>' +
+                        '<div class="bundle-item-m"><span>#' + id + '</span>' + colorChipHtml(mc) + '<span class="bi-price">NT$' + money(listPrice(p, mc)) + '</span></div>' +
                       '</div>' +
                     '</div>';
                   }).join('') +
@@ -1825,10 +1899,9 @@
       : emptyHtml;
 
     var tableHtml = rows.length
-      ? '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+      ? '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
           '<thead><tr>' +
-            '<th>搭配编号</th>' +
-            '<th>整套上身图与套装名</th>' +
+            '<th>搭配编号与套装名</th>' +
             '<th>主商品</th>' +
             '<th>搭配单品</th>' +
             '<th>套装价 / 省 / 毛利</th>' +
@@ -1840,9 +1913,7 @@
             rows.map(function (r) {
               var mp = PM[r.mainPid];
               var pids = [r.mainPid].concat(r.matchPids);
-              var listTotal = (mp.minPrice || listPrice(mp)) + r.matchPids.reduce(function (sum, id) {
-                return sum + (PM[id] ? listPrice(PM[id]) : 0);
-              }, 0);
+              var listTotal = pairListTotal(r);
               var costTotal = pids.reduce(function (sum, id) { return sum + costOf(id); }, 0);
               var rate = typeof r.rate === 'number' ? r.rate : 0.8;
               var bundlePrice = Math.round(listTotal * rate / 10) * 10;
@@ -1869,13 +1940,17 @@
                   '</div>'
                 : '';
 
+              var rMainColor = pairMainColorOf(r);
               return '<tr class="' + (!isPending && !r.enabled ? 'is-off' : '') + '">' +
-                '<td style="white-space:nowrap"><span class="dp-code">' + esc(r.code || 'DP-1000') + '</span></td>' +
-
                 '<td><div class="pg-look-cell">' +
                   '<div class="dual-looks">' + flatlayThumb + modelThumb + '</div>' +
                   '<div style="min-width:0">' +
-                    '<div class="pg-look-t">' + esc(r.name) + (!isPending && r.isLive ? ' <span class="tag tag-ok">前台生效</span>' : '') + (r.isMock !== false ? ' ' + mockTag(true, '模拟') : '') + '</div>' +
+                    '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:3px">' +
+                      '<span class="dp-code">' + esc(r.code || 'DP-1000') + '</span>' +
+                      (!isPending && r.isLive ? '<span class="tag tag-ok">前台生效</span>' : '') +
+                      (r.isMock !== false ? mockTag(true, '模拟') : '') +
+                    '</div>' +
+                    '<div class="pg-look-t">' + esc(r.name) + '</div>' +
                     '<div class="pg-look-s">' + esc(r.tplName || '運動穿搭三件組') + ' · ' + discLabel + ' 折 · ' + esc(r.updatedAt || '刚刚') + '</div>' +
                     (r.matchedModel
                       ? '<div class="pg-look-s" style="color:var(--pink);margin-top:2px">模特：' + esc(r.matchedModel.code + ' · ' + (r.matchedModel.region || '台湾') + ' · ' + r.matchedModel.gender + ' · ' + r.matchedModel.ageGroup) + '</div>'
@@ -1883,8 +1958,8 @@
                   '</div>' +
                 '</div></td>' +
 
-                '<td><div class="pg-chips"><span class="pg-chip pp-clickable" data-act="preview-product" data-pid="' + mp.id + '" title="点击预览：' + esc(mp.title) + '"><img src="' + esc((pairMainColorOf(r) && pairMainColorOf(r).image) || prodImg(mp)) + '"><span>#' + mp.id + ' · ' + esc(mp.title) + '</span> ' + colorChipHtml(pairMainColorOf(r), 'on') + '</span></div>' +
-                  '<div class="pg-look-s" style="margin-top:3px">' + esc(catOf(mp.id)) + ' · NT$' + money(mp.minPrice || listPrice(mp)) + '</div>' +
+                '<td><div class="pg-chips"><span class="pg-chip pp-clickable" data-act="preview-product" data-pid="' + mp.id + '" title="点击预览：' + esc(mp.title) + '"><img src="' + esc((rMainColor && rMainColor.image) || prodImg(mp)) + '"><span>#' + mp.id + ' · ' + esc(mp.title) + '</span> ' + colorChipHtml(rMainColor, 'on') + '</span></div>' +
+                  '<div class="pg-look-s" style="margin-top:3px">' + esc(catOf(mp.id)) + ' · NT$' + money(listPrice(mp, rMainColor)) + '</div>' +
                 '</td>' +
 
                 '<td><div class="pg-chips">' +
@@ -2085,7 +2160,7 @@
         '</div>' +
       '</div>' +
 
-      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
         '<thead><tr>' +
           '<th>商品信息</th>' +
           '<th>品类（1级 › 2级 › 3级） / 品牌</th>' +
@@ -2172,37 +2247,41 @@
 
     return '<div class="stack">' +
       renderTodoSubTabs() +
-      '<div class="todo-banner">' +
-        '<div>' +
-          '<h2>当前列表商品库（共 ' + D.products.length + ' 款）</h2>' +
-          '<p id="todo_scope_hint">' + scopeHint + '</p>' +
-        '</div>' +
-        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-          '<div class="scope-wrap">' +
-            '<span class="scope-lbl">搭配范围</span>' +
-            '<button type="button" class="scope-pill' + (scope === 'list' ? ' on' : '') + '" data-act="todo-scope" data-v="list">当前列表商品</button>' +
-            '<button type="button" class="scope-pill' + (scope === 'extended' ? ' on' : '') + '" data-act="todo-scope" data-v="extended">扩展搭配库</button>' +
+      '<div class="todo-banner is-structured">' +
+        '<div class="todo-banner-top">' +
+          '<div>' +
+            '<h2>当前列表商品库（共 ' + D.products.length + ' 款）</h2>' +
+            '<p id="todo_scope_hint">' + scopeHint + '</p>' +
           '</div>' +
-          '<div class="scope-wrap">' +
-            '<span class="scope-lbl">出图模式</span>' +
-            '<button type="button" class="scope-pill' + (imgMode === 'both' ? ' on' : '') + '" data-act="todo-img-mode" data-v="both">摆拍图 + 模特图</button>' +
-            '<button type="button" class="scope-pill' + (imgMode === 'flatlay' ? ' on' : '') + '" data-act="todo-img-mode" data-v="flatlay">仅摆拍图</button>' +
-            '<button type="button" class="scope-pill' + (imgMode === 'model' ? ' on' : '') + '" data-act="todo-img-mode" data-v="model">仅模特图</button>' +
-          '</div>' +
-          '<div class="scope-wrap" title="从当前商品范围内优选搭配效果最佳的最终生成套数（1~30 套），选多少套即生成多少套搭配与对应搭配图">' +
-            '<span class="scope-lbl">生成套数</span>' +
-            [1, 3, 5, 10].map(function (n) {
-              return '<button type="button" class="scope-pill' + (aiCount === n ? ' on' : '') + '" data-act="todo-ai-count" data-v="' + n + '">' + n + '套</button>';
-            }).join('') +
-            '<input type="number" class="scope-num-inp" id="todo_ai_count" min="1" max="30" step="1" value="' + aiCount + '" aria-label="自定义最终生成套数">' +
-            '<span class="scope-unit">套</span>' +
-          '</div>' +
-          (pendingTotal > 0
-            ? '<button class="btn btn-soft" data-act="nav-bundles" data-audit="pending">查看待审核搭配（' + pendingTotal + '）→</button>'
-            : '') +
-          '<button class="btn btn-ai" id="ai_batch_todo_btn" data-act="ai-batch-todo"' + (ST.todoBatchLoading ? ' disabled' : '') + '>' + batchBtnText + '</button>' +
           aiScenePill('batch_pair') +
         '</div>' +
+        '<div class="todo-controls-bar">' +
+          '<div class="todo-controls-left">' +
+            '<div class="scope-wrap">' +
+              '<span class="scope-lbl">搭配范围</span>' +
+              '<button type="button" class="scope-pill' + (scope === 'list' ? ' on' : '') + '" data-act="todo-scope" data-v="list">当前列表商品</button>' +
+              '<button type="button" class="scope-pill' + (scope === 'extended' ? ' on' : '') + '" data-act="todo-scope" data-v="extended">扩展搭配库</button>' +
+            '</div>' +
+            '<div class="scope-wrap">' +
+              '<span class="scope-lbl">出图模式</span>' +
+              '<button type="button" class="scope-pill' + (imgMode === 'both' ? ' on' : '') + '" data-act="todo-img-mode" data-v="both">摆拍图 + 模特图</button>' +
+              '<button type="button" class="scope-pill' + (imgMode === 'flatlay' ? ' on' : '') + '" data-act="todo-img-mode" data-v="flatlay">仅摆拍图</button>' +
+              '<button type="button" class="scope-pill' + (imgMode === 'model' ? ' on' : '') + '" data-act="todo-img-mode" data-v="model">仅模特图</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="todo-controls-right">' +
+            '<div class="scope-wrap" title="从当前商品范围内优选搭配效果最佳的最终生成套数（1~30 套），选多少套即生成多少套搭配与对应搭配图">' +
+              '<span class="scope-lbl">生成套数</span>' +
+              [1, 3, 5, 10].map(function (n) {
+                return '<button type="button" class="scope-pill' + (aiCount === n ? ' on' : '') + '" data-act="todo-ai-count" data-v="' + n + '">' + n + '套</button>';
+              }).join('') +
+              '<input type="number" class="scope-num-inp" id="todo_ai_count" min="1" max="30" step="1" value="' + aiCount + '" aria-label="自定义最终生成套数">' +
+              '<span class="scope-unit">套</span>' +
+            '</div>' +
+            '<button class="btn btn-ai" id="ai_batch_todo_btn" data-act="ai-batch-todo"' + (ST.todoBatchLoading ? ' disabled' : '') + '>' + batchBtnText + '</button>' +
+          '</div>' +
+        '</div>' +
+        renderBatchProgressHtml() +
       '</div>' +
 
       '<div class="list-bar">' +
@@ -2230,7 +2309,7 @@
         '</div>' +
       '</div>' +
 
-      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
         '<thead><tr>' +
           '<th style="width:36px"><input type="checkbox"' + (allChecked ? ' checked' : '') + ' data-todo-chk-all="1"></th>' +
           '<th>商品信息</th>' +
@@ -2300,9 +2379,9 @@
     });
 
     var pids = [pm.mainPid].concat(pm.picks);
-    var listTotal = ((pm.mainColor && pm.mainColor.price) || mp.minPrice || listPrice(mp)) + pm.picks.reduce(function (s, id) {
+    var listTotal = listPrice(mp, pm.mainColor) + pm.picks.reduce(function (s, id) {
       var pc = pm.pickColors && pm.pickColors[id];
-      return s + ((pc && pc.price) || (PM[id] ? listPrice(PM[id]) : 0));
+      return s + (PM[id] ? listPrice(PM[id], pc) : 0);
     }, 0);
     var costTotal = pids.reduce(function (s, id) { return s + costOf(id); }, 0);
     var bundlePrice = Math.round(listTotal * ST.bundle.rate / 10) * 10;
@@ -2317,19 +2396,19 @@
             '<img src="' + esc((pm.mainColor && pm.mainColor.image) || prodImg(mp)) + '">' +
             '<div style="min-width:0">' +
               '<div class="mc-t">主商品：' + esc(mp.title) + ' ' + colorChipHtml(pm.mainColor, 'on') + '</div>' +
-              '<div class="mc-s">#' + mp.id + ' · ' + esc(catOf(mp.id)) + ' · NT$' + money((pm.mainColor && pm.mainColor.price) || mp.minPrice || listPrice(mp)) + ' · 请选择主商品 SKU 颜色：</div>' +
+              '<div class="mc-s">#' + mp.id + ' · ' + esc(catOf(mp.id)) + ' · NT$' + money(listPrice(mp, pm.mainColor)) + ' · 请选择主商品 SKU 颜色：</div>' +
               '<div class="color-chip-row" style="margin-top:5px">' +
                 mainColors.map(function (c) {
                   var isOn = pm.mainColor && String(pm.mainColor.id) === String(c.id);
-                  return '<button type="button" class="color-btn' + (isOn ? ' on' : '') + '" data-act="pm-main-color" data-cid="' + esc(c.id) + '">' +
+                  return '<button type="button" class="color-btn' + (isOn ? ' on' : '') + '" data-act="pm-main-color" data-cid="' + esc(c.id) + '" title="库存 ' + c.stock + ' 件">' +
                     '<i class="color-dot" style="background:' + colorHexOf(c.name) + '"></i>' + esc(c.name) +
-                    '<span style="font-weight:400;opacity:.75">(' + c.stock + ')</span>' +
+                    (c.stock <= 0 ? '<span style="font-weight:400;opacity:.7">（缺货）</span>' : '') +
                   '</button>';
                 }).join('') +
               '</div>' +
             '</div>' +
           '</div>' +
-          '<input class="inp" id="pm_name" style="width:210px;height:30px;font-size:12px" placeholder="套装名称（选填）" value="' + esc(pm.name || '') + '">' +
+          '<div class="pm-name-field"><label for="pm_name">套装名称</label><input class="inp" id="pm_name" style="width:200px;height:30px;font-size:12px" placeholder="选填，留空自动命名" value="' + esc(pm.name || '') + '"></div>' +
         '</div>' +
 
         '<div class="list-filters" style="justify-content:space-between">' +
@@ -2351,7 +2430,7 @@
               '<img src="' + esc(showImg) + '" alt="">' +
               '<div class="cp-info">' +
                 '<div class="cp-t">' + esc(p.title) + (on && pickedC ? ' ' + colorChipHtml(pickedC, 'on') : '') + '</div>' +
-                '<div class="cp-s">#' + p.id + ' · ' + esc(catOf(p.id)) + ' · NT$' + money((pickedC && pickedC.price) || listPrice(p)) + ' · 点击下方 SKU 颜色加入/切换：</div>' +
+                '<div class="cp-s">#' + p.id + ' · ' + esc(catOf(p.id)) + ' · NT$' + money(listPrice(p, pickedC)) + ' · 点击下方 SKU 颜色加入/切换：</div>' +
                 '<div class="color-chip-row" style="margin-top:6px">' +
                   opts.map(function (c) {
                     var cOn = on && pickedC && String(pickedC.id) === String(c.id);
@@ -2473,6 +2552,9 @@
     });
 
     var activeCnt = ST.models.filter(function (m) { return m.enabled; }).length;
+    var extraKeys = ['region', 'ageGroup', 'occupation', 'heightRange', 'bodyType', 'interest'];
+    var activeExtraCount = extraKeys.filter(function (k) { return f[k] && f[k] !== 'all'; }).length;
+    var showExtra = !!ST.modelFiltersExpanded || activeExtraCount > 0;
 
     return '<div class="stack">' +
       '<div class="list-bar">' +
@@ -2482,47 +2564,12 @@
           '<span class="stat-pill">当前筛选 <b>' + list.length + '</b> 位</span>' +
         '</div>' +
         '<div class="list-filters">' +
-          '<select class="sel" data-model-filter="region">' +
-            '<option value="all"' + ((f.region || 'all') === 'all' ? ' selected' : '') + '>全部地区/市场</option>' +
-            MODEL_REGIONS.map(function (rg) {
-              return '<option value="' + esc(rg) + '"' + (f.region === rg ? ' selected' : '') + '>' + esc(rg) + '</option>';
-            }).join('') +
-          '</select>' +
+          '<input class="inp" id="model_kw" style="width:190px" placeholder="搜索昵称 / 职业 / 兴趣..." value="' + esc(f.kw) + '">' +
           '<select class="sel" data-model-filter="gender">' +
             '<option value="all"' + (f.gender === 'all' ? ' selected' : '') + '>全部性别</option>' +
             '<option value="男"' + (f.gender === '男' ? ' selected' : '') + '>男</option>' +
             '<option value="女"' + (f.gender === '女' ? ' selected' : '') + '>女</option>' +
             '<option value="中性"' + (f.gender === '中性' ? ' selected' : '') + '>中性</option>' +
-          '</select>' +
-          '<select class="sel" data-model-filter="ageGroup">' +
-            '<option value="all"' + (f.ageGroup === 'all' ? ' selected' : '') + '>全部年龄段</option>' +
-            MODEL_AGES.map(function (a) {
-              return '<option value="' + esc(a) + '"' + (f.ageGroup === a ? ' selected' : '') + '>' + esc(a) + '</option>';
-            }).join('') +
-          '</select>' +
-          '<select class="sel" data-model-filter="occupation">' +
-            '<option value="all"' + ((f.occupation || 'all') === 'all' ? ' selected' : '') + '>全部职业</option>' +
-            MODEL_OCCUPATIONS.map(function (oc) {
-              return '<option value="' + esc(oc) + '"' + (f.occupation === oc ? ' selected' : '') + '>' + esc(oc) + '</option>';
-            }).join('') +
-          '</select>' +
-          '<select class="sel" data-model-filter="heightRange">' +
-            '<option value="all"' + ((f.heightRange || 'all') === 'all' ? ' selected' : '') + '>全部身高段</option>' +
-            MODEL_HEIGHT_RANGES.map(function (hr) {
-              return '<option value="' + esc(hr) + '"' + (f.heightRange === hr ? ' selected' : '') + '>' + esc(hr) + '</option>';
-            }).join('') +
-          '</select>' +
-          '<select class="sel" data-model-filter="bodyType">' +
-            '<option value="all"' + ((f.bodyType || 'all') === 'all' ? ' selected' : '') + '>全部身材</option>' +
-            MODEL_BODIES.map(function (b) {
-              return '<option value="' + esc(b) + '"' + (f.bodyType === b ? ' selected' : '') + '>' + esc(b) + '</option>';
-            }).join('') +
-          '</select>' +
-          '<select class="sel" data-model-filter="interest">' +
-            '<option value="all"' + ((f.interest || 'all') === 'all' ? ' selected' : '') + '>全部兴趣</option>' +
-            MODEL_INTERESTS.map(function (it) {
-              return '<option value="' + esc(it) + '"' + (f.interest === it ? ' selected' : '') + '>' + esc(it) + '</option>';
-            }).join('') +
           '</select>' +
           '<select class="sel" data-model-filter="style">' +
             '<option value="all"' + (f.style === 'all' ? ' selected' : '') + '>全部风格偏好</option>' +
@@ -2530,8 +2577,51 @@
               return '<option value="' + esc(s) + '"' + (f.style === s ? ' selected' : '') + '>' + esc(s) + '</option>';
             }).join('') +
           '</select>' +
-          '<input class="inp" id="model_kw" style="width:190px" placeholder="搜索职业 / 兴趣 / 地区..." value="' + esc(f.kw) + '">' +
+          '<button type="button" class="btn ' + (showExtra ? 'btn-soft' : 'btn-ghost') + ' btn-sm" data-act="toggle-model-filters">' +
+            (showExtra ? '收起更多筛选 ▴' : '展开更多筛选 ▾') +
+            (activeExtraCount > 0 ? ' (' + activeExtraCount + ')' : '') +
+          '</button>' +
         '</div>' +
+        (showExtra
+          ? '<div class="model-extra-filters">' +
+              '<select class="sel" data-model-filter="region">' +
+                '<option value="all"' + ((f.region || 'all') === 'all' ? ' selected' : '') + '>全部地区/市场</option>' +
+                MODEL_REGIONS.map(function (rg) {
+                  return '<option value="' + esc(rg) + '"' + (f.region === rg ? ' selected' : '') + '>' + esc(rg) + '</option>';
+                }).join('') +
+              '</select>' +
+              '<select class="sel" data-model-filter="ageGroup">' +
+                '<option value="all"' + (f.ageGroup === 'all' ? ' selected' : '') + '>全部年龄段</option>' +
+                MODEL_AGES.map(function (a) {
+                  return '<option value="' + esc(a) + '"' + (f.ageGroup === a ? ' selected' : '') + '>' + esc(a) + '</option>';
+                }).join('') +
+              '</select>' +
+              '<select class="sel" data-model-filter="occupation">' +
+                '<option value="all"' + ((f.occupation || 'all') === 'all' ? ' selected' : '') + '>全部职业</option>' +
+                MODEL_OCCUPATIONS.map(function (oc) {
+                  return '<option value="' + esc(oc) + '"' + (f.occupation === oc ? ' selected' : '') + '>' + esc(oc) + '</option>';
+                }).join('') +
+              '</select>' +
+              '<select class="sel" data-model-filter="heightRange">' +
+                '<option value="all"' + ((f.heightRange || 'all') === 'all' ? ' selected' : '') + '>全部身高段</option>' +
+                MODEL_HEIGHT_RANGES.map(function (hr) {
+                  return '<option value="' + esc(hr) + '"' + (f.heightRange === hr ? ' selected' : '') + '>' + esc(hr) + '</option>';
+                }).join('') +
+              '</select>' +
+              '<select class="sel" data-model-filter="bodyType">' +
+                '<option value="all"' + ((f.bodyType || 'all') === 'all' ? ' selected' : '') + '>全部身材</option>' +
+                MODEL_BODIES.map(function (b) {
+                  return '<option value="' + esc(b) + '"' + (f.bodyType === b ? ' selected' : '') + '>' + esc(b) + '</option>';
+                }).join('') +
+              '</select>' +
+              '<select class="sel" data-model-filter="interest">' +
+                '<option value="all"' + ((f.interest || 'all') === 'all' ? ' selected' : '') + '>全部兴趣</option>' +
+                MODEL_INTERESTS.map(function (it) {
+                  return '<option value="' + esc(it) + '"' + (f.interest === it ? ' selected' : '') + '>' + esc(it) + '</option>';
+                }).join('') +
+              '</select>' +
+            '</div>'
+          : '') +
       '</div>' +
 
       (list.length
@@ -2729,6 +2819,27 @@
     '</div>';
   }
 
+  function renderTableSkeleton(cols, rows, withMedia) {
+    var html = '';
+    var count = rows || 5;
+    for (var r = 0; r < count; r++) {
+      html += '<tr class="adm-sk-row">';
+      for (var c = 0; c < cols; c++) {
+        if (withMedia && c === 0) {
+          html += '<td><div class="adm-sk" style="width:16px;height:16px;border-radius:4px"></div></td>';
+        } else if (withMedia && c === 1) {
+          html += '<td><div class="adm-sk-prod"><div class="adm-sk adm-sk-thumb"></div><div class="adm-sk-lines"><div class="adm-sk adm-sk-bar"></div><div class="adm-sk adm-sk-bar w70"></div></div></div></td>';
+        } else if (c === cols - 1) {
+          html += '<td><div class="adm-sk adm-sk-bar h18 w70"></div></td>';
+        } else {
+          html += '<td><div class="adm-sk adm-sk-bar ' + ((r + c) % 2 ? 'w70' : 'w50') + '"></div></td>';
+        }
+      }
+      html += '</tr>';
+    }
+    return html;
+  }
+
   function renderSnailPullView() {
     var f = ST.snailFilter;
     var checkedMap = f.checked || {};
@@ -2804,13 +2915,13 @@
         '</div>' +
         '<div class="list-filters">' +
           '<select class="sel" data-snail-filter="organize">' +
-            '<option value="all"' + (!f.organize || f.organize === 'all' ? ' selected' : '') + '>全部分组 (organize)</option>' +
+            '<option value="all"' + (!f.organize || f.organize === 'all' ? ' selected' : '') + '>全部商品分组</option>' +
             orgOpts.map(function (o) {
               return '<option value="' + esc(o) + '"' + (f.organize === o ? ' selected' : '') + '>' + esc(o) + '</option>';
             }).join('') +
           '</select>' +
           '<select class="sel" data-snail-filter="scopeId">' +
-            '<option value="all"' + (!f.scopeId || f.scopeId === 'all' ? ' selected' : '') + '>全部投放商城 (scopeId)</option>' +
+            '<option value="all"' + (!f.scopeId || f.scopeId === 'all' ? ' selected' : '') + '>全部投放商城</option>' +
             scopeOpts.map(function (sc) {
               return '<option value="' + esc(sc.id) + '"' + (String(f.scopeId) === String(sc.id) ? ' selected' : '') + '>' + esc(sc.id + ' · ' + sc.name) + '</option>';
             }).join('') +
@@ -2829,7 +2940,7 @@
         '</div>' +
       '</div>' +
 
-      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
         '<thead><tr>' +
           '<th style="width:36px"><input type="checkbox"' + (allChecked ? ' checked' : '') + (unpulledInList.length ? '' : ' disabled') + ' data-snail-chk-all="1"></th>' +
           '<th>蜗牛购单品信息 / 条码</th>' +
@@ -2841,7 +2952,9 @@
           '<th>操作</th>' +
         '</tr></thead>' +
         '<tbody>' +
-          (list.length
+          (ST.snailLoading
+            ? renderTableSkeleton(8, 5, true)
+            : (list.length
             ? list.map(function (item) {
                 var pulled = isSnailPulled(item.id);
                 var rec = snailPulledRec(item.id);
@@ -2893,7 +3006,7 @@
                   '</div></td>' +
                 '</tr>';
               }).join('')
-            : '<tr><td colspan="8" style="text-align:center;padding:34px;color:var(--ink-3)">未在蜗牛购接口中找到符合条件的单品</td></tr>') +
+            : '<tr><td colspan="8" style="text-align:center;padding:34px;color:var(--ink-3)">未在蜗牛购接口中找到符合条件的单品</td></tr>')) +
         '</tbody>' +
       '</table></div></div>' +
     '</div>';
@@ -2936,7 +3049,7 @@
         '</div>' +
       '</div>' +
 
-      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl">' +
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
         '<thead><tr>' +
           '<th>商品信息</th>' +
           '<th>商品来源 / 履约</th>' +
@@ -3207,10 +3320,6 @@
           '</div>' +
           '<p>支持任意 OpenAI 兼容格式中转站（OneAPI / NewAPI / OpenRouter / 自建网关），自动按模型类型分类列出全部可选模型，为 6 个 AI 业务场景分别路由文本或图像模型。</p>' +
         '</div>' +
-        '<div class="snail-banner-r">' +
-          '<button type="button" class="btn btn-soft btn-sm" data-act="ai-cfg-test">🔌 测试连接 & 拉取模型</button>' +
-          '<button type="button" class="btn btn-primary btn-sm" data-act="ai-cfg-save">💾 保存全部配置</button>' +
-        '</div>' +
       '</div>' +
 
       (testRes
@@ -3357,78 +3466,142 @@
     });
   }
 
+  var EVENT_LABELS = {
+    bundle_view: '推荐卡曝光',
+    bundle_swap: '换款 / 换套',
+    bundle_item_click: '查看推荐单品',
+    bundle_add: '一键加购套装',
+    bundle_checkout: '套装下单成交',
+    bundle_close: '关闭推荐卡',
+    bundle_remove: '移除购物车套装'
+  };
+
+  function formatEventSummary(ev) {
+    var p = ev && ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
+    var parts = [];
+    if (p.order_no) parts.push('单号 ' + p.order_no);
+    if (p.total != null) parts.push('实付 NT$' + money(p.total));
+    if (p.bundle_price != null) parts.push('套装价 NT$' + money(p.bundle_price));
+    if (p.saving != null) parts.push('省 NT$' + money(p.saving));
+    if (p.bundle_count != null) parts.push('套装 ' + p.bundle_count + ' 套');
+    if (p.spu_id) parts.push('SPU #' + p.spu_id);
+    if (p.from_spu && p.to_spu) parts.push('#' + p.from_spu + ' → #' + p.to_spu);
+    if (p.mode) parts.push('方式：' + p.mode);
+    if (!parts.length) {
+      var raw = JSON.stringify(p);
+      return raw === '{}' ? '—' : raw.slice(0, 80);
+    }
+    return parts.join(' · ');
+  }
+
   function renderOrdersView() {
     if (!HAS_API) {
-      return '<div class="card"><div class="card-bd"><div class="hint">当前为离线模式，无法读取 SQLite 订单与埋点数据。</div></div></div>';
+      return '<div class="card"><div class="card-bd"><div class="hint">当前为离线模式，无法读取 SQLite 订单与埋点数据。请运行 <code>npm start</code> 启动本地服务后查看真实订单与漏斗转化。</div></div></div>';
     }
     var a = ST.analytics || {};
     var ec = a.eventCounts || {};
     var evTotal = Object.keys(ec).reduce(function (s, k) { return s + (Number(ec[k]) || 0); }, 0);
     var orders = ST.orders || [];
+    var of = ST.orderFilter || { kw: '', status: 'all' };
+    var kw = String(of.kw || '').trim().toLowerCase();
+    var filteredOrders = orders.filter(function (o) {
+      if (of.status && of.status !== 'all' && o.status !== of.status) return false;
+      if (kw) {
+        var addr = o.address || {};
+        var hay = [o.no || o.orderNo || '', addr.name || '', addr.phone || '', addr.store || '', addr.city || '', addr.detail || ''].join(' ').toLowerCase();
+        if (hay.indexOf(kw) < 0) return false;
+      }
+      return true;
+    });
     var payName = { cod: '货到付款', card: '信用卡', jko: '街口支付' };
     var statusTag = {
       pending_shipment: '<span class="tag tag-ok">待发货</span>',
       pending_payment: '<span class="tag tag-warn">待支付</span>'
     };
 
+    var vView = Number(ec.bundle_view || 0);
+    var vSwap = Number(ec.bundle_swap || 0);
+    var vAdd = Number(ec.bundle_add || 0);
+    var vCheckout = Number(ec.bundle_checkout || 0);
+    var rateAdd = vView > 0 ? ((vAdd * 100) / vView).toFixed(1) + '%' : '—';
+    var rateOrder = vAdd > 0 ? ((vCheckout * 100) / vAdd).toFixed(1) + '%' : '—';
+    var rateSwap = vView > 0 ? ((vSwap * 100) / vView).toFixed(1) + '%' : '—';
+
     return '<div class="stack">' +
       '<div class="kpi-grid">' +
         '<div class="kpi-card"><div class="k-lbl">订单总数</div><div class="k-val">' + (a.orderCount || 0) + '</div><div class="k-sub">已实时写入 SQLite</div></div>' +
         '<div class="kpi-card"><div class="k-lbl">含套装订单</div><div class="k-val">' + (a.bundleOrderCount || 0) + '</div><div class="k-sub">占比 ' + (a.orderCount ? Math.round((a.bundleOrderCount || 0) * 100 / a.orderCount) : 0) + '%</div></div>' +
         '<div class="kpi-card"><div class="k-lbl">累计订单金额</div><div class="k-val">NT$' + money(a.gmv || 0) + '</div><div class="k-sub">服务端按 SKU 实价重算</div></div>' +
-        '<div class="kpi-card"><div class="k-lbl">前台埋点事件</div><div class="k-val">' + evTotal + '</div><div class="k-sub">曝光 ' + (ec.bundle_view || 0) + ' · 结账 ' + (ec.bundle_checkout || 0) + '</div></div>' +
+        '<div class="kpi-card"><div class="k-lbl">埋点事件总数</div><div class="k-val">' + evTotal + '</div><div class="k-sub">曝光→加购 ' + rateAdd + ' · 加购→成交 ' + rateOrder + '</div></div>' +
       '</div>' +
 
       '<div class="card">' +
-        '<div class="card-hd"><h2>前台真实订单记录（' + orders.length + ' 笔）<span class="sub">前台提交订单时校验并扣减 SQLite SKU 库存</span></h2>' +
-          '<button class="btn btn-soft btn-xs" data-act="refresh-orders">↻ 刷新数据</button>' +
+        '<div class="card-hd">' +
+          '<h2>前台真实订单记录（' + filteredOrders.length + (filteredOrders.length !== orders.length ? ' / ' + orders.length : '') + ' 笔）<span class="sub">点击任意订单行可查看收货地址、分摊价与库存扣减明细</span></h2>' +
+          '<div class="list-filters">' +
+            '<select class="sel" data-order-filter="status">' +
+              '<option value="all"' + (!of.status || of.status === 'all' ? ' selected' : '') + '>全部状态</option>' +
+              '<option value="pending_shipment"' + (of.status === 'pending_shipment' ? ' selected' : '') + '>待发货</option>' +
+              '<option value="pending_payment"' + (of.status === 'pending_payment' ? ' selected' : '') + '>待支付</option>' +
+            '</select>' +
+            '<input class="inp" id="order_kw" style="width:210px" placeholder="搜订单号 / 收货人 / 手机号…" value="' + esc(of.kw || '') + '">' +
+          '</div>' +
         '</div>' +
         (ST.ordersLoading
-          ? '<div class="card-bd"><div class="hint">加载中…</div></div>'
-          : (!orders.length
-            ? '<div class="card-bd"><div class="hint">暂无订单记录。前往前台商城加入商品或套装并提交订单，即可在此实时查看。</div></div>'
-            : '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>订单编号</th><th>状态</th><th>支付方式</th><th>收货人</th><th>商品/套装明细</th><th>实付金额</th><th>下单时间</th></tr></thead><tbody>' +
-                orders.map(function (o) {
+          ? '<div class="pg-tbl-wrap"><table class="pg-tbl"><thead><tr><th>订单编号</th><th>状态</th><th>支付方式</th><th>收货人</th><th>商品/套装明细</th><th>实付金额</th><th>下单时间</th><th>操作</th></tr></thead><tbody>' + renderTableSkeleton(8, 4, false) + '</tbody></table></div>'
+          : (!filteredOrders.length
+            ? '<div class="card-bd"><div class="hint">' + (orders.length ? '当前筛选条件下无匹配订单。' : '暂无订单记录。前往前台商城加入商品或套装并提交订单，即可在此实时查看。') + '</div></div>'
+            : '<div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops"><thead><tr><th>订单编号</th><th>状态</th><th>支付方式</th><th>收货人</th><th>商品/套装明细</th><th>实付金额</th><th>下单时间</th><th>操作</th></tr></thead><tbody>' +
+                filteredOrders.map(function (o) {
+                  var ordNo = o.no || o.orderNo || '';
                   var addr = o.address || {};
                   var lineCount = (o.lines || []).reduce(function (s, l) { return s + (Number(l.qty) || 1); }, 0);
                   var bundleCount = (o.bundles || []).reduce(function (s, b) { return s + (Number(b.qty) || 1); }, 0);
-                  return '<tr>' +
-                    '<td><b>' + esc(o.no || o.orderNo) + '</b></td>' +
+                  return '<tr class="ord-row-click" data-act="view-order-detail" data-ord="' + esc(ordNo) + '">' +
+                    '<td><b>' + esc(ordNo) + '</b></td>' +
                     '<td>' + (statusTag[o.status] || esc(o.status)) + '</td>' +
                     '<td>' + esc(payName[o.pay] || o.pay) + '</td>' +
                     '<td>' + esc(addr.name || '-') + '<div style="font-size:11px;color:var(--ink-3)">' + esc(addr.phone || '') + '</div></td>' +
                     '<td>单品 ' + lineCount + ' 件 · 套装 ' + bundleCount + ' 套</td>' +
                     '<td><b>NT$' + money((o.totals && o.totals.total) || 0) + '</b></td>' +
-                    '<td style="font-size:11.5px;color:var(--ink-3)">' + esc(o.createdAt || '') + '</td>' +
+                    '<td style="font-size:11.5px;color:var(--ink-3);white-space:nowrap">' + esc(o.createdAt || '') + '</td>' +
+                    '<td><button type="button" class="btn btn-soft btn-xs" data-act="view-order-detail" data-ord="' + esc(ordNo) + '">查看明细</button></td>' +
                   '</tr>';
                 }).join('') +
               '</tbody></table></div>')) +
       '</div>' +
 
       '<div class="card">' +
-        '<div class="card-hd"><h2>最近转化埋点事件<span class="sub">实时汇总前台推荐曝光、换款、加购与结算事件</span></h2></div>' +
+        '<div class="card-hd"><h2>套装推荐转化漏斗<span class="sub">实时统计前台推荐卡曝光、互动换款、一键加购到下单成交的全链路转化</span></h2></div>' +
         '<div class="card-bd">' +
-          '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
-            (Object.keys(ec).length
-              ? Object.keys(ec).map(function (k) { return '<span class="stat-pill">' + esc(k) + ' <b>' + ec[k] + '</b></span>'; }).join('')
-              : '<span class="hint">暂无埋点事件</span>') +
+          '<div class="funnel-grid">' +
+            '<div class="funnel-step"><div class="fs-lbl">① 推荐卡曝光</div><div class="fs-val">' + vView + '</div><div class="fs-rate">基准 100%</div></div>' +
+            '<div class="funnel-step"><div class="fs-lbl">② 换款 / 换套互动</div><div class="fs-val">' + vSwap + '</div><div class="fs-rate">互动率 ' + rateSwap + '</div></div>' +
+            '<div class="funnel-step"><div class="fs-lbl">③ 一键加购套装</div><div class="fs-val">' + vAdd + '</div><div class="fs-rate">曝光→加购 ' + rateAdd + '</div></div>' +
+            '<div class="funnel-step is-accent"><div class="fs-lbl">④ 套装下单成交</div><div class="fs-val">' + vCheckout + '</div><div class="fs-rate">加购→下单 ' + rateOrder + '</div></div>' +
           '</div>' +
           ((a.recentEvents || []).length
-            ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>事件</th><th>访客 ID</th><th>参数</th><th>时间</th></tr></thead><tbody>' +
+            ? '<div class="pg-tbl-wrap"><table class="pg-tbl"><thead><tr><th>转化节点</th><th>访客 ID</th><th>关键明细</th><th>发生时间</th></tr></thead><tbody>' +
                 (a.recentEvents || []).slice(0, 15).map(function (ev) {
-                  return '<tr><td><span class="tag tag-gray">' + esc(ev.eventName) + '</span></td>' +
-                    '<td style="font-family:monospace;font-size:11px">' + esc(ev.visitorId || '-') + '</td>' +
-                    '<td style="font-size:11.5px;color:var(--ink-2)">' + esc(JSON.stringify(ev.payload || {}).slice(0, 100)) + '</td>' +
-                    '<td style="font-size:11.5px;color:var(--ink-3)">' + esc(ev.createdAt || '') + '</td></tr>';
+                  var lbl = EVENT_LABELS[ev.eventName] || ev.eventName;
+                  var tagCls = ev.eventName === 'bundle_checkout' ? 'tag-ok' : (ev.eventName === 'bundle_add' ? 'tag-pink' : 'tag-gray');
+                  return '<tr><td><span class="tag ' + tagCls + '">' + esc(lbl) + '</span></td>' +
+                    '<td style="font-family:monospace;font-size:11px;color:var(--ink-3)">' + esc(ev.visitorId || '-') + '</td>' +
+                    '<td style="font-size:12px;color:var(--ink-2)">' + esc(formatEventSummary(ev)) + '</td>' +
+                    '<td style="font-size:11.5px;color:var(--ink-3);white-space:nowrap">' + esc(ev.createdAt || '') + '</td></tr>';
                 }).join('') +
               '</tbody></table></div>'
-            : '') +
+            : '<div class="hint">暂无转化埋点事件，在前台商城浏览并加购套装后将实时显示。</div>') +
         '</div>' +
       '</div>' +
     '</div>';
   }
 
+  var isImeComposing = false;
+  var searchDebounceTimer = null;
+
   function render() {
+    if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
     var isTodo = ST.nav === 'todo';
     var isProducts = ST.nav === 'products';
     var isModels = ST.nav === 'models';
@@ -3456,7 +3629,6 @@
         '<p>查看前台商城写入 SQLite 的真实订单、SKU 库存扣减结果与推荐埋点漏斗数据</p>' +
       '</div>';
       topRight = '<div class="adm-top-r">' +
-        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         '<button class="btn btn-primary" data-act="refresh-orders">↻ 刷新数据</button>' +
       '</div>';
       bodyHtml = renderOrdersView();
@@ -3467,7 +3639,7 @@
       '</div>';
       topRight = '<div class="adm-top-r">' +
         mockPill +
-        '<button class="btn btn-soft" data-act="ai-cfg-test">🔌 测试连接</button>' +
+        '<button class="btn btn-soft" data-act="ai-cfg-test">🔌 测试连接 & 拉取模型</button>' +
         '<button class="btn btn-primary" data-act="ai-cfg-save">💾 保存配置</button>' +
       '</div>';
       bodyHtml = renderAiConfigView();
@@ -3482,7 +3654,6 @@
       topRight = '<div class="adm-top-r">' +
         mockPill +
         syncPill +
-        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         (isLocalTab
           ? '<button class="btn btn-primary" data-act="switch-prod-tab" data-v="snail">🐌 去蜗牛购拉取单品</button>'
           : '<button class="btn btn-primary" data-act="snail-pull-all">⬇️ 全量拉取未导入（' + unpulledCount + '）</button>') +
@@ -3496,7 +3667,6 @@
       topRight = '<div class="adm-top-r">' +
         mockPill +
         syncPill +
-        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         '<button class="btn btn-primary" data-act="open-model-modal">＋ 新增模特</button>' +
       '</div>';
       bodyHtml = renderModelsView();
@@ -3511,7 +3681,6 @@
       topRight = '<div class="adm-top-r">' +
         mockPill +
         syncPill +
-        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         '<button class="btn btn-primary" data-act="nav-bundles" data-audit="pending">查看待审核搭配（' + pendingCount + '）</button>' +
       '</div>';
       bodyHtml = renderTodoProductsView();
@@ -3526,7 +3695,6 @@
       topRight = '<div class="adm-top-r">' +
         mockPill +
         syncPill +
-        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
       '</div>';
       bodyHtml = renderPickMainView();
     } else if (isCreate) {
@@ -3541,8 +3709,7 @@
         mockPill +
         syncPill +
         '<button class="btn btn-ghost" data-act="save-back">保存并返回</button>' +
-        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
-        '<button class="btn btn-primary" data-act="publish">发布至前台原型</button>' +
+        '<button class="btn btn-primary" data-act="publish">发布至前台商城</button>' +
       '</div>';
       bodyHtml = '<div class="grid-2">' +
         '<div class="stack">' +
@@ -3568,20 +3735,23 @@
       topRight = '<div class="adm-top-r">' +
         mockPill +
         syncPill +
-        '<button class="btn btn-ghost" data-act="reset-all">恢复默认</button>' +
-        '<a class="btn btn-soft" href="../shop/index.html" target="_blank">打开前台商城 ↗</a>' +
         '<button class="btn btn-primary" data-act="open-create">＋ 新建搭配</button>' +
       '</div>';
       bodyHtml = renderBundlesListView();
     }
 
-    root.innerHTML = '<div class="adm-shell">' +
+    var sideCol = !!ST.sidebarCollapsed;
+    root.innerHTML = '<div class="adm-shell' + (sideCol ? ' is-side-collapsed' : '') + '">' +
       '<aside class="adm-side">' +
-        '<div class="adm-brand"><img src="../image/logo-72.png" alt=""><div><div class="bt1">逛逛运动 · 搭配后台</div><div class="bt2">老客套装运营台</div></div></div>' +
+        '<div class="adm-brand">' +
+          '<img src="../image/logo-72.png" alt="">' +
+          '<div class="adm-brand-txt"><div class="bt1">逛逛运动 · 搭配后台</div><div class="bt2">老客套装运营台</div></div>' +
+          '<button type="button" class="adm-side-toggle" data-act="toggle-sidebar" title="' + (sideCol ? '展开侧边栏' : '折叠为图标栏（腾出更多表格空间）') + '" aria-label="' + (sideCol ? '展开侧边栏' : '折叠侧边栏') + '" aria-expanded="' + (!sideCol) + '">' + (sideCol ? '»' : '«') + '</button>' +
+        '</div>' +
         '<nav class="adm-nav">' +
           '<div class="adm-nav-group' + (isBundles ? ' is-active-group' : '') + '">' +
-            '<button class="adm-nav-item' + (isBundles ? ' is-parent-on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
-              '<span class="ico">✨</span><span>套装搭配管理</span><span class="adm-nav-chev">▾</span>' +
+            '<button class="adm-nav-item' + (isBundles ? ' is-parent-on' : '') + '" data-act="nav-bundles" data-audit="approved" title="套装搭配管理（已审核 ' + approvedCount + ' / 待审核 ' + pendingCount + '）">' +
+              '<span class="ico">✨' + (pendingCount > 0 ? '<i class="adm-ico-dot">' + (pendingCount > 99 ? '99+' : pendingCount) + '</i>' : '') + '</span><span>套装搭配管理</span><span class="adm-nav-chev">▾</span>' +
             '</button>' +
             '<div class="adm-nav-children">' +
               '<button class="adm-sub-item' + (isBundles && ST.auditTab === 'approved' ? ' on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
@@ -3595,7 +3765,7 @@
           '</div>' +
 
           '<div class="adm-nav-group' + (isTodo ? ' is-active-group' : '') + '">' +
-            '<button class="adm-nav-item' + (isTodo ? ' is-parent-on' : '') + '" data-act="nav-todo" data-todotab="main">' +
+            '<button class="adm-nav-item' + (isTodo ? ' is-parent-on' : '') + '" data-act="nav-todo" data-todotab="main" title="待搭配商品（列表 ' + D.products.length + ' / 扩展库 ' + ST.extLibPids.length + '）">' +
               '<span class="ico">🧩</span><span>待搭配商品</span><span class="adm-nav-chev">▾</span>' +
             '</button>' +
             '<div class="adm-nav-children">' +
@@ -3609,8 +3779,8 @@
           '</div>' +
 
           '<div class="adm-nav-group' + (isProducts ? ' is-active-group' : '') + '">' +
-            '<button class="adm-nav-item' + (isProducts ? ' is-parent-on' : '') + '" data-act="nav-products" data-prodtab="snail">' +
-              '<span class="ico">📦</span><span>商品管理</span><span class="adm-nav-chev">▾</span>' +
+            '<button class="adm-nav-item' + (isProducts ? ' is-parent-on' : '') + '" data-act="nav-products" data-prodtab="snail" title="商品管理（待拉取 ' + unpulledCount + ' / 已入库 ' + D.products.length + '）">' +
+              '<span class="ico">📦' + (unpulledCount > 0 ? '<i class="adm-ico-dot">' + (unpulledCount > 99 ? '99+' : unpulledCount) + '</i>' : '') + '</span><span>商品管理</span><span class="adm-nav-chev">▾</span>' +
             '</button>' +
             '<div class="adm-nav-children">' +
               '<button class="adm-sub-item' + (isProducts && ST.prodTab !== 'local' ? ' on' : '') + '" data-act="nav-products" data-prodtab="snail">' +
@@ -3624,31 +3794,32 @@
           '</div>' +
 
           '<div class="adm-nav-group">' +
-            '<button class="adm-nav-item' + (isModels ? ' on' : '') + '" data-act="nav-models">' +
+            '<button class="adm-nav-item' + (isModels ? ' on' : '') + '" data-act="nav-models" title="模特管理（' + ST.models.length + ' 位）">' +
               '<span class="ico">💃</span><span>模特管理</span><span class="adm-nav-badge">' + ST.models.length + '</span>' +
             '</button>' +
           '</div>' +
 
           '<div class="adm-nav-group">' +
-            '<button class="adm-nav-item' + (isOrders ? ' on' : '') + '" data-act="nav-orders">' +
+            '<button class="adm-nav-item' + (isOrders ? ' on' : '') + '" data-act="nav-orders" title="订单与转化（' + ((ST.orderSummary && ST.orderSummary.orderCount) || 0) + ' 笔）">' +
               '<span class="ico">🧾</span><span>订单与转化</span><span class="adm-nav-badge">' + ((ST.orderSummary && ST.orderSummary.orderCount) || 0) + '</span>' +
             '</button>' +
           '</div>' +
 
           '<div class="adm-nav-group">' +
-            '<button class="adm-nav-item' + (isAiConfig ? ' on' : '') + '" data-act="nav-ai-config">' +
-              '<span class="ico">🤖</span><span>AI 中转站配置</span>' +
+            '<button class="adm-nav-item' + (isAiConfig ? ' on' : '') + '" data-act="nav-ai-config" title="AI 中转站配置（当前：' + (ST.aiConfig && ST.aiConfig.mode === 'live' ? '实时中转' : '规则/模拟') + '）">' +
+              '<span class="ico">🤖</span><span>AI 中转站</span>' +
               (ST.aiConfig && ST.aiConfig.mode === 'live'
                 ? '<span class="adm-nav-badge" style="background:#dcfce7;color:#166534">实时</span>'
-                : '<span class="adm-nav-badge is-warn">规则/模拟</span>') +
+                : '<span class="adm-nav-badge is-warn">规则</span>') +
             '</button>' +
           '</div>' +
         '</nav>' +
         '<div class="adm-side-foot">' +
-          '<div style="display:flex;align-items:center;gap:5px;margin-bottom:4px">' + (hasMock ? mockTag(true, '模拟') : '<span class="tag tag-ok">实时</span>') + '<span style="font-size:11px;color:var(--ink-3)">' + (hasMock ? '含示例商品数据' : '后台生产数据') + '</span></div>' +
-          '<div>生效套装：<b>' + esc(ST.bundle.name) + '</b></div>' +
-          '<a href="../shop/index.html" target="_blank">📱 打开前台商城 ↗</a>' +
-          (HAS_API ? '<div class="adm-user-row"><span>👤 <b>' + esc((ST.currentUser && ST.currentUser.username) || 'admin') + '</b></span><button type="button" class="adm-logout-btn" data-act="admin-logout">退出登录</button></div>' : '') +
+          '<div class="sf-meta sf-meta-row">' + (hasMock ? mockTag(true, '模拟') : '<span class="tag tag-ok">实时</span>') + '<span style="font-size:11px;color:#94a3b8">' + (hasMock ? '含示例商品数据' : '后台生产数据') + '</span></div>' +
+          '<div class="sf-meta">生效套装：<b style="color:#e2e8f0">' + esc(ST.bundle.name) + '</b></div>' +
+          '<a href="../shop/index.html" target="_blank" title="打开前台商城"><span>📱</span><span class="sf-txt">打开前台商城 ↗</span></a>' +
+          '<button type="button" class="adm-side-reset" data-act="reset-all" title="清空当前修改并恢复系统初始示例数据"><span>↺</span><span class="sf-txt">恢复默认数据</span></button>' +
+          (HAS_API ? '<div class="adm-user-row"><span>👤 <b>' + esc((ST.currentUser && ST.currentUser.username) || 'admin') + '</b></span><button type="button" class="adm-logout-btn" data-act="admin-logout" title="退出登录"><span class="sf-ico-only">⏻</span><span class="sf-txt">退出登录</span></button></div>' : '') +
         '</div>' +
       '</aside>' +
 
@@ -3953,6 +4124,7 @@
   }
 
   /* ---------- 弹窗 & Toast ---------- */
+  var pendingConfirmFn = null;
   function openModal(html, opts) {
     closeModal();
     var m = document.createElement('div');
@@ -3961,15 +4133,249 @@
     m.innerHTML = '<div class="modal-mask" data-act="close-modal"><div class="modal' + wideCls + '">' + html + '</div></div>';
     document.body.appendChild(m);
   }
-  function closeModal() { var m = document.getElementById('adm-modal'); if (m) m.remove(); }
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
-  var toastTimer;
-  function toast(msg) {
-    var t = document.getElementById('adm-toast');
-    if (!t) { t = document.createElement('div'); t.id = 'adm-toast'; document.body.appendChild(t); }
-    t.innerHTML = '<div class="adm-toast">' + esc(msg) + '</div>';
+  function closeModal() {
+    pendingConfirmFn = null;
+    if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+    var m = document.getElementById('adm-modal');
+    if (m) m.remove();
+  }
+  function openConfirmModal(opts) {
+    var o = opts || {};
+    var danger = o.danger !== false;
+    openModal(
+      '<div class="modal-hd"><h3>' + esc(o.title || '确认操作') + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="modal-bd">' +
+        '<div class="confirm-msg">' + esc(o.message || '确定要执行此操作吗？') + '</div>' +
+        (o.detail ? '<div class="confirm-sub' + (danger ? ' is-danger' : '') + '">' + esc(o.detail) + '</div>' : '') +
+      '</div>' +
+      '<div class="modal-ft">' +
+        '<button type="button" class="btn btn-ghost" data-act="close-modal">' + esc(o.cancelText || '取消') + '</button>' +
+        '<button type="button" class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + '" data-act="confirm-modal-ok">' + esc(o.confirmText || '确认执行') + '</button>' +
+      '</div>'
+    );
+    pendingConfirmFn = typeof o.onConfirm === 'function' ? o.onConfirm : null;
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && document.getElementById('adm-modal')) {
+      e.preventDefault();
+      closeModal();
+    }
+  });
+  var toastTimer = null;
+  var toastActionFn = null;
+  var toastHoverPaused = false;
+  var toastLastDuration = 2400;
+  function clearToast() {
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.innerHTML = ''; }, 2400);
+    toastTimer = null;
+    toastActionFn = null;
+    toastHoverPaused = false;
+    var t = document.getElementById('adm-toast');
+    if (t) t.innerHTML = '';
+  }
+  function scheduleToastHide(ms) {
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      if (!toastHoverPaused) clearToast();
+    }, ms || toastLastDuration || 2400);
+  }
+  function toast(msg, opts) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var t = document.getElementById('adm-toast');
+    if (!t) {
+      t = document.createElement('div');
+      t.id = 'adm-toast';
+      t.addEventListener('mouseenter', function () {
+        toastHoverPaused = true;
+        clearTimeout(toastTimer);
+      });
+      t.addEventListener('mouseleave', function () {
+        if (!toastHoverPaused) return;
+        toastHoverPaused = false;
+        scheduleToastHide(2000);
+      });
+      document.body.appendChild(t);
+    }
+    toastActionFn = typeof o.onAction === 'function' ? o.onAction : null;
+    toastLastDuration = o.duration || (o.actionText ? 6000 : 2600);
+    toastHoverPaused = false;
+    t.innerHTML = '<div class="adm-toast' + (o.actionText ? ' has-action' : '') + '">' +
+      '<span class="adm-toast-msg">' + esc(msg) + '</span>' +
+      (o.actionText ? '<button type="button" class="adm-toast-act" data-act="toast-action">' + esc(o.actionText) + '</button>' : '') +
+      (o.actionText ? '<button type="button" class="adm-toast-close" data-act="toast-close" aria-label="关闭提示">×</button>' : '') +
+    '</div>';
+    scheduleToastHide(toastLastDuration);
+  }
+  function goPendingAudit() {
+    ST.nav = 'bundles';
+    ST.view = 'list';
+    ST.auditTab = 'pending';
+    ST.detailMainPid = null;
+    ST.editingId = null;
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  var todoBatchTimer = null;
+  function batchProgressStepsHtml(p) {
+    var steps = [
+      { idx: 0, label: '规划最佳商品组合（' + p.totalCount + ' 套）' },
+      { idx: 1, label: '生成' + p.modeLbl },
+      { idx: 2, label: '写入 SQLite 并归档待审核' }
+    ];
+    return steps.map(function (st) {
+      var cls = st.idx < p.stage ? ' is-done' : (st.idx === p.stage ? ' is-active' : '');
+      var mark = st.idx < p.stage ? '✓' : String(st.idx + 1);
+      return '<div class="ai-prog-step' + cls + '"><span class="st-dot">' + mark + '</span><span>' + esc(st.label) + '</span></div>';
+    }).join('');
+  }
+  function renderBatchProgressHtml() {
+    var p = ST.todoBatchProgress;
+    if (!ST.todoBatchLoading || !p) return '';
+    return '<div class="ai-prog-panel" id="ai_prog_panel">' +
+      '<div class="ai-prog-hd">' +
+        '<span>✨ 正在执行：<b>' + esc(p.scopeLbl) + ' · 优选生成 ' + p.totalCount + ' 套搭配</b>（' + esc(p.modeLbl) + '）</span>' +
+        '<span class="ai-prog-meta" id="ai_prog_meta">进度 ' + Math.round(p.pct) + '% · 已用时 ' + p.elapsedSec + 's</span>' +
+      '</div>' +
+      '<div class="ai-prog-track"><div class="ai-prog-fill" id="ai_prog_fill" style="width:' + Math.round(p.pct) + '%"></div></div>' +
+      '<div class="ai-prog-steps" id="ai_prog_steps">' + batchProgressStepsHtml(p) + '</div>' +
+    '</div>';
+  }
+  function updateBatchProgressDom() {
+    var p = ST.todoBatchProgress;
+    if (!p) return;
+    var fill = document.getElementById('ai_prog_fill');
+    var meta = document.getElementById('ai_prog_meta');
+    var stepsEl = document.getElementById('ai_prog_steps');
+    if (fill) fill.style.width = Math.round(p.pct) + '%';
+    if (meta) meta.textContent = '进度 ' + Math.round(p.pct) + '% · 已用时 ' + p.elapsedSec + 's';
+    if (stepsEl) stepsEl.innerHTML = batchProgressStepsHtml(p);
+  }
+  function startBatchProgress(meta) {
+    stopBatchProgress();
+    ST.todoBatchLoading = true;
+    ST.todoBatchProgress = {
+      stage: 0,
+      pct: 16,
+      totalCount: meta.totalCount || 3,
+      modeLbl: meta.modeLbl || '摆拍图 + 模特图',
+      scopeLbl: meta.scopeLbl || '当前列表商品',
+      startAt: Date.now(),
+      elapsedSec: 0
+    };
+    todoBatchTimer = setInterval(function () {
+      var p = ST.todoBatchProgress;
+      if (!p) return;
+      p.elapsedSec = Math.max(0, Math.floor((Date.now() - p.startAt) / 1000));
+      if (p.elapsedSec >= 2 && p.stage < 1) {
+        p.stage = 1;
+        p.pct = Math.max(p.pct, 48);
+      } else if (p.stage === 1 && p.pct < 86) {
+        p.pct = Math.min(86, p.pct + 4);
+      } else if (p.stage === 0 && p.pct < 42) {
+        p.pct = Math.min(42, p.pct + 8);
+      }
+      updateBatchProgressDom();
+    }, 650);
+  }
+  function stopBatchProgress() {
+    if (todoBatchTimer) { clearInterval(todoBatchTimer); todoBatchTimer = null; }
+    ST.todoBatchLoading = false;
+    ST.todoBatchProgress = null;
+  }
+
+  function openOrderDetailModal(orderNo) {
+    var ord = (ST.orders || []).filter(function (o) { return String(o.no || o.orderNo) === String(orderNo); })[0];
+    if (!ord) { toast('未找到订单 ' + orderNo); return; }
+    var addr = ord.address || {};
+    var tot = ord.totals || {};
+    var payName = { cod: '货到付款', card: '信用卡', jko: '街口支付' };
+    var statusTag = {
+      pending_shipment: '<span class="tag tag-ok">待发货</span>',
+      pending_payment: '<span class="tag tag-warn">待支付</span>'
+    };
+    var addrLine = addr.type === 'store'
+      ? ('7-11 门市取货 · ' + (addr.store || '-'))
+      : ([addr.city || '', addr.area || '', addr.detail || ''].filter(Boolean).join(' ') || '-');
+    var lines = Array.isArray(ord.lines) ? ord.lines : [];
+    var bundles = Array.isArray(ord.bundles) ? ord.bundles : [];
+
+    var linesHtml = lines.length
+      ? '<div style="margin-bottom:12px"><div class="pp-sec-hd">单品明细（' + lines.length + ' 项）</div>' +
+          '<div class="pg-tbl-wrap"><table class="pg-tbl"><thead><tr><th>商品 / SKU</th><th>运输</th><th>单价</th><th>数量</th><th>小计</th></tr></thead><tbody>' +
+            lines.map(function (l) {
+              var unit = Number(l.price) || 0;
+              var qty = Number(l.qty) || 1;
+              return '<tr>' +
+                '<td><b>#' + esc(l.pid) + '</b> ' + esc(l.title || (PM[l.pid] && PM[l.pid].title) || '') +
+                  (l.skuName ? '<div style="font-size:11px;color:var(--ink-3)">规格：' + esc(l.skuName) + (l.skuId ? ' (SKU #' + esc(l.skuId) + ')' : '') + '</div>' : '') + '</td>' +
+                '<td>' + (l.ship === 'air' ? '空运' : '海运') + '</td>' +
+                '<td>NT$' + money(unit) + '</td>' +
+                '<td>×' + qty + '</td>' +
+                '<td><b>NT$' + money(unit * qty) + '</b></td>' +
+              '</tr>';
+            }).join('') +
+          '</tbody></table></div></div>'
+      : '';
+
+    var bundlesHtml = bundles.length
+      ? '<div style="margin-bottom:12px"><div class="pp-sec-hd">套装明细与单品分摊价（' + bundles.length + ' 组）</div>' +
+          bundles.map(function (b) {
+            var bItems = Array.isArray(b.items) ? b.items : [];
+            return '<div class="ord-bundle-blk">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">' +
+                '<div><b>' + esc(b.name || '穿搭套装') + '</b> <span class="tag tag-pink">×' + (b.qty || 1) + ' 套</span></div>' +
+                '<div style="font-size:13px;font-weight:700;color:var(--pink)">套装价 NT$' + money(b.price || 0) + '</div>' +
+              '</div>' +
+              '<div class="pg-tbl-wrap"><table class="pg-tbl"><thead><tr><th>套装内单品</th><th>规格</th><th>单品实售价</th><th>分摊实付价</th></tr></thead><tbody>' +
+                bItems.map(function (it) {
+                  return '<tr>' +
+                    '<td>#' + esc(it.pid) + ' ' + esc(it.title || (PM[it.pid] && PM[it.pid].title) || '') + '</td>' +
+                    '<td style="font-size:11px;color:var(--ink-3)">' + esc(it.skuName || (it.skuId ? 'SKU #' + it.skuId : '-')) + '</td>' +
+                    '<td>NT$' + money(it.list || 0) + '</td>' +
+                    '<td><b style="color:var(--pink)">NT$' + money(it.alloc || 0) + '</b></td>' +
+                  '</tr>';
+                }).join('') +
+              '</tbody></table></div>' +
+            '</div>';
+          }).join('') +
+        '</div>'
+      : '';
+
+    openModal(
+      '<div class="modal-hd">' +
+        '<h3>订单详情 · ' + esc(ord.no || ord.orderNo) + ' ' + (statusTag[ord.status] || '') + '</h3>' +
+        '<button class="modal-close" data-act="close-modal">×</button>' +
+      '</div>' +
+      '<div class="modal-bd">' +
+        '<div class="ord-detail-grid">' +
+          '<div class="ord-detail-box">' +
+            '<h4>订单与支付</h4>' +
+            '<div>订单编号：<b>' + esc(ord.no || ord.orderNo) + '</b></div>' +
+            '<div>支付方式：' + esc(payName[ord.pay] || ord.pay || '-') + '</div>' +
+            '<div>下单时间：' + esc(ord.createdAt || '-') + '</div>' +
+            '<div>库存处理：<span class="tag tag-ok">已校验并扣减 SQLite SKU 库存</span></div>' +
+          '</div>' +
+          '<div class="ord-detail-box">' +
+            '<h4>收货人与备注</h4>' +
+            '<div>收货人：<b>' + esc(addr.name || '-') + '</b> · ' + esc(addr.phone || '-') + '</div>' +
+            '<div>收货地址：' + esc(addrLine) + '</div>' +
+            '<div>买家留言：' + esc(ord.note || '无') + '</div>' +
+          '</div>' +
+        '</div>' +
+        linesHtml +
+        bundlesHtml +
+        '<div class="ord-totals-box">' +
+          '<div class="ord-totals-row"><span>商品原价合计</span><span>NT$' + money(tot.goods || tot.total || 0) + '</span></div>' +
+          (tot.bundleSave > 0 ? '<div class="ord-totals-row"><span>套装搭配立省</span><span style="color:var(--pink)">-NT$' + money(tot.bundleSave) + '</span></div>' : '') +
+          (tot.disc > 0 ? '<div class="ord-totals-row"><span>折价券减免</span><span style="color:var(--pink)">-NT$' + money(tot.disc) + '</span></div>' : '') +
+          '<div class="ord-totals-row"><span>运费</span><span>' + (tot.freight > 0 ? 'NT$' + money(tot.freight) : '免运费') + '</span></div>' +
+          '<div class="ord-totals-row is-total"><span>实付总额</span><b>NT$' + money(tot.total || 0) + '</b></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="modal-ft"><button type="button" class="btn btn-primary" data-act="close-modal">关闭</button></div>',
+      { wide: true }
+    );
   }
 
   function openProductPreviewModal(pid) {
@@ -4018,8 +4424,8 @@
     var metaParamList = [];
     if (isSnail) {
       if (barcode) metaParamList.push({ label: 'SKU 条形码', value: barcode });
-      if (p.organize) metaParamList.push({ label: '分组 (organize)', value: p.organize });
-      if (p.scopeIds) metaParamList.push({ label: '投放商城 (scopeIds)', value: p.scopeIds });
+      if (p.organize) metaParamList.push({ label: '商品分组', value: p.organize });
+      if (p.scopeIds) metaParamList.push({ label: '投放商城', value: p.scopeIds });
       if (p.saleStrategy) metaParamList.push({ label: '销售策略', value: p.saleStrategy });
       if (p.supplier) metaParamList.push({ label: '供应商', value: p.supplier });
       if (cny > 0) metaParamList.push({ label: '采购价 (' + (p.purchaseCurrency || 'CNY') + ')', value: '¥' + cny.toFixed(2) + (firstSku.purchasePriceRatio ? '（占比 ' + Number(firstSku.purchasePriceRatio).toFixed(1) + '%）' : '') });
@@ -4029,7 +4435,7 @@
     var paramHtml = combinedParams.length
       ? '<div class="pp-params">' +
           combinedParams.map(function (row) {
-            return '<div><span style="color:var(--ink-3)">' + esc(row.label || row[0] || '') + '：</span><b>' + esc(row.value || row[1] || '') + '</b></div>';
+            return '<div><span style="color:var(--ink-3)">' + esc(decodeEntities(row.label || row[0] || '')) + '：</span><b>' + esc(decodeEntities(row.value || row[1] || '')) + '</b></div>';
           }).join('') +
           (sourceUrl && /^https?:\/\//.test(sourceUrl)
             ? '<div style="grid-column:1/-1"><span style="color:var(--ink-3)">采购货源：</span><a href="' + esc(sourceUrl) + '" target="_blank" rel="noopener" style="color:var(--pink);text-decoration:underline">打开 1688/外部货源链接 ↗</a></div>'
@@ -4503,24 +4909,34 @@
         if (!HAS_API) { ST.snailLastSync = nowTimeLabel(); render(); }
         break;
       case 'snail-remove-local':
-        ST.snailPulled = ST.snailPulled.filter(function (r) { return r.id !== pid; });
-        ST.extLibPids = ST.extLibPids.filter(function (id) { return id !== pid; });
-        if (HAS_API) {
-          API.deleteProduct(pid).then(function () {
-            D.products = D.products.filter(function (p) { return p.id !== pid; });
-            delete PM[pid];
-            render();
-            toast('已从 SQLite 本地商品库移出 #' + pid);
-          }).catch(function (err) {
-            apiFailToast('移出商品', err);
-          });
-        } else {
-          saveSnailPulled();
-          saveExtLibPids();
-          syncPulledProductsIntoCatalog();
-          render();
-          toast('已从本地商品库移出蜗牛购单品 #' + pid);
-        }
+        var rmProd = PM[pid];
+        openConfirmModal({
+          title: '移出本地商品库',
+          message: '确定将商品 #' + pid + (rmProd ? '「' + rmProd.title + '」' : '') + ' 从本地商品库移出吗？',
+          detail: '移出后该商品将同时从扩展搭配库中移除，已关联该商品的搭配方案将不再显示该项。',
+          confirmText: '确认移出',
+          danger: true,
+          onConfirm: function () {
+            ST.snailPulled = ST.snailPulled.filter(function (r) { return r.id !== pid; });
+            ST.extLibPids = ST.extLibPids.filter(function (id) { return id !== pid; });
+            if (HAS_API) {
+              API.deleteProduct(pid).then(function () {
+                D.products = D.products.filter(function (p) { return p.id !== pid; });
+                delete PM[pid];
+                render();
+                toast('已从 SQLite 本地商品库移出 #' + pid);
+              }).catch(function (err) {
+                apiFailToast('移出商品', err);
+              });
+            } else {
+              saveSnailPulled();
+              saveExtLibPids();
+              syncPulledProductsIntoCatalog();
+              render();
+              toast('已从本地商品库移出蜗牛购单品 #' + pid);
+            }
+          }
+        });
         break;
       case 'nav-models':
         ST.nav = 'models';
@@ -4529,11 +4945,19 @@
         break;
       case 'nav-orders':
         ST.nav = 'orders';
+        render();
         fetchOrdersAndAnalytics(false);
         window.scrollTo(0, 0);
         break;
       case 'refresh-orders':
         fetchOrdersAndAnalytics(false);
+        break;
+      case 'view-order-detail':
+        openOrderDetailModal(el.getAttribute('data-ord') || '');
+        break;
+      case 'toggle-model-filters':
+        ST.modelFiltersExpanded = !ST.modelFiltersExpanded;
+        render();
         break;
       case 'admin-logout':
         if (HAS_API) {
@@ -4693,10 +5117,20 @@
         openModelModal(recId);
         break;
       case 'del-model':
-        ST.models = ST.models.filter(function (x) { return x.id !== recId; });
-        removeModelApi(recId);
-        render();
-        toast('已删除该模特档案');
+        var delMd = ST.models.filter(function (x) { return x.id === recId; })[0];
+        openConfirmModal({
+          title: '删除模特档案',
+          message: '确定要删除模特档案' + (delMd ? '「' + (delMd.code ? delMd.code + ' · ' : '') + delMd.name + '」' : '') + '吗？',
+          detail: '删除后该模特将不再参与后续 AI 搭配的自动匹配，此操作无法撤销。',
+          confirmText: '确认删除',
+          danger: true,
+          onConfirm: function () {
+            ST.models = ST.models.filter(function (x) { return x.id !== recId; });
+            removeModelApi(recId);
+            render();
+            toast('已删除该模特档案');
+          }
+        });
         break;
       case 'ai-gen-model':
         var rg = document.getElementById('md_region').value || '台湾';
@@ -4827,19 +5261,30 @@
         }
         break;
       case 'approve-all':
-        var cnt = 0;
-        var approvedIds = [];
-        ST.pairedSets.forEach(function (r) {
-          if (r.auditStatus === 'pending') {
-            r.auditStatus = 'approved';
-            r.updatedAt = nowTimeLabel();
-            approvedIds.push(r.id);
-            cnt++;
+        var pendingToApprove = ST.pairedSets.filter(function (r) { return r.auditStatus === 'pending' && PM[r.mainPid]; });
+        if (!pendingToApprove.length) { toast('当前没有待审核的搭配方案'); break; }
+        openConfirmModal({
+          title: '批量审核通过',
+          message: '确定将全部 ' + pendingToApprove.length + ' 套待审核搭配方案一次性审核通过吗？',
+          detail: '通过后这些方案将移入「已审核搭配」列表，可供运营随时发布至前台商城。',
+          confirmText: '确认全部通过（' + pendingToApprove.length + ' 套）',
+          danger: false,
+          onConfirm: function () {
+            var cnt = 0;
+            var approvedIds = [];
+            ST.pairedSets.forEach(function (r) {
+              if (r.auditStatus === 'pending') {
+                r.auditStatus = 'approved';
+                r.updatedAt = nowTimeLabel();
+                approvedIds.push(r.id);
+                cnt++;
+              }
+            });
+            bulkApproveApi(approvedIds);
+            render();
+            toast('已将 ' + cnt + ' 套待审核搭配全部审核通过');
           }
         });
-        bulkApproveApi(approvedIds);
-        render();
-        toast('已将 ' + cnt + ' 套待审核搭配全部审核通过');
         break;
       case 'reject-pair':
         var rj = ST.pairedSets.filter(function (x) { return x.id === recId; })[0];
@@ -4941,7 +5386,24 @@
         ST.pairModal = null;
         closeModal();
         render();
-        toast('已生成「' + (finalMainColor ? finalMainColor.name : '') + '」SKU 颜色搭配 ' + newRec.code + ' 至「待审核搭配」');
+        toast('已生成「' + (finalMainColor ? finalMainColor.name : '') + '」SKU 颜色搭配 ' + newRec.code + ' 至「待审核搭配」', {
+          actionText: '立即去审核 →',
+          onAction: goPendingAudit
+        });
+        break;
+      case 'toast-action':
+        var fnToast = toastActionFn;
+        clearToast();
+        if (typeof fnToast === 'function') fnToast();
+        break;
+      case 'toast-close':
+        clearToast();
+        break;
+      case 'toggle-sidebar':
+        ST.sidebarCollapsed = !ST.sidebarCollapsed;
+        ST.sidebarManual = true;
+        try { localStorage.setItem('gg_admin_side_collapsed', ST.sidebarCollapsed ? '1' : '0'); } catch (e) {}
+        render();
         break;
       case 'todo-scope':
         ST.todoAiScope = v === 'extended' ? 'extended' : 'list';
@@ -4973,8 +5435,9 @@
           break;
         }
         var modeLbl = imgMode === 'both' ? '摆拍图 + 模特图' : (imgMode === 'flatlay' ? '摆拍图' : '模特图');
+        var scopeLbl = scope === 'extended' ? '扩展搭配库' : '当前列表商品';
         if (HAS_API) {
-          ST.todoBatchLoading = true;
+          startBatchProgress({ totalCount: totalCount, modeLbl: modeLbl, scopeLbl: scopeLbl });
           render();
           API.batchPair({
             productIds: targets.map(function (p) { return p.id; }),
@@ -4983,29 +5446,61 @@
             imageMode: imgMode,
             totalCount: totalCount
           }).then(function (res) {
-            ST.todoBatchLoading = false;
+            if (ST.todoBatchProgress) {
+              ST.todoBatchProgress.stage = 2;
+              ST.todoBatchProgress.pct = 100;
+              updateBatchProgressDom();
+            }
             if (res && Array.isArray(res.pairedSets)) ST.pairedSets = res.pairedSets;
             ST.todoFilter.checked = {};
-            render();
             var cntCreated = (res && Array.isArray(res.created)) ? res.created.length : 0;
             var engineLbl = (res && res.mode === 'live') ? 'AI 实时' : '后端规则引擎';
             var warnTxt = (res && Array.isArray(res.warnings) && res.warnings.length) ? ('（提示：' + res.warnings[0] + '）') : '';
-            toast(engineLbl + '（' + (scope === 'extended' ? '扩展搭配库' : '当前列表商品') + ' · ' + modeLbl + '）已优选生成 ' + cntCreated + ' 套搭配写入 SQLite' + warnTxt);
+            setTimeout(function () {
+              stopBatchProgress();
+              render();
+              toast(engineLbl + '（' + scopeLbl + ' · ' + modeLbl + '）已优选生成 ' + cntCreated + ' 套搭配写入待审核库' + warnTxt, {
+                actionText: '立即去审核 →',
+                onAction: goPendingAudit
+              });
+            }, 320);
           }).catch(function (err) {
-            ST.todoBatchLoading = false;
+            stopBatchProgress();
             render();
             apiFailToast('优选生成搭配', err);
           });
           break;
         }
-        var pickedPairs = buildBestAiPairsOffline(targets, scope, listPids, imgMode, totalCount);
-        pickedPairs.forEach(function (rec) {
-          ST.pairedSets.unshift(rec);
-          persistPair(rec, false);
-        });
-        ST.todoFilter.checked = {};
+        startBatchProgress({ totalCount: totalCount, modeLbl: modeLbl, scopeLbl: scopeLbl });
         render();
-        toast('离线规则已在商品范围内优选生成 ' + pickedPairs.length + '/' + totalCount + ' 套搭配至「待审核搭配」');
+        setTimeout(function () {
+          if (ST.todoBatchProgress) {
+            ST.todoBatchProgress.stage = 1;
+            ST.todoBatchProgress.pct = 62;
+            updateBatchProgressDom();
+          }
+          setTimeout(function () {
+            var pickedPairs = buildBestAiPairsOffline(targets, scope, listPids, imgMode, totalCount);
+            pickedPairs.forEach(function (rec) {
+              ST.pairedSets.unshift(rec);
+              persistPair(rec, false);
+            });
+            if (ST.todoBatchProgress) {
+              ST.todoBatchProgress.stage = 2;
+              ST.todoBatchProgress.pct = 100;
+              updateBatchProgressDom();
+            }
+            ST.todoFilter.checked = {};
+            setTimeout(function () {
+              stopBatchProgress();
+              render();
+              toast('离线规则已在商品范围内优选生成 ' + pickedPairs.length + '/' + totalCount + ' 套搭配至「待审核搭配」', {
+                actionText: '立即去审核 →',
+                onAction: goPendingAudit
+              });
+            }, 220);
+          }, 260);
+        }, 240);
         break;
       case 'open-create':
         ST.nav = 'bundles';
@@ -5071,10 +5566,22 @@
         if (pubRec) publishConfig(pubRec);
         break;
       case 'del-pair':
-        ST.pairedSets = ST.pairedSets.filter(function (x) { return x.id !== recId; });
-        removePairApi(recId);
-        render();
-        toast('已删除该条搭配记录');
+        var delRec = ST.pairedSets.filter(function (x) { return x.id === recId; })[0];
+        openConfirmModal({
+          title: '删除搭配方案',
+          message: '确定要删除搭配方案' + (delRec ? '「' + (delRec.code ? delRec.code + ' · ' : '') + delRec.name + '」' : '') + '吗？',
+          detail: delRec && delRec.isLive
+            ? '注意：该搭配当前正在「前台生效」展示中，删除后将从搭配列表移除，此操作无法撤销。'
+            : '删除后无法恢复该条搭配记录。',
+          confirmText: '确认删除',
+          danger: true,
+          onConfirm: function () {
+            ST.pairedSets = ST.pairedSets.filter(function (x) { return x.id !== recId; });
+            removePairApi(recId);
+            render();
+            toast('已删除该条搭配记录');
+          }
+        });
         break;
       case 'clear-filter':
         ST.listFilter = { kw: '', cat: 'all', minPrice: '', maxPrice: '' };
@@ -5082,7 +5589,21 @@
         break;
       case 'mode': ST.mode = v; render(); break;
       case 'publish': publishConfig(); break;
-      case 'reset-all': resetToDefault(); break;
+      case 'reset-all':
+        openConfirmModal({
+          title: '恢复系统默认数据',
+          message: '确定要重置当前搭配与编辑配置，恢复为系统初始示例数据吗？',
+          detail: '此操作将覆盖当前未保存的搭配槽位、折扣及默认配置，请谨慎确认。',
+          confirmText: '确认恢复默认',
+          danger: true,
+          onConfirm: function () { resetToDefault(); }
+        });
+        break;
+      case 'confirm-modal-ok':
+        var confirmFn = pendingConfirmFn;
+        closeModal();
+        if (typeof confirmFn === 'function') confirmFn();
+        break;
       case 'close-modal':
         if (!el.classList.contains('modal-mask') || e.target === el) closeModal();
         break;
@@ -5134,9 +5655,22 @@
         markDirty(); render(); toast('已新增槽位，点击「+ 添加商品」即可选品');
         break;
       case 'slot-del':
-        ST.bundle.slots.splice(sIdx, 1);
-        ST.previewPicks = {};
-        markDirty(); render(); toast('已删除槽位');
+        var delSlot = ST.bundle.slots[sIdx];
+        var delSlotIdx = sIdx;
+        openConfirmModal({
+          title: '删除搭配槽位',
+          message: '确定要删除槽位「' + (delSlot ? delSlot.name : ('槽位 ' + (delSlotIdx + 1))) + '」吗？',
+          detail: delSlot && delSlot.pool && delSlot.pool.length
+            ? '该槽位当前包含 ' + delSlot.pool.length + ' 款候选商品，删除后这些槽位配置将被移除。'
+            : '删除后该槽位将从当前套装模板中移除。',
+          confirmText: '确认删除槽位',
+          danger: true,
+          onConfirm: function () {
+            ST.bundle.slots.splice(delSlotIdx, 1);
+            ST.previewPicks = {};
+            markDirty(); render(); toast('已删除槽位');
+          }
+        });
         break;
       case 'open-picker':
         openProductPicker(sIdx, '');
@@ -5221,6 +5755,94 @@
     return aiCount;
   }
 
+  function scheduleSearchRender(t, applyFn, renderFn, immediate) {
+    if (!t || !t.id) return;
+    if (isImeComposing && !immediate) return;
+    var targetId = t.id;
+    var run = function () {
+      searchDebounceTimer = null;
+      var cur = document.getElementById(targetId);
+      if (!cur) return;
+      var val = cur.value;
+      var selStart = null, selEnd = null;
+      try { selStart = cur.selectionStart; selEnd = cur.selectionEnd; } catch (err) {}
+      applyFn(val);
+      renderFn(val);
+      var next = document.getElementById(targetId);
+      if (next) {
+        next.focus();
+        if (selStart != null && selEnd != null) {
+          try { next.setSelectionRange(selStart, selEnd); } catch (err) {}
+        }
+      }
+    };
+    if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+    if (immediate) run();
+    else searchDebounceTimer = setTimeout(run, 160);
+  }
+
+  function handleSearchInput(t, immediate) {
+    if (!t || !t.id) return false;
+    switch (t.id) {
+      case 'aic_catalog_kw':
+        scheduleSearchRender(t, function (v) { syncAiFormToState(); ST.aiCatalogKw = v; }, render, immediate);
+        return true;
+      case 'list_kw':
+        scheduleSearchRender(t, function (v) { ST.listFilter.kw = v; }, render, immediate);
+        return true;
+      case 'list_min_p':
+        scheduleSearchRender(t, function (v) { ST.listFilter.minPrice = v; }, render, immediate);
+        return true;
+      case 'list_max_p':
+        scheduleSearchRender(t, function (v) { ST.listFilter.maxPrice = v; }, render, immediate);
+        return true;
+      case 'lib_kw':
+        scheduleSearchRender(t, function (v) { ST.libFilter.kw = v; }, render, immediate);
+        return true;
+      case 'todo_kw':
+        scheduleSearchRender(t, function (v) { ST.todoFilter.kw = v; }, render, immediate);
+        return true;
+      case 'ext_kw':
+        scheduleSearchRender(t, function (v) { ST.extFilter.kw = v; }, render, immediate);
+        return true;
+      case 'ext_m_kw':
+        scheduleSearchRender(t, function () {}, function (v) { openAddExtLibModal(v); }, immediate);
+        return true;
+      case 'snail_kw':
+        scheduleSearchRender(t, function (v) { ST.snailFilter.kw = v; }, render, immediate);
+        return true;
+      case 'prod_kw':
+        scheduleSearchRender(t, function (v) { ST.prodFilter.kw = v; }, render, immediate);
+        return true;
+      case 'model_kw':
+        scheduleSearchRender(t, function (v) { ST.modelFilter.kw = v; }, render, immediate);
+        return true;
+      case 'order_kw':
+        scheduleSearchRender(t, function (v) { ST.orderFilter.kw = v; }, render, immediate);
+        return true;
+      case 'pm_kw':
+        if (ST.pairModal) {
+          scheduleSearchRender(t, function (v) { if (ST.pairModal) ST.pairModal.kw = v; }, function () { if (ST.pairModal) openPairLibraryModal(); }, immediate);
+        }
+        return true;
+      case 'pk_kw':
+        var ps = +t.getAttribute('data-pk-slot');
+        scheduleSearchRender(t, function () {}, function (v) { openProductPicker(ps, v); }, immediate);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  document.addEventListener('compositionstart', function () {
+    isImeComposing = true;
+    if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+  });
+  document.addEventListener('compositionend', function (e) {
+    isImeComposing = false;
+    handleSearchInput(e.target, true);
+  });
+
   document.addEventListener('input', function (e) {
     var t = e.target;
     var bind = t.getAttribute('data-bind');
@@ -5229,111 +5851,14 @@
       return;
     }
     if (t.id === 'aic_api_key') { ST.aiDraftApiKey = t.value; return; }
-    if (t.id === 'aic_catalog_kw') {
-      var akwPos = t.selectionStart;
-      syncAiFormToState();
-      ST.aiCatalogKw = t.value;
-      render();
-      var nextAkw = document.getElementById('aic_catalog_kw');
-      if (nextAkw) { nextAkw.focus(); try { nextAkw.setSelectionRange(akwPos, akwPos); } catch (err) {} }
-      return;
-    }
     if (bind === 'tplName') { ST.bundle.name = t.value; markDirty(); return; }
     if (bind === 'tplRate') { ST.bundle.rate = parseFloat(t.value) || 0.8; markDirty(); render(); return; }
     if (t.hasAttribute('data-slot-name')) { ST.bundle.slots[+t.getAttribute('data-slot-name')].name = t.value; markDirty(); return; }
-    if (t.id === 'list_kw') {
-      var lv = t.value;
-      ST.listFilter.kw = lv;
-      render();
-      var nli = document.getElementById('list_kw');
-      if (nli) { nli.focus(); nli.setSelectionRange(lv.length, lv.length); }
-      return;
-    }
-    if (t.id === 'list_min_p' || t.id === 'list_max_p') {
-      var pvKey = t.id === 'list_min_p' ? 'minPrice' : 'maxPrice';
-      ST.listFilter[pvKey] = t.value;
-      var curId = t.id;
-      render();
-      var npEl = document.getElementById(curId);
-      if (npEl) npEl.focus();
-      return;
-    }
-    if (t.id === 'lib_kw') {
-      var lkv = t.value;
-      ST.libFilter.kw = lkv;
-      render();
-      var nlk = document.getElementById('lib_kw');
-      if (nlk) { nlk.focus(); nlk.setSelectionRange(lkv.length, lkv.length); }
-      return;
-    }
-    if (t.id === 'todo_kw') {
-      var tv = t.value;
-      ST.todoFilter.kw = tv;
-      render();
-      var ntk = document.getElementById('todo_kw');
-      if (ntk) { ntk.focus(); ntk.setSelectionRange(tv.length, tv.length); }
-      return;
-    }
-    if (t.id === 'ext_kw') {
-      var ev = t.value;
-      ST.extFilter.kw = ev;
-      render();
-      var nek = document.getElementById('ext_kw');
-      if (nek) { nek.focus(); nek.setSelectionRange(ev.length, ev.length); }
-      return;
-    }
-    if (t.id === 'ext_m_kw') {
-      var emv = t.value;
-      openAddExtLibModal(emv);
-      var nemk = document.getElementById('ext_m_kw');
-      if (nemk) { nemk.focus(); nemk.setSelectionRange(emv.length, emv.length); }
-      return;
-    }
-    if (t.id === 'snail_kw') {
-      var sv = t.value;
-      ST.snailFilter.kw = sv;
-      render();
-      var nsk = document.getElementById('snail_kw');
-      if (nsk) { nsk.focus(); nsk.setSelectionRange(sv.length, sv.length); }
-      return;
-    }
-    if (t.id === 'prod_kw') {
-      var prv2 = t.value;
-      ST.prodFilter.kw = prv2;
-      render();
-      var npk2 = document.getElementById('prod_kw');
-      if (npk2) { npk2.focus(); npk2.setSelectionRange(prv2.length, prv2.length); }
-      return;
-    }
-    if (t.id === 'model_kw') {
-      var mv = t.value;
-      ST.modelFilter.kw = mv;
-      render();
-      var nmk = document.getElementById('model_kw');
-      if (nmk) { nmk.focus(); nmk.setSelectionRange(mv.length, mv.length); }
-      return;
-    }
-    if (t.id === 'pm_kw') {
-      if (ST.pairModal) {
-        var pv = t.value;
-        ST.pairModal.kw = pv;
-        openPairLibraryModal();
-        var npk = document.getElementById('pm_kw');
-        if (npk) { npk.focus(); npk.setSelectionRange(pv.length, pv.length); }
-      }
-      return;
-    }
     if (t.id === 'pm_name') {
       if (ST.pairModal) ST.pairModal.name = t.value;
       return;
     }
-    if (t.id === 'pk_kw') {
-      var ps = +t.getAttribute('data-pk-slot');
-      var val = t.value;
-      openProductPicker(ps, val);
-      var ni = document.getElementById('pk_kw');
-      if (ni) { ni.focus(); ni.setSelectionRange(val.length, val.length); }
-    }
+    handleSearchInput(t, false);
   });
 
   document.addEventListener('change', function (e) {
@@ -5345,6 +5870,12 @@
     if (t.hasAttribute('data-list-filter')) {
       var fk = t.getAttribute('data-list-filter');
       ST.listFilter[fk] = t.value;
+      render();
+      return;
+    }
+    if (t.hasAttribute('data-order-filter')) {
+      var ofk = t.getAttribute('data-order-filter');
+      ST.orderFilter[ofk] = t.value;
       render();
       return;
     }
@@ -5491,10 +6022,30 @@
       var reader = new FileReader();
       reader.onload = function () {
         ST.outfitLooks[lk] = reader.result;
-        markDirty(); render(); toast('已替换上身图，点击「发布至前台原型」生效');
+        markDirty(); render(); toast('已替换上身图，点击「发布至前台商城」生效');
       };
       reader.readAsDataURL(file);
     }
+  });
+
+  var sideResizeTimer = null;
+  window.addEventListener('resize', function () {
+    if (ST.sidebarManual) return;
+    if (sideResizeTimer) clearTimeout(sideResizeTimer);
+    sideResizeTimer = setTimeout(function () {
+      var wantCollapsed = window.innerWidth <= 1080 && window.innerWidth > 820;
+      if (wantCollapsed !== ST.sidebarCollapsed) {
+        ST.sidebarCollapsed = wantCollapsed;
+        var sh = root.querySelector('.adm-shell');
+        var btn = root.querySelector('.adm-side-toggle');
+        if (sh) sh.classList.toggle('is-side-collapsed', wantCollapsed);
+        if (btn) {
+          btn.textContent = wantCollapsed ? '»' : '«';
+          btn.title = wantCollapsed ? '展开侧边栏' : '折叠为图标栏（腾出更多表格空间）';
+          btn.setAttribute('aria-expanded', String(!wantCollapsed));
+        }
+      }
+    }, 150);
   });
 
   render();

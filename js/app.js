@@ -10,7 +10,23 @@
   var IMG_MAP = window.GG_IMG || null; // 內聯版(artifact)使用 base64 映射
   var root = document.getElementById('app-root');
 
-  function img(p) { return (IMG_MAP && IMG_MAP[p]) || p; }
+  var IMG_FALLBACK_SVG = 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240">' +
+    '<rect width="240" height="240" fill="#f3f4f6"/>' +
+    '<rect x="78" y="74" width="84" height="66" rx="8" fill="none" stroke="#cbd5e1" stroke-width="5"/>' +
+    '<circle cx="104" cy="98" r="8" fill="#cbd5e1"/>' +
+    '<path d="M84 134l24-22 18 16 14-12 16 18" fill="none" stroke="#cbd5e1" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<text x="120" y="168" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="14">暫無圖片</text>' +
+    '</svg>'
+  );
+  function img(p) { return (IMG_MAP && IMG_MAP[p]) || p || IMG_FALLBACK_SVG; }
+  document.addEventListener('error', function (e) {
+    var el = e.target;
+    if (el && el.tagName === 'IMG' && !el.getAttribute('data-fb')) {
+      el.setAttribute('data-fb', '1');
+      el.src = IMG_FALLBACK_SVG;
+    }
+  }, true);
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function money(n) { return Number(n).toLocaleString('en-US'); }
 
@@ -53,10 +69,13 @@
     cartScroll: 0,
     bundles: (serverState && Array.isArray(serverState.bundles)) ? serverState.bundles : load('bundles', []),
     lastOrder: load('order', null),
+    orders: load('orders', []),
     homeScroll: 0,
     targetKey: null,
     setIdx: 0
   };
+  if (!Array.isArray(S.orders)) S.orders = [];
+  if (!S.orders.length && S.lastOrder) S.orders = [S.lastOrder];
   S.cart = (S.cart || []).filter(function (c) { return !!PM[c.pid]; });
   S.footprints = (S.footprints || []).filter(function (id) { return !!PM[id]; });
   S.favs = (S.favs || []).filter(function (id) { return !!PM[id]; });
@@ -77,7 +96,7 @@
   }
   function persist() {
     save('cart', S.cart); save('address', S.address); save('fp', S.footprints); save('favs', S.favs);
-    save('coupon', S.coupon); save('bundles', S.bundles); save('order', S.lastOrder);
+    save('coupon', S.coupon); save('bundles', S.bundles); save('order', S.lastOrder); save('orders', S.orders);
     syncShopStateToServer();
   }
 
@@ -152,6 +171,12 @@
     if (h.indexOf('/cart') === 0 || h.indexOf('cart') === 0) {
       return renderCart();
     }
+    if (h.indexOf('/favs') === 0) return renderFavs();
+    if (h.indexOf('/user') === 0) return renderUser();
+    if ((m = h.match(/^\/order\/([^/?#]+)/))) {
+      var hitOrd = (S.orders || []).filter(function (o) { return o && o.no === decodeURIComponent(m[1]); })[0];
+      if (hitOrd) { S.lastOrder = hitOrd; return renderOrder(); }
+    }
     if (h.indexOf('/order') === 0) return renderOrder();
     return renderHome();
   }
@@ -161,24 +186,31 @@
   /* ---------- 共用片段 ---------- */
   function tabbar(active) {
     var items = [
-      ['home', '首頁', 'home'], ['clear', '出清', 'clearance'], ['cart', '購物車', 'cart'], ['user', '個人中心', 'user']
+      ['home', '首頁', '../image/tabbar/home.png', '../image/tabbar/home-c.png'],
+      ['favs', '收藏', '../image/tech/like.png', '../image/tech/like-active.png'],
+      ['cart', '購物車', '../image/tabbar/cart.png', '../image/tabbar/cart-c.png'],
+      ['user', '我的', '../image/tabbar/user.png', '../image/tabbar/user-c.png']
     ];
     var n = cartCount();
+    var fn = S.favs.length;
     return '<nav class="tabbar fixed-bottom">' + items.map(function (it) {
       var on = it[0] === active;
-      var icon = '../image/tabbar/' + it[2] + (on && it[0] !== 'cart' ? '-c' : '') + '.png';
-      return '<a class="' + (on ? 'active' : '') + '" data-act="tab" data-v="' + it[0] + '"><img src="' + img(icon) + '"><span>' + it[1] + '</span>' +
-        (it[0] === 'cart' && n ? '<i class="badge-num">' + n + '</i>' : '') + '</a>';
+      var icon = on ? it[3] : it[2];
+      var badge = it[0] === 'cart' && n ? '<i class="badge-num">' + n + '</i>'
+        : (it[0] === 'favs' && fn ? '<i class="badge-num">' + fn + '</i>' : '');
+      return '<a class="' + (on ? 'active' : '') + '" data-act="tab" data-v="' + it[0] + '"><img src="' + img(icon) + '"><span>' + it[1] + '</span>' + badge + '</a>';
     }).join('') + '</nav>';
   }
   function goodsCard(p) {
+    var hasRange = Number(p.maxPrice) > Number(p.minPrice);
+    var showOri = Number(p.originalPrice) > Number(p.minPrice);
     return '<div class="g-card" data-act="product" data-id="' + p.id + '">' +
       '<div class="media"><img loading="lazy" src="' + img(cover(p)) + '" alt="">' +
       (p.campaignFlag ? '<span class="badge">限時活動</span>' : '') +
       '<div class="sold">已售 ' + soldOf(p) + ' 件</div></div>' +
       '<div class="content">' +
-      '<div class="title">' + (p.isNew ? '<img src="' + img('../image/new/tag-new.png') + '">' : '') + '<span>' + esc(p.title) + '</span></div>' +
-      '<div class="price"><span class="now nt">' + money(p.minPrice) + '</span><span class="ori">' + money(p.originalPrice || p.maxPrice || p.minPrice) + '</span></div>' +
+      '<div class="title">' + (p.isNew ? '<img src="' + img('../image/new/tag-new.png') + '">' : '') + esc(p.title) + '</div>' +
+      '<div class="price"><span class="now nt' + (hasRange ? ' has-range' : '') + '">' + money(p.minPrice) + '</span>' + (showOri ? '<span class="ori">' + money(p.originalPrice) + '</span>' : '') + '</div>' +
       '<div class="btn-row"><button type="button" data-act="addon" data-id="' + p.id + '">加入購物車</button><span>倒數<em>' + leftOf(p) + '</em>組</span></div>' +
       '</div></div>';
   }
@@ -213,6 +245,35 @@
     return true;
   }
 
+  function productMatchesSubCat(p, subName) {
+    if (!p || !subName || subName === '全部商品') return true;
+    var catPath = Array.isArray(p.catPath) ? p.catPath : [];
+    var hay = (catPath.join(' ') + ' ' + (p.title || '') + ' ' + (p.tags || '')).toLowerCase();
+    var rules = [
+      [/長袖t恤/, /長袖|长袖|衛衣|卫衣|打底/],
+      [/短袖t恤|t恤/, /t恤|短袖|tee|上衣/],
+      [/洋裝/, /洋裝|洋装|連衣裙|连衣裙/],
+      [/套裝/, /套裝|套装|兩件套|两件套|三件套/],
+      [/裙裝|褲裝/, /裙|褲|裤/],
+      [/襯衫/, /襯衫|衬衫|恤/],
+      [/外套/, /外套|夾克|夹克|西裝|西装|馬甲|马甲|背心|風衣|风衣|羽絨|羽绒|衛衣|卫衣/],
+      [/涼|拖鞋/, /涼鞋|凉鞋|拖鞋/],
+      [/單鞋|豆豆鞋|皮鞋/, /單鞋|单鞋|皮鞋|樂福|豆豆/],
+      [/高跟|雨鞋/, /高跟|雨鞋/],
+      [/戶外鞋|靴子/, /戶外|户外|工裝|工装|靴|高幫|高帮/],
+      [/休閒鞋|運動鞋/, /休閒鞋|休闲鞋|運動鞋|运动鞋|小白鞋|飛織|飞织|厚底|板鞋|慢跑|球鞋/],
+      [/斜背包|胸包|腰包/, /斜背|斜跨|斜挎|胸包|腰包|月牙包|休閒包|休闲包/],
+      [/側肩包|媽媽包/, /單肩|单肩|側肩|侧肩|托特|手提|媽媽包|女包/],
+      [/後背包|后背包/, /後背|后背|雙肩|双肩|背包/],
+      [/手拿|收納包/, /手拿|收納|收纳|零錢|卡包/]
+    ];
+    for (var i = 0; i < rules.length; i++) {
+      if (rules[i][0].test(subName.toLowerCase())) return rules[i][1].test(hay);
+    }
+    var parts = subName.toLowerCase().split(/[\/\s]+/).filter(Boolean);
+    return parts.some(function (tok) { return hay.indexOf(tok) > -1; });
+  }
+
   function renderHome() {
     var nav = D.nav.filter(function (n) { return n.isTopNavigation !== false; });
     var cur = nav.filter(function (n) { return n.id === S.cat; })[0] || nav[0];
@@ -226,38 +287,38 @@
       return productMatchesNavTab(p, cur.id);
     }).map(function (p) { return p.id; });
     var ids = dynamicIds.concat(staticIds).filter(function (id, idx, arr) { return arr.indexOf(id) === idx; });
-    if (S.sub) { // 子分類：用確定性的子集模擬篩選，但不隱藏後台新拉取商品
-      var idx = subs.map(function (s) { return s.id; }).indexOf(S.sub);
-      if (idx > 0) {
-        var subFiltered = ids.filter(function (id, i) {
-          var prod = PM[id];
-          if (prod && prod.source === 'woniugou') return true;
-          return (i + idx) % 2 === 0 || i % (idx + 2) === 0;
-        });
-        if (subFiltered.length) ids = subFiltered;
-      }
+    var activeSubObj = S.sub ? subs.filter(function (s) { return s.id === S.sub; })[0] : null;
+    if (activeSubObj && activeSubObj.name !== '全部商品') {
+      ids = ids.filter(function (id) { return productMatchesSubCat(PM[id], activeSubObj.name); });
     }
     var list = ids.map(function (id) { return PM[id]; }).filter(Boolean);
 
+    var gridContent = list.length
+      ? list.map(goodsCard).join('')
+      : '<div class="sub-empty">「' + esc(activeSubObj ? activeSubObj.name : cur.name) + '」暫無對應在售商品' +
+        (activeSubObj ? '<div><button type="button" data-act="sub-reset">查看「' + esc(cur.name) + '」全部商品</button></div>' : '') + '</div>';
+
     var html =
-      '<div class="page home-page" style="padding-bottom:64px">' +
+      '<div class="page home-page">' +
       '<header class="home-header fixed-top">' +
-        '<div class="brand-bar"><div class="brand"><img src="' + img('../image/logo-72.png') + '"><div style="min-width:0">' +
-          '<div class="brand-t1 ellipsis">逛逛海淘 · 逛逛運動</div><div class="brand-t2 ellipsis">好生活 慢慢逛 · 單筆滿NT$900免運費</div></div></div>' +
-          '<a class="fp-btn" data-act="footprints"><img src="' + img('../image/footprints.png') + '">歷史足跡</a></div>' +
+        '<div class="brand-bar">' +
+          '<img class="brand-ico" src="' + img('../image/logo-72.png') + '" alt="逛逛運動">' +
+          '<div class="home-search-pill" data-act="search"><img src="' + img('../image/news/20.png') + '" alt=""><span>搜尋外套、T恤、運動鞋、包袋…</span></div>' +
+          '<a class="fp-btn" data-act="footprints"><img src="' + img('../image/footprints.png') + '" alt="">足跡</a>' +
+        '</div>' +
         '<div class="cat-tabs"><div class="tabs hide-scroll" id="catTabs">' +
           nav.map(function (n) { return '<a class="tab' + (n.id === cur.id ? ' active' : '') + '" data-act="cat" data-id="' + n.id + '">' + esc(n.name) + '</a>'; }).join('') +
-        '</div><div class="search" data-act="search"><img src="' + img('../image/news/20.png') + '"><span>搜索</span></div></div>' +
+        '</div></div>' +
       '</header>' +
-      '<div style="height:95px"></div>' +
+      '<div style="height:93px"></div>' +
       (subs.length ? '<div class="sub-cats hide-scroll">' + subs.map(function (s, i) {
         var on = S.sub ? S.sub === s.id : i === 0;
         return '<a class="sub-cat' + (on ? ' active' : '') + '" data-act="sub" data-id="' + s.id + '"><img src="' + img(s.thumb) + '"><span>' + esc(s.name) + '</span></a>';
       }).join('') + '</div>' : '') +
       (cur.id === 2509 ? '<div class="home-banner"><img src="' + img('../image/banners/top_freight_banner.jpg') + '"></div>' : '') +
       '<div class="notice-bar"><span class="tag">公告</span><span class="ellipsis">全館 <b>單筆滿NT$900免運</b> · 支持7-11取貨付款 / 宅配到府</span></div>' +
-      '<div class="goods-grid">' + list.map(goodsCard).join('') + '</div>' +
-      '<div class="list-end">— 已經到底啦 —</div>' +
+      '<div class="goods-grid">' + gridContent + '</div>' +
+      (list.length ? '<div class="list-end">— 已經到底啦 —</div>' : '') +
       tabbar('home') +
       '</div>';
     root.innerHTML = html;
@@ -295,9 +356,9 @@
       '</div><div class="pid">商品編號：' + p.id + '</div><div class="dots" id="swInd">' +
         imgs.map(function (u, i) { return '<i' + (i === 0 ? ' class="on"' : '') + '></i>'; }).join('') + '</div></div>' +
 
-      '<div class="d-price"><div class="dp-row"><div><span class="now nt">' + money(p.minPrice) + '</span><s>NT$' + money(p.originalPrice || p.maxPrice || p.minPrice) + '</s></div>' +
+      '<div class="d-price"><div class="dp-row"><div><span class="now nt">' + money(p.minPrice) + '</span>' + (Number(p.originalPrice) > Number(p.minPrice) ? '<s>NT$' + money(p.originalPrice) + '</s>' : '') + '</div>' +
         '<span class="buyers">' + soldOf(p) + '人已訂購</span></div>' +
-        '<div class="low">全網低價NT$' + money(p.maxPrice || p.minPrice) + '</div>' +
+        '<div class="low">' + (Number(p.maxPrice) > Number(p.minPrice) ? ('海運低至 NT$' + money(p.minPrice) + ' · 空運 NT$' + money(p.maxPrice)) : ('全館特惠價 NT$' + money(p.minPrice))) + '</div>' +
         '<div class="coupon"><span class="hb"></span><span class="ct">您的新人專屬 <em>8折券</em> ' + (S.coupon ? '已領取' : '待領取') + '</span>' +
         '<button data-act="coupon"' + (S.coupon ? ' disabled' : '') + '>' + (S.coupon ? '已領取' : '領取') + '</button></div></div>' +
 
@@ -331,8 +392,8 @@
         '<a class="ic" data-act="fav" data-id="' + p.id + '"><img src="' + (fav ? img('../image/tech/like-active.png') : img('../image/tech/like.png')) + '">' + (fav ? '已收藏' : '收藏') + '</a>' +
         '<a class="ic" data-act="tab" data-v="cart"><img src="' + img('../image/tabbar/cart.png') + '">購物車' + (cartCount() ? '<i class="badge-num">' + cartCount() + '</i>' : '') + '</a>' +
         '<div class="btns">' +
-          '<button class="air" data-act="sku" data-mode="both" data-ship="air"><b class="nt">' + money(p.maxPrice) + '</b><span>空運價</span></button>' +
-          '<button class="sea" data-act="sku" data-mode="both" data-ship="sea"><b class="nt">' + money(p.minPrice) + '</b><span>海運價</span></button>' +
+          '<button class="air" data-act="sku" data-mode="both" data-ship="air"><b class="nt">' + money(p.maxPrice) + '</b><span>空運加購</span></button>' +
+          '<button class="sea" data-act="sku" data-mode="both" data-ship="sea"><b class="nt">' + money(p.minPrice) + '</b><span>海運加購</span></button>' +
         '</div>' +
       '</footer>' +
       '</div>';
@@ -359,6 +420,30 @@
      3. 選擇規格彈層
      ========================================================== */
   var SK = null; // { mode: cart|buy|both|edit, cartKey }
+  function autoPreselectSku(p, st) {
+    if (!p || !st || st.v1 != null || st.v2 != null) return;
+    var attrs = Array.isArray(p.productAttributes) ? p.productAttributes : [];
+    var skus = Array.isArray(p.productSkus) ? p.productSkus : [];
+    if (!attrs.length || !skus.length) return;
+    var inStock = skus.filter(function (s) { return Number(s.inventory) > 0; });
+    if (!inStock.length) return;
+    if (attrs.length === 1) {
+      var availV1 = (attrs[0].productAttributeValues || []).filter(function (v) {
+        return inStock.some(function (s) { return s.productAttributeValueId1 === v.id; });
+      });
+      if (availV1.length === 1) st.v1 = availV1[0].id;
+      return;
+    }
+    // 雙屬性：自動預選首個有貨主屬性（顏色）以展示對應實圖；若該色僅 1 個有貨尺碼則順帶預選
+    var firstV1 = inStock[0].productAttributeValueId1;
+    if (firstV1 != null) {
+      st.v1 = firstV1;
+      var availV2 = inStock.filter(function (s) { return s.productAttributeValueId1 === firstV1 && s.productAttributeValueId2 != null; });
+      var uniqV2 = [];
+      availV2.forEach(function (s) { if (uniqV2.indexOf(s.productAttributeValueId2) < 0) uniqV2.push(s.productAttributeValueId2); });
+      if (uniqV2.length === 1) st.v2 = uniqV2[0];
+    }
+  }
   function openSku(mode, cartKey) {
     var p, st;
     if (mode === 'edit') {
@@ -370,25 +455,52 @@
     } else {
       p = PM[DS.pid];
       st = DS;
+      autoPreselectSku(p, st);
     }
     SK = { mode: mode, cartKey: cartKey, st: st };
     drawSku();
   }
   function valueAvailable(p, idx, vid, st) {
-    return p.productSkus.some(function (s) {
-      var a = idx === 0 ? s.productAttributeValueId1 : s.productAttributeValueId2;
-      if (a !== vid) return false;
-      var other = idx === 0 ? st.v2 : st.v1;
-      var b = idx === 0 ? s.productAttributeValueId2 : s.productAttributeValueId1;
-      return (other == null || p.productAttributes.length < 2 || b === other) && s.inventory > 0;
+    var skus = Array.isArray(p && p.productSkus) ? p.productSkus : [];
+    var attrs = Array.isArray(p && p.productAttributes) ? p.productAttributes : [];
+    // 主屬性（顏色）只要該顏色下有任一有貨 SKU 就允許直接切換，避免切色死鎖
+    if (idx === 0) {
+      return skus.some(function (s) {
+        return s.productAttributeValueId1 === vid && Number(s.inventory) > 0;
+      });
+    }
+    return skus.some(function (s) {
+      if (s.productAttributeValueId2 !== vid) return false;
+      return (st.v1 == null || attrs.length < 2 || s.productAttributeValueId1 === st.v1) && Number(s.inventory) > 0;
     });
+  }
+  function firstAvailableSecondVal(p, v1) {
+    var attrs = Array.isArray(p && p.productAttributes) ? p.productAttributes : [];
+    if (attrs.length < 2) return null;
+    var skus = Array.isArray(p && p.productSkus) ? p.productSkus : [];
+    var hit = skus.filter(function (s) {
+      return s.productAttributeValueId1 === v1 && Number(s.inventory) > 0 && s.productAttributeValueId2 != null;
+    })[0];
+    return hit ? hit.productAttributeValueId2 : null;
+  }
+  function maxSkuQty(p, st) {
+    var attrs = Array.isArray(p && p.productAttributes) ? p.productAttributes : [];
+    var sku = (!attrs.length || (st.v1 != null && (attrs.length < 2 || st.v2 != null))) ? findSku(p, st.v1, st.v2) : null;
+    if (!sku) return 99;
+    var inv = Math.floor(Number(sku.inventory) || 0);
+    return Math.max(1, Math.min(99, inv));
   }
   function drawSku() {
     var st = SK.st, p = PM[st.pid];
     var attrs = Array.isArray(p && p.productAttributes) ? p.productAttributes : [];
     var sku = (!attrs.length || (st.v1 != null && (attrs.length < 2 || st.v2 != null))) ? findSku(p, st.v1, st.v2) : null;
+    var maxQty = maxSkuQty(p, st);
+    if (sku && st.qty > maxQty) st.qty = maxQty;
     var price = skuPrice(p, sku, st.ship);
-    var pic = (sku && sku.productImageUrl) || cover(p);
+    var colorSku = !sku && st.v1 != null && Array.isArray(p.productSkus)
+      ? p.productSkus.filter(function (s) { return s.productAttributeValueId1 === st.v1 && s.productImageUrl; })[0]
+      : null;
+    var pic = (sku && sku.productImageUrl) || (colorSku && colorSku.productImageUrl) || cover(p);
     var missing = attrs.filter(function (a, i) { return (i === 0 ? st.v1 : st.v2) == null; }).map(function (a) { return a.name; });
     var addr = S.address ? (S.address.type === 'store' ? '7-11 ' + S.address.store : S.address.city + S.address.area) : '請選擇收貨地址';
 
@@ -396,12 +508,15 @@
     if (SK.mode === 'both') foot = '<div class="btn-pair"><button style="background:var(--orange-grad)" data-act="sku-ok" data-mode="cart">加入購物車</button><button style="background:var(--pink-grad)" data-act="sku-ok" data-mode="buy">立即購買</button></div>';
     else foot = '<button class="btn-main' + (SK.mode === 'cart' ? ' orange' : '') + '" data-act="sku-ok" data-mode="' + SK.mode + '">' + (SK.mode === 'cart' ? '加入購物車' : SK.mode === 'buy' ? '立即購買' : '確定') + '</button>';
 
+    var stockLine = sku
+      ? ('庫存 ' + money(sku.inventory) + ' 件 · ' + (st.ship === 'air' ? '空運價' : '海運價'))
+      : ('請選擇規格查看庫存 · ' + (st.ship === 'air' ? '空運價' : '海運價'));
     var inner =
       '<a class="close" data-act="close-layer">×</a>' +
       '<div class="sheet-body">' +
         '<div class="sku-head"><img class="pic" src="' + img(pic) + '"><div class="info">' +
-          '<div class="p1 nt">' + money(price) + '<s>NT$' + money(p.originalPrice) + '</s></div>' +
-          '<div class="p2">庫存 ' + (sku ? money(sku.inventory) : '充足') + ' 件 · ' + (st.ship === 'air' ? '空運價' : '海運價') + '</div>' +
+          '<div class="p1 nt">' + money(price) + (Number(p.originalPrice) > Number(price) ? '<s>NT$' + money(p.originalPrice) + '</s>' : '') + '</div>' +
+          '<div class="p2">' + stockLine + '</div>' +
           '<div class="p3 ellipsis">' + (sku ? '已選：' + esc(skuText(p, sku)) : '請選擇 ' + missing.join(' / ')) + '</div>' +
         '</div></div>' +
         '<div class="sku-addr"><img src="' + img('../image/new/address.png') + '"><span class="ellipsis">配送至：' + esc(addr) + '</span></div>' +
@@ -418,7 +533,7 @@
           '<a class="opt ship' + (st.ship === 'air' ? ' active' : '') + '" data-act="ship" data-v="air"><b>空運 NT$' + money(skuPrice(p, sku, 'air')) + '</b><small>約 3-6 天到貨，更快速</small></a>' +
         '</div></div>' +
         '<div class="qty-row"><div class="gt">購買數量</div><div class="stepper">' +
-          '<button data-act="qty" data-d="-1"' + (st.qty <= 1 ? ' disabled' : '') + '>−</button><input readonly value="' + st.qty + '"><button data-act="qty" data-d="1">+</button></div></div>' +
+          '<button data-act="qty" data-d="-1"' + (st.qty <= 1 ? ' disabled' : '') + '>−</button><input readonly value="' + st.qty + '"><button data-act="qty" data-d="1"' + (sku && st.qty >= maxQty ? ' disabled' : '') + '>+</button></div></div>' +
       '</div>' +
       '<div class="sheet-foot">' + foot + '</div>';
 
@@ -442,9 +557,13 @@
       var missing = attrs.filter(function (a, i) { return (i === 0 ? st.v1 : st.v2) == null; }).map(function (a) { return a.name; });
       return toast(missing.length ? ('請選擇 ' + missing.join(' / ')) : '暫無可售規格');
     }
+    var inv = Math.floor(Number(sku.inventory) || 0);
+    if (inv <= 0) return toast('當前規格已售完，請選擇其他規格');
+    var cappedQty = Math.max(1, Math.min(99, inv, Math.floor(Number(st.qty) || 1)));
+    st.qty = cappedQty;
     if (SK.mode === 'edit') {
       var item = S.cart.filter(function (c) { return c.key === SK.cartKey; })[0];
-      item.skuId = sku.id; item.ship = st.ship; item.qty = st.qty;
+      item.skuId = sku.id; item.ship = st.ship; item.qty = cappedQty;
       item.key = sku.id + '_' + st.ship;
       if (S.targetKey === SK.cartKey) S.targetKey = item.key;
       S.setIdx = 0; S.bundleClosed = false; BC = null; BC_KEY = null;
@@ -453,8 +572,15 @@
     var key = sku.id + '_' + st.ship;
     var exist = S.cart.filter(function (c) { return c.key === key; })[0];
     var addedAt = Date.now();
-    if (exist) { exist.qty += st.qty; exist.checked = true; exist.addedAt = addedAt; }
-    else S.cart.unshift({ key: key, pid: p.id, skuId: sku.id, ship: st.ship, qty: st.qty, checked: true, addedAt: addedAt });
+    var clampedNote = '';
+    if (exist) {
+      var nextQty = exist.qty + cappedQty;
+      if (nextQty > inv) {
+        nextQty = Math.min(99, inv);
+        clampedNote = '（已達最大庫存 ' + inv + ' 件）';
+      }
+      exist.qty = Math.min(99, nextQty); exist.checked = true; exist.addedAt = addedAt;
+    } else S.cart.unshift({ key: key, pid: p.id, skuId: sku.id, ship: st.ship, qty: cappedQty, checked: true, addedAt: addedAt });
     if (isApparel(p.id)) { S.targetKey = null; BC = null; BC_KEY = null; }
     if (mode === 'buy') S.cart.forEach(function (c) { c.checked = c.key === key; });
     persist();
@@ -462,8 +588,9 @@
     if (mode === 'buy') return go('/cart');
     if (/^#\/cart/.test(location.hash)) { S.cartScroll = window.scrollY; renderCart(); }
     else if (/^#\/p\//.test(location.hash)) renderDetail(p);
+    else if (/^#\/favs/.test(location.hash)) renderFavs();
     else { var yHome = window.scrollY; renderHome(); window.scrollTo(0, yHome); }
-    toast('已加入購物車');
+    toast('已加入購物車' + clampedNote);
   }
   function mergeCart() {
     var map = {}, out = [];
@@ -561,13 +688,14 @@
           var catBadge = (eligible && x.c.checked && checkedApparels.length > 1 && !isTarget)
             ? '<div class="ct-cat-row"><a class="ct-target-btn" data-act="b-target" data-k="' + x.c.key + '">為這件搭配</a></div>'
             : '';
+          var maxItemQty = x.sku ? Math.max(1, Math.min(99, Math.floor(Number(x.sku.inventory) || 0))) : 99;
           return '<div class="' + (attachMode ? 'ct-item-wrap' : '') + '">' +
             '<div class="ct-item"><a class="ck' + (x.c.checked ? ' on' : '') + '" data-act="check" data-k="' + x.c.key + '"></a>' +
               '<img class="pic" src="' + img((x.sku && x.sku.productImageUrl) || cover(x.p)) + '" data-act="product" data-id="' + x.p.id + '">' +
-              '<div class="ib">' + catBadge + '<div class="t ellipsis">' + esc(x.p.title) + '</div>' +
+              '<div class="ib">' + catBadge + '<div class="ct-item-hd"><div class="t ellipsis">' + esc(x.p.title) + '</div><a class="ct-del" data-act="del" data-k="' + x.c.key + '" title="刪除此商品">刪除</a></div>' +
                 '<div class="spec" data-act="edit-sku" data-k="' + x.c.key + '"><span class="ellipsis">' + esc(skuText(x.p, x.sku)) + ' / ' + (x.c.ship === 'air' ? '空運' : '海運') + '</span><i class="dn"></i></div>' +
                 '<div class="pr">NT$' + money(x.price) + '</div></div>' +
-              '<div class="ct-step"><button data-act="cqty" data-k="' + x.c.key + '" data-d="-1">−</button><span>' + x.c.qty + '</span><button data-act="cqty" data-k="' + x.c.key + '" data-d="1">+</button></div>' +
+              '<div class="ct-step"><button data-act="cqty" data-k="' + x.c.key + '" data-d="-1">−</button><span>' + x.c.qty + '</span><button data-act="cqty" data-k="' + x.c.key + '" data-d="1"' + (x.c.qty >= maxItemQty ? ' disabled' : '') + '>+</button></div>' +
             '</div>' +
             (attachMode && isTarget ? bundleCardHtml(true) : '') +
             '</div>';
@@ -592,7 +720,7 @@
 
         // 付款方式
         '<div class="ct-title">付款方式</div><div class="ct-card ct-pay">' +
-          '<div class="pi" data-act="pay" data-v="cod"><span class="ck' + (S.pay === 'cod' ? ' on' : '') + '"></span><div class="pc"><div class="pn">貨到付款<i class="q" data-act="cod-tip">?</i></div><div class="ps">請您註意簽收, 以免影響您在平臺的信用</div></div></div>' +
+          '<div class="pi" data-act="pay" data-v="cod"><span class="ck' + (S.pay === 'cod' ? ' on' : '') + '"></span><div class="pc"><div class="pn">貨到付款<i class="q" data-act="cod-tip">?</i></div><div class="ps">請您注意簽收, 以免影響您在平臺的信用</div></div></div>' +
           '<div class="pi" data-act="pay" data-v="card"><span class="ck' + (S.pay === 'card' ? ' on' : '') + '"></span><div class="pc"><div class="pn">信用卡<span class="cards">' +
             ['visa.png', 'jcb.png', 'MasterCard.png', 'American-Express.png', 'discover.png'].map(function (f) { return '<img src="' + img('../image/' + f) + '">'; }).join('') +
             '</span></div><div class="ps orange">信用卡付款享隨機立減, 最高可減NT$99</div></div></div>' +
@@ -613,7 +741,7 @@
       (hasAny ?
         '<footer class="ct-footer fixed-bottom"><a class="all" data-act="check-all"><span class="ck' + (allOn ? ' on' : '') + '"></span>全選</a>' +
         '<div class="tot"><b class="nt">' + money(T.total) + '</b><a data-act="show-detail">查看明細<i class="up"></i></a></div>' +
-        '<button class="submit" data-act="submit"' + (T.sel.length || T.bsel.length ? '' : ' disabled') + '>結帳(' + T.qty + ')</button></footer>'
+        '<button class="submit" id="ctSubmitBtn" data-act="submit"' + (T.sel.length || T.bsel.length ? '' : ' disabled') + '>結帳(' + T.qty + ')</button></footer>'
         : tabbar('cart')) +
       '</div>';
     if (S.scrollBundleId) {
@@ -660,7 +788,14 @@
   }
   function fbq() { try { console.log.apply(console, ['[fbq]'].concat([].slice.call(arguments))); } catch (e) {} }
 
-  function listPrice(p) { return Math.max(p.originalPrice || 0, p.maxPrice || 0); }
+  function listPrice(p, skuOrId) {
+    if (!p) return 0;
+    var sku = skuOrId && typeof skuOrId === 'object'
+      ? skuOrId
+      : (skuOrId != null && p.productSkus ? p.productSkus.filter(function (s) { return s.id === skuOrId; })[0] : null);
+    if (sku) return Number(sku.depletionPrice) || Number(sku.appPrice) || Number(sku.price) || Number(p.minPrice) || Number(p.maxPrice) || Number(p.originalPrice) || 0;
+    return Number(p.minPrice) || Number(p.maxPrice) || Number(p.originalPrice) || 0;
+  }
   function catOf(pid) { return B ? B.categories[pid] : null; }
   function isApparel(pid) { return catOf(pid) === '服裝'; }
   function brandOf(pid) { return (B && B.brands[pid]) || '逛逛自營'; }
@@ -908,7 +1043,7 @@
 
       var mainPriceC = skuPrice(mp, msku, line.ship);
       var listTotalC = mainPriceC + recsByColor.reduce(function (a, r) {
-        return a + (r.inCart ? r.inCart.price : listPrice(PM[r.items[0].pid]));
+        return a + (r.inCart ? r.inCart.price : listPrice(PM[r.items[0].pid], r.items[0].skuId));
       }, 0);
       var missingC = recsByColor.filter(function (r) { return !r.inCart; }).length;
       var rateC = typeof pair.rate === 'number' ? pair.rate : F.rate;
@@ -969,7 +1104,7 @@
     var mode = missingCount === 0 ? 'merge_all' : missingCount === 1 ? 'lack_one' : 'normal';
     var mainPrice = skuPrice(mp, msku, line.ship);
     var listTotal = mainPrice + recs.reduce(function (a, r) {
-      return a + (r.inCart ? r.inCart.price : listPrice(PM[r.items[r.idx].pid]));
+      return a + (r.inCart ? r.inCart.price : listPrice(PM[r.items[r.idx].pid], r.items[r.idx].skuId));
     }, 0);
     BC = {
       tpl: F, lineKey: line.key, busy: false, mode: mode,
@@ -987,7 +1122,8 @@
   function recItem(r) { return r.items[r.idx]; }
   function cardTotals() {
     var list = BC.main.price + BC.recs.reduce(function (a, r) {
-      return a + (r.inCart ? r.inCart.price : listPrice(PM[recItem(r).pid]));
+      var ri = !r.inCart ? recItem(r) : null;
+      return a + (r.inCart ? r.inCart.price : listPrice(PM[ri.pid], ri.skuId));
     }, 0);
     return { list: list, price: BC.price, saving: list - BC.price };
   }
@@ -1044,9 +1180,12 @@
     var mp = PM[BC.main.pid];
     var msku = mp.productSkus.filter(function (s) { return s.id === BC.main.skuId; })[0];
     var list = [{
-      role: '你選的',
+      role: '主品',
       isMain: true,
       inCart: true,
+      slotIdx: -1,
+      swapCount: 0,
+      swapIdx: 0,
       pid: BC.main.pid,
       skuId: BC.main.skuId,
       title: mp.title,
@@ -1059,9 +1198,12 @@
         var cp = PM[r.inCart.pid];
         var csku = cp.productSkus.filter(function (s) { return s.id === r.inCart.skuId; })[0];
         list.push({
-          role: r.name,
+          role: '車內',
           isMain: false,
           inCart: true,
+          slotIdx: idx,
+          swapCount: 0,
+          swapIdx: 0,
           pid: r.inCart.pid,
           skuId: r.inCart.skuId,
           title: cp.title,
@@ -1072,15 +1214,19 @@
       } else {
         var it = recItem(r), rp = PM[it.pid];
         var rsku = rp.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
+        var sellable = r.items.filter(itemSellable);
         list.push({
           role: r.name,
           isMain: false,
           inCart: false,
+          slotIdx: idx,
+          swapCount: sellable.length,
+          swapIdx: Math.min(r.idx + 1, sellable.length),
           pid: it.pid,
           skuId: it.skuId,
           title: rp.title,
           spec: skuShort(rp, rsku) || it.size || '',
-          price: listPrice(rp),
+          price: listPrice(rp, rsku),
           attrs: 'data-act="b-quick" data-id="' + rp.id + '" data-slot="' + idx + '"'
         });
       }
@@ -1091,33 +1237,35 @@
     var entries = currentOutfitEntries();
     if (!entries.length) return '';
     var lookUrl = outfitLookUrl(entries.map(function (e) { return e.pid; }));
-    if (!lookUrl) return '';
-    var t = cardTotals();
-    return '<div class="bd-look' + (anim ? ' swap-in' : '') + '" id="bdLook">' +
-      '<div class="bd-look-media" data-act="b-look-zoom">' +
-        '<img src="' + img(lookUrl) + '" alt="整套上身效果">' +
-        '<span class="look-badge">整套搭配圖</span>' +
-        '<span class="look-zoom">放大</span>' +
-      '</div>' +
-      '<div class="bd-look-info">' +
-        '<div class="look-hd"><span>本套 ' + entries.length + ' 件穿搭</span>' +
-          '<div style="display:flex;align-items:center;gap:6px">' +
-            (BC && BC.colorSetCount > 1
-              ? '<button type="button" class="bd-swap-set" data-act="b-swap-set">↻ 換一套 ' + ((BC.colorSetIdx || 0) + 1) + '/' + BC.colorSetCount + '</button>'
-              : '') +
-            '<a data-act="b-look-zoom">大圖 ›</a>' +
-          '</div>' +
-        '</div>' +
-        '<div class="look-list">' +
-          entries.map(function (e) {
-            return '<div class="look-item" ' + e.attrs + '>' +
-              '<span class="li-tag' + (e.isMain ? ' main' : e.inCart ? ' cart' : '') + '">' + esc(e.role) + '</span>' +
-              '<span class="li-t ellipsis">' + esc(e.title) + '</span>' +
-              (e.spec ? '<span class="li-s">' + esc(e.spec) + '</span>' : '') +
-            '</div>';
-          }).join('') +
-        '</div>' +
-        '<div class="look-price"><span>含主商品套裝價 <b>NT$' + money(t.price) + '</b></span><s>NT$' + money(t.list) + '</s></div>' +
+    return '<div class="bd-look is-unified' + (anim ? ' swap-in' : '') + '" id="bdLook">' +
+      (lookUrl
+        ? '<div class="bd-look-media" data-act="b-look-zoom">' +
+            '<img src="' + img(lookUrl) + '" alt="整套上身效果">' +
+            '<span class="look-badge">整套圖</span>' +
+            '<span class="look-zoom">放大</span>' +
+          '</div>'
+        : '') +
+      '<div class="bd-u-items">' +
+        entries.map(function (e) {
+          var cls = e.isMain ? ' is-main' : (e.inCart ? ' is-incart' : '');
+          var specLabel = e.spec ? (esc(e.spec) + ' ▾') : (e.inCart ? '車內已有' : '選規格 ▾');
+          return '<div class="bd-u-item' + cls + '" ' + e.attrs + '>' +
+            '<img src="' + img(skuImg(e.pid, e.skuId)) + '" alt="">' +
+            '<div class="bd-u-body">' +
+              '<div class="bd-u-top">' +
+                '<span class="bd-u-tag">' + esc(e.role) + '</span>' +
+                '<span class="bd-u-title ellipsis">' + esc(e.title) + '</span>' +
+              '</div>' +
+              '<div class="bd-u-bot">' +
+                '<span class="bd-u-spec">' + specLabel + '</span>' +
+                '<span class="bd-u-pr">NT$' + money(e.price) + '</span>' +
+                (!e.inCart && e.swapCount > 1
+                  ? '<button type="button" class="bd-u-swap" data-act="b-swap" data-i="' + e.slotIdx + '">↻ 換款</button>'
+                  : '') +
+              '</div>' +
+            '</div>' +
+          '</div>';
+        }).join('') +
       '</div>' +
     '</div>';
   }
@@ -1152,64 +1300,23 @@
     var t = cardTotals();
     var c = outfitCounts();
     var text = c.add === 0
-      ? ('車內 ' + c.total + ' 件已齊，合併享套裝價，立省 <em>NT$' + money(t.saving) + '</em>')
-      : ('加 ' + c.add + ' 件湊成 ' + c.total + ' 件套，立省 <em>NT$' + money(t.saving) + '</em>');
-    return '<div class="bd-hd" id="bdHdTxt"><span class="tag">老客專屬</span>' +
-      (BC && BC.colorLabel ? '<span class="tag" style="background:#fff;color:var(--pink);border:1px solid #fbcfe8;margin-right:4px">' + esc(BC.colorLabel) + (BC.pairCode ? ' · ' + esc(BC.pairCode) : '') + '</span>' : '') +
-      text + '</div>';
+      ? ('已齊 ' + c.total + ' 件，合併省 <em>NT$' + money(t.saving) + '</em>')
+      : ('加 ' + c.add + ' 件成套省 <em>NT$' + money(t.saving) + '</em>');
+    return '<div class="bd-hd bd-hd-row" id="bdHdTxt">' +
+      '<div class="bd-hd-main ellipsis"><span class="tag">老客專屬</span>' + text + '</div>' +
+      (BC && BC.colorSetCount > 1
+        ? '<button type="button" class="bd-swap-set" data-act="b-swap-set">↻ 換一套 ' + ((BC.colorSetIdx || 0) + 1) + '/' + BC.colorSetCount + '</button>'
+        : '') +
+    '</div>';
   }
   function bundleBarHtml() {
     var t = cardTotals();
-    return '<div class="bd-bar">' +
+    return '<div class="bd-bar is-slim">' +
       '<div class="bd-sum" id="bdSum">' +
         '<div class="p1">套裝價 <b>NT$' + money(t.price) + '</b></div>' +
-        '<div class="p2"><s>原價 NT$' + money(t.list) + '</s><em>省 NT$' + money(t.saving) + '</em></div>' +
+        '<div class="p2"><s>原價 NT$' + money(t.list) + '</s><em>省 NT$' + money(t.saving) + '</em><a data-act="b-rule">規則 ▸</a></div>' +
       '</div>' +
       '<button type="button" class="bd-add" data-act="b-add">' + ctaLabel() + '</button>' +
-    '</div>' +
-    '<div class="bd-note">套裝價含主商品 · 僅展示對應 SKU 顏色搭配 · <a data-act="b-rule">退貨規則 ▸</a></div>';
-  }
-  function mainCardCompactHtml() {
-    var mp = PM[BC.main.pid];
-    if (!mp) return '';
-    var sku = mp.productSkus.filter(function (s) { return s.id === BC.main.skuId; })[0];
-    var specTxt = skuShort(mp, sku) || '';
-    var quickAttrs = 'data-act="b-quick" data-id="' + mp.id + '" data-ck="' + BC.lineKey + '"';
-    return '<div class="bd-rec is-sm is-main" id="bdRecMain">' +
-      '<div class="pic" ' + quickAttrs + '>' +
-        '<img src="' + img(skuImg(mp.id, BC.main.skuId)) + '" alt="">' +
-        '<span class="cat">主商品</span>' +
-        '<span class="swap" style="pointer-events:none;color:var(--pink);font-weight:bold">車內已有</span>' +
-      '</div>' +
-      '<div class="meta">' +
-        '<span class="brand">' + esc(brandOf(mp.id)) + '</span>' +
-        (specTxt ? '<button type="button" class="size" ' + quickAttrs + '>' + esc(specTxt) + '</button>' : '') +
-      '</div>' +
-      '<div class="lp">原價 NT$' + money(BC.main.price) + '</div>' +
-    '</div>';
-  }
-  function recCardCompactHtml(r, i, anim) {
-    var sellable = r.items.filter(itemSellable);
-    var it = r.inCart ? { pid: r.inCart.pid, skuId: r.inCart.skuId } : recItem(r);
-    if (!it || !PM[it.pid]) return '';
-    var p = PM[it.pid];
-    var sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
-    var specTxt = skuShort(p, sku) || it.size || '';
-    var quickAttrs = 'data-act="b-quick" data-id="' + p.id + '"' + (r.inCart ? ' data-ck="' + r.inCart.key + '"' : ' data-slot="' + i + '"');
-    var swapIdx = Math.min(r.idx + 1, sellable.length);
-    return '<div class="bd-rec is-sm' + (anim ? ' ' + anim : '') + '" id="bdRec' + i + '">' +
-      '<div class="pic" ' + quickAttrs + '>' +
-        '<img src="' + img(skuImg(p.id, it.skuId)) + '" alt="">' +
-        '<span class="cat">' + esc(r.name) + '</span>' +
-        (!r.inCart && sellable.length > 1
-          ? '<button type="button" class="swap" data-act="b-swap" data-i="' + i + '">↻ 換款 <small>' + swapIdx + '/' + sellable.length + '</small></button>'
-          : (r.inCart ? '<span class="swap" style="pointer-events:none;color:var(--pink);font-weight:bold">車內已有</span>' : '')) +
-      '</div>' +
-      '<div class="meta">' +
-        '<span class="brand">' + esc(brandOf(p.id)) + '</span>' +
-        (specTxt ? '<button type="button" class="size" ' + quickAttrs + '>' + esc(specTxt) + '</button>' : '') +
-      '</div>' +
-      '<div class="lp">原價 NT$' + money(r.inCart ? r.inCart.price : listPrice(p)) + '</div>' +
     '</div>';
   }
   function mainsHtml() {
@@ -1222,11 +1329,6 @@
       return '<a class="' + (c.key === BC.lineKey ? 'on' : '') + '" data-act="b-target" data-k="' + c.key + '">' + esc(p.title) + (col ? ' · ' + esc(col.name) : '') + '</a>';
     }).join('') + '</div>';
   }
-  function recsBodyHtml() {
-    var cards = [mainCardCompactHtml()].concat(BC.recs.map(function (r, i) { return recCardCompactHtml(r, i, ''); })).filter(Boolean);
-    if (!cards.length) return '';
-    return '<div class="bd-recs is-sm hide-scroll">' + cards.join('<span class="plus">+</span>') + '</div>';
-  }
   function bundleCardHtml(attached) {
     if (!BC) return '';
     return '<div class="ct-card bd-card' + (attached ? ' attached' : '') + '" id="bundleCard">' +
@@ -1234,7 +1336,6 @@
       bundleHeaderHtml() +
       mainsHtml() +
       outfitLookHtml(false) +
-      recsBodyHtml() +
       bundleBarHtml() +
       '</div>';
   }
@@ -1253,8 +1354,6 @@
     }
     if (j === r.idx && !explain) return;
     r.idx = j;
-    var el = document.getElementById('bdRec' + i);
-    if (el) el.outerHTML = recCardCompactHtml(r, i, 'swap-in');
     var look = document.getElementById('bdLook');
     if (look) look.outerHTML = outfitLookHtml(true);
     var hd = document.getElementById('bdHdTxt');
@@ -1263,7 +1362,7 @@
     if (sum) {
       var t = cardTotals();
       sum.innerHTML = '<div class="p1">套裝價 <b>NT$' + money(t.price) + '</b></div>' +
-        '<div class="p2"><s>原價 NT$' + money(t.list) + '</s><em>省 NT$' + money(t.saving) + '</em></div>';
+        '<div class="p2"><s>原價 NT$' + money(t.list) + '</s><em>省 NT$' + money(t.saving) + '</em><a data-act="b-rule">規則 ▸</a></div>';
     }
     track('bundle_swap', { template_id: BC.tpl.id, slot_index: i + 1, mode: 'pick', from_spu: from, to_spu: recItem(r).pid, candidate_pos: j + 1 });
     fbq('trackCustom', 'BundleSwap', { template_id: BC.tpl.id, slot_index: i + 1, mode: 'pick', content_ids: [String(recItem(r).pid)] });
@@ -1323,7 +1422,7 @@
     var skuBox = '<div class="qv-sku-box">' +
       '<div class="qv-sku-hd"><img src="' + img(pic) + '"><div class="qh-info">' +
         '<div class="qh-sel">' + (sku ? '已選：' + esc(skuText(p, sku)) : '請選擇 ' + esc(missing.join(' / '))) + '</div>' +
-        '<div class="qh-sub"><span>庫存 ' + (sku ? money(sku.inventory) : '充足') + ' 件</span><span class="qh-tag">換尺碼/規格不加價</span></div>' +
+        '<div class="qh-sub"><span>' + (sku ? ('庫存 ' + money(sku.inventory) + ' 件') : '請選擇規格查看庫存') + '</span><span class="qh-tag">換尺碼/規格不加價</span></div>' +
       '</div></div>' +
       attrs.map(function (a, i) {
         var cur = i === 0 ? QV.v1 : QV.v2;
@@ -1422,7 +1521,7 @@
           return { slot: i + 1, slotName: r.name, pid: r.inCart.pid, skuId: r.inCart.skuId, ship: r.inCart.ship, list: r.inCart.price, fromCart: true };
         }
         var it = recItem(r);
-        return { slot: i + 1, slotName: r.name, pid: it.pid, skuId: it.skuId, ship: 'sea', list: listPrice(PM[it.pid]), fromCart: false };
+        return { slot: i + 1, slotName: r.name, pid: it.pid, skuId: it.skuId, ship: 'sea', list: listPrice(PM[it.pid], it.skuId), fromCart: false };
       }));
     // 主商品及車內已選湊套商品 → 轉為套裝行（不重複加入）
     var consumeKeys = [BC.lineKey].concat(BC.recs.filter(function (r) { return r.inCart; }).map(function (r) { return r.inCart.key; }));
@@ -1523,8 +1622,23 @@
     persist(); closeLayers(); keepCart(); toast('已修改尺碼，套裝價不變');
   }
   /* ---------- 結帳 / 訂單詳情（PRD §4.8 / §4.9） ---------- */
+  var submittingOrder = false;
+  function setSubmitBusy(busy) {
+    submittingOrder = busy;
+    var btn = document.getElementById('ctSubmitBtn');
+    if (btn) {
+      btn.disabled = busy;
+      if (busy) btn.textContent = '提交中…';
+      else {
+        var T = cartTotals();
+        btn.disabled = !(T.sel.length || T.bsel.length);
+        btn.textContent = '結帳(' + T.qty + ')';
+      }
+    }
+  }
   function finishOrderLocal(order, selectedBundleIds) {
     S.lastOrder = order;
+    S.orders = [order].concat((S.orders || []).filter(function (o) { return o && o.no !== order.no; })).slice(0, 20);
     S.cart = S.cart.filter(function (c) { return !c.checked; });
     S.bundles = S.bundles.filter(function (b) { return !b.checked; });
     S.note = '';
@@ -1541,7 +1655,8 @@
   }
 
   function submitOrder() {
-    if (!S.address) { toast('請先填寫收貨信息'); return openAddress(); }
+    if (submittingOrder) return;
+    if (!S.address) { toast('請先填寫收貨資訊'); return openAddress(); }
     var T = cartTotals();
     if (!T.sel.length && !T.bsel.length) { toast('請先選擇要結帳的商品'); return; }
     var selectedBundleIds = T.bsel.map(function (b) { return b.id; });
@@ -1563,8 +1678,10 @@
     };
 
     if (API) {
+      setSubmitBusy(true);
       toast('正在提交訂單至伺服器…');
       API.createOrder(reqPayload).then(function (res) {
+        setSubmitBusy(false);
         if (!res || !res.order) {
           toast('提交訂單失敗，請稍後重試');
           return;
@@ -1584,6 +1701,7 @@
         });
         finishOrderLocal(res.order, selectedBundleIds);
       }).catch(function (err) {
+        setSubmitBusy(false);
         toast('訂單提交失敗：' + ((err && err.message) || '伺服器異常'), 3000);
       });
       return;
@@ -1601,43 +1719,182 @@
   function renderOrder() {
     var o = S.lastOrder;
     if (!o) return go('/');
-    var A = o.address;
+    var A = o.address || {};
     var payName = { cod: '貨到付款', card: '信用卡', jko: '街口支付' }[o.pay] || o.pay;
     var statusLabel = o.status === 'pending_payment' ? '待支付（未接入線上支付商戶號）' : '訂單已提交 · 待出貨';
+    var bundles = Array.isArray(o.bundles) ? o.bundles : [];
+    var lines = Array.isArray(o.lines) ? o.lines : [];
+    var tot = o.totals || {};
     root.innerHTML = '<div class="page cart-page order-page">' +
-      '<header class="ct-header fixed-top"><a class="back" data-act="tab" data-v="home"></a><div class="ttl">訂單詳情</div><span style="width:30px"></span></header>' +
+      '<header class="ct-header fixed-top"><a class="back" data-act="back"></a><div class="ttl">訂單詳情</div><span style="width:30px"></span></header>' +
       '<div style="height:46px"></div>' +
-      '<div class="od-status"><div class="s1">' + esc(statusLabel) + '</div><div class="s2">訂單編號 ' + esc(o.no) + ' · ' + esc(payName) + (o.createdAt ? ' · ' + esc(o.createdAt) : '') + '</div></div>' +
-      '<div class="ct-addr"><img class="ai" src="' + img('../image/new/address.png') + '"><div class="at"><div class="n">' + esc(A.name) + '&nbsp;&nbsp;' + esc(A.phone) + '</div><div class="d">' +
-        (A.type === 'store' ? '[7-11取貨] ' + esc(A.store) + '門市' : '[宅配] ' + esc(A.city + A.area + A.detail)) + '</div></div></div>' +
+      '<div class="od-status"><div class="s1">' + esc(statusLabel) + '</div><div class="s2">訂單編號 ' + esc(o.no || o.orderNo || '') + ' · ' + esc(payName) + (o.createdAt ? ' · ' + esc(o.createdAt) : '') + '</div></div>' +
+      '<div class="ct-addr"><img class="ai" src="' + img('../image/new/address.png') + '"><div class="at"><div class="n">' + esc(A.name || '-') + '&nbsp;&nbsp;' + esc(A.phone || '') + '</div><div class="d">' +
+        (A.type === 'store' ? '[7-11取貨] ' + esc(A.store || '') + '門市' : '[宅配] ' + esc((A.city || '') + (A.area || '') + (A.detail || ''))) + '</div></div></div>' +
       '<div class="ct-card ct-goods">' +
-      o.bundles.map(function (b) {
-        var list = b.items.reduce(function (a, i) { return a + i.list; }, 0);
-        return '<div class="bd-group"><div class="bg-hd"><div class="bg-t"><div class="r1"><span class="tag">套裝</span><span class="nm ellipsis">' + esc(b.name) + (b.qty > 1 ? ' ×' + b.qty : '') + '</span><b>NT$' + money(b.price * b.qty) + '</b></div>' +
-          '<div class="r2">原價 <s>NT$' + money(list * b.qty) + '</s><em>省 NT$' + money((list - b.price) * b.qty) + '</em></div></div></div>' +
-          b.items.map(function (it) {
-            var p = PM[it.pid], sku = p.productSkus.filter(function (s) { return s.id === it.skuId; })[0];
-            return '<div class="bg-item"><img src="' + img((sku && sku.productImageUrl) || cover(p)) + '"><div class="bi"><div class="t ellipsis">' + esc(p.title) + '</div>' +
-              '<div class="s">' + esc(skuShort(p, sku)) + ' ×' + b.qty + '</div><div class="al">套裝分攤價 NT$' + money(it.alloc) + '（原價 NT$' + money(it.list) + '）</div></div></div>';
+      bundles.map(function (b) {
+        var bItems = Array.isArray(b.items) ? b.items : [];
+        var list = bItems.reduce(function (a, i) { return a + (Number(i.list) || 0); }, 0);
+        return '<div class="bd-group"><div class="bg-hd"><div class="bg-t"><div class="r1"><span class="tag">套裝</span><span class="nm ellipsis">' + esc(b.name || '穿搭套裝') + (b.qty > 1 ? ' ×' + b.qty : '') + '</span><b>NT$' + money((Number(b.price) || 0) * (Number(b.qty) || 1)) + '</b></div>' +
+          '<div class="r2">原價 <s>NT$' + money(list * (Number(b.qty) || 1)) + '</s><em>省 NT$' + money(Math.max(0, (list - (Number(b.price) || 0)) * (Number(b.qty) || 1))) + '</em></div></div></div>' +
+          bItems.map(function (it) {
+            var p = PM[it.pid], sku = p && (p.productSkus || []).filter(function (s) { return s.id === it.skuId; })[0];
+            var title = p ? p.title : (it.title || ('商品 #' + it.pid));
+            var pic = (sku && sku.productImageUrl) || (p && cover(p)) || it.image || '';
+            var spec = p ? skuShort(p, sku) : (it.skuText || '默認規格');
+            return '<div class="bg-item"><img src="' + img(pic) + '"><div class="bi"><div class="t ellipsis">' + esc(title) + '</div>' +
+              '<div class="s">' + esc(spec) + ' ×' + (b.qty || 1) + '</div><div class="al">套裝分攤價 NT$' + money(it.alloc || 0) + '（原價 NT$' + money(it.list || 0) + '）</div></div></div>';
           }).join('') + '</div>';
       }).join('') +
-      o.lines.map(function (l) {
-        var p = PM[l.pid], sku = p.productSkus.filter(function (s) { return s.id === l.skuId; })[0];
-        return '<div class="ct-item"><img class="pic" src="' + img((sku && sku.productImageUrl) || cover(p)) + '"><div class="ib"><div class="t ellipsis">' + esc(p.title) + '</div>' +
-          '<div class="s" style="font-size:13px;color:#888;margin-top:4px">' + esc(skuText(p, sku)) + ' / ' + (l.ship === 'air' ? '空運' : '海運') + ' ×' + l.qty + '</div><div class="pr">NT$' + money(l.price) + '</div></div></div>';
+      lines.map(function (l) {
+        var p = PM[l.pid], sku = p && (p.productSkus || []).filter(function (s) { return s.id === l.skuId; })[0];
+        var title = p ? p.title : (l.title || ('商品 #' + l.pid));
+        var pic = (sku && sku.productImageUrl) || (p && cover(p)) || l.image || '';
+        var spec = p ? skuText(p, sku) : (l.skuText || '默認規格');
+        return '<div class="ct-item"><img class="pic" src="' + img(pic) + '"><div class="ib"><div class="t ellipsis">' + esc(title) + '</div>' +
+          '<div class="s" style="font-size:13px;color:#888;margin-top:4px">' + esc(spec) + ' / ' + (l.ship === 'air' ? '空運' : '海運') + ' ×' + (l.qty || 1) + '</div><div class="pr">NT$' + money(l.price || 0) + '</div></div></div>';
       }).join('') +
       '</div>' +
       '<div class="ct-title">金額明細</div><div class="ct-card ct-sum">' +
-        '<div class="row"><span>商品總金額</span><b>NT$' + money(o.totals.goods) + '</b></div>' +
-        (o.totals.bSave ? '<div class="row"><span>套裝優惠</span><b class="red">−NT$' + money(o.totals.bSave) + '</b></div>' : '') +
-        (o.totals.coupon ? '<div class="row"><span>折價券</span><b class="red">−NT$' + money(o.totals.coupon) + '</b></div>' : '') +
-        '<div class="row"><span>運費</span><b>NT$' + o.totals.freight + '</b></div>' +
-        '<div class="row"><span>實付金額</span><b class="red" style="font-weight:bold">NT$' + money(o.totals.total) + '</b></div>' +
-        (o.bundles.length ? '<div class="row link" data-act="b-rule"><span>套裝商品退貨規則</span><span class="gray"><i class="arr"></i></span></div>' : '') +
+        '<div class="row"><span>商品總金額</span><b>NT$' + money(tot.goods || 0) + '</b></div>' +
+        (tot.bSave ? '<div class="row"><span>套裝優惠</span><b class="red">−NT$' + money(tot.bSave) + '</b></div>' : '') +
+        (tot.coupon ? '<div class="row"><span>折價券</span><b class="red">−NT$' + money(tot.coupon) + '</b></div>' : '') +
+        '<div class="row"><span>運費</span><b>NT$' + (tot.freight || 0) + '</b></div>' +
+        '<div class="row"><span>實付金額</span><b class="red" style="font-weight:bold">NT$' + money(tot.total || 0) + '</b></div>' +
+        (bundles.length ? '<div class="row link" data-act="b-rule"><span>套裝商品退貨規則</span><span class="gray"><i class="arr"></i></span></div>' : '') +
       '</div>' +
       (o.note ? '<div class="ct-title">訂單留言</div><div class="ct-card" style="padding:12px 14px;font-size:14px;color:#555">' + esc(o.note) + '</div>' : '') +
       '<div style="padding:16px 12px"><button class="btn-main" data-act="tab" data-v="home">繼續逛逛</button></div>' +
       '</div>';
+    window.scrollTo(0, 0);
+  }
+
+  function renderFavs() {
+    var list = S.favs.map(function (id) { return PM[id]; }).filter(Boolean);
+    var body = list.length
+      ? '<div class="goods-grid">' + list.map(function (p) {
+          return '<div class="g-card fav-card-wrap" data-act="product" data-id="' + p.id + '">' +
+            '<a class="fav-rm" data-act="fav-rm" data-id="' + p.id + '">取消收藏</a>' +
+            '<div class="media"><img loading="lazy" src="' + img(cover(p)) + '" alt=""><div class="sold">已售 ' + soldOf(p) + ' 件</div></div>' +
+            '<div class="content">' +
+            '<div class="title">' + (p.isNew ? '<img src="' + img('../image/new/tag-new.png') + '">' : '') + '<span>' + esc(p.title) + '</span></div>' +
+            '<div class="price"><span class="now nt' + (Number(p.maxPrice) > Number(p.minPrice) ? ' has-range' : '') + '">' + money(p.minPrice) + '</span>' + (Number(p.originalPrice) > Number(p.minPrice) ? '<span class="ori">' + money(p.originalPrice) + '</span>' : '') + '</div>' +
+            '<div class="btn-row"><button type="button" data-act="addon" data-id="' + p.id + '">加入購物車</button><span>倒數<em>' + leftOf(p) + '</em>組</span></div>' +
+            '</div></div>';
+        }).join('') + '</div>'
+      : '<div class="empty-cart"><img src="' + img('../image/icon-cart-empty-210421.png') + '"><div>還沒有收藏任何商品～</div><button data-act="tab" data-v="home">去逛逛選購商品</button></div>' +
+        '<div class="ct-card" style="padding:12px"><div class="sec-title">猜你喜歡</div><div class="rec-grid">' + D.products.slice(0, 9).map(recCard).join('') + '</div></div>';
+    root.innerHTML = '<div class="page cart-page empty">' +
+      '<header class="ct-header fixed-top"><a class="back" data-act="tab" data-v="home"></a><div class="ttl">我的收藏（' + list.length + '）</div><span style="width:30px"></span></header>' +
+      '<div style="height:46px"></div>' + body + tabbar('favs') + '</div>';
+    window.scrollTo(0, 0);
+  }
+
+  var userOrdersSynced = false;
+  var userOrdersLoading = false;
+  function syncUserOrdersFromServer() {
+    if (!API || userOrdersSynced || userOrdersLoading) return;
+    userOrdersLoading = true;
+    API.listShopOrders().then(function (res) {
+      userOrdersLoading = false;
+      userOrdersSynced = true;
+      var list = (res && Array.isArray(res.orders)) ? res.orders : [];
+      if (list.length) {
+        var byNo = {};
+        var merged = [];
+        list.concat(S.orders || []).forEach(function (o) {
+          var no = o && (o.no || o.orderNo);
+          if (!no || byNo[no]) return;
+          byNo[no] = true;
+          merged.push(Object.assign({}, o, { no: no }));
+        });
+        S.orders = merged.slice(0, 20);
+        if (!S.lastOrder && S.orders.length) S.lastOrder = S.orders[0];
+        save('orders', S.orders);
+      }
+      if (/^#\/user/.test(location.hash)) renderUser();
+    }).catch(function () {
+      userOrdersLoading = false;
+      userOrdersSynced = true;
+      if (/^#\/user/.test(location.hash)) renderUser();
+    });
+  }
+
+  function userMiniCard(p) {
+    return '<div class="user-mini-card" data-act="product" data-id="' + p.id + '">' +
+      '<img loading="lazy" src="' + img(cover(p)) + '" alt="">' +
+      '<div class="um-t ellipsis">' + esc(p.title) + '</div>' +
+      '<div class="um-p">NT$' + money(p.minPrice) + '</div>' +
+    '</div>';
+  }
+
+  function renderUser() {
+    if (API && !userOrdersSynced) syncUserOrdersFromServer();
+    var A = S.address;
+    var ords = S.orders || [];
+    var favList = S.favs.map(function (id) { return PM[id]; }).filter(Boolean);
+    var fpList = S.footprints.map(function (id) { return PM[id]; }).filter(Boolean);
+    var statusLabelMap = { pending_payment: '待支付', pending_shipment: '待出貨' };
+    var body =
+      '<div class="user-hero"><div class="user-avatar">逛</div><div><div style="font-size:17px;font-weight:bold">逛逛運動會員</div><div style="font-size:12px;opacity:.9;margin-top:2px">' + (S.coupon ? '新人 8 折券已領取（結帳自動抵扣）' : '全館單筆滿 NT$900 免運費') + '</div></div></div>' +
+      '<div class="user-stats">' +
+        '<div class="user-stat" data-act="tab" data-v="cart"><b>' + cartCount() + '</b><span>購物車</span></div>' +
+        '<div class="user-stat" data-act="tab" data-v="favs"><b>' + favList.length + '</b><span>收藏</span></div>' +
+        '<div class="user-stat" data-act="footprints"><b>' + fpList.length + '</b><span>足跡</span></div>' +
+        '<div class="user-stat" data-act="user-scroll-orders"><b>' + ords.length + '</b><span>訂單</span></div>' +
+      '</div>' +
+
+      '<div class="ct-title">收貨地址管理</div>' +
+      '<div class="ct-card">' +
+        '<div class="user-addr-card" data-act="address">' +
+          '<div class="user-addr-ico">📍</div>' +
+          '<div class="user-addr-body">' +
+            (A
+              ? '<div class="user-addr-top"><span class="user-addr-tag">' + (A.type === 'store' ? '7-11 超商' : '宅配到府') + '</span><span>' + esc(A.name) + '</span><span style="font-weight:normal;color:#666;font-size:13px">' + esc(A.phone) + '</span></div>' +
+                '<div class="user-addr-sub">' + (A.type === 'store' ? '7-11 ' + esc(A.store) + ' 門市取貨' : esc((A.city || '') + (A.area || '') + (A.detail || ''))) + '</div>'
+              : '<div class="user-addr-top">尚未設定收貨地址</div><div class="user-addr-sub">支援 7-11 超商取貨或宅配到府，結帳時自動帶入</div>') +
+          '</div>' +
+          '<span class="user-addr-btn">' + (A ? '編輯' : '＋ 新增') + '</span>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="user-sec-hd"><span>我的收藏（' + favList.length + '）</span><span class="u-ops"><a class="u-more" data-act="tab" data-v="favs">查看全部 ›</a></span></div>' +
+      '<div class="ct-card">' +
+        (favList.length
+          ? '<div class="user-hstrip">' + favList.slice(0, 8).map(userMiniCard).join('') + '</div>'
+          : '<div style="padding:14px 12px;display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#888"><span>還沒有收藏商品，點擊商品頁愛心即可收藏</span><a style="color:var(--pink);font-weight:600;flex-shrink:0" data-act="tab" data-v="home">去逛逛 ›</a></div>') +
+      '</div>' +
+
+      '<div class="user-sec-hd"><span>歷史足跡（' + fpList.length + '）</span><span class="u-ops">' +
+        (fpList.length ? '<a class="u-clear" data-act="clear-footprints">清空</a>' : '') +
+        '<a class="u-more" data-act="footprints">全部 ›</a></span></div>' +
+      '<div class="ct-card">' +
+        (fpList.length
+          ? '<div class="user-hstrip">' + fpList.slice(0, 8).map(userMiniCard).join('') + '</div>'
+          : '<div style="padding:14px 12px;font-size:12.5px;color:#888">暫無瀏覽記錄，瀏覽過的商品會自動保留在這裡</div>') +
+      '</div>' +
+
+      '<div class="ct-title" id="userOrdersSec">我的訂單（' + ords.length + '）</div>' +
+      '<div class="ct-card" style="padding:4px 14px">' +
+        (userOrdersLoading && !ords.length
+          ? '<div style="padding:12px 0;display:flex;flex-direction:column;gap:10px"><div class="sk-box" style="height:16px;width:72%"></div><div class="sk-box" style="height:14px;width:54%"></div></div>'
+          : (ords.length
+            ? ords.map(function (o) {
+                var lc = (o.lines || []).reduce(function (s, l) { return s + (Number(l.qty) || 1); }, 0);
+                var bc = (o.bundles || []).reduce(function (s, b) { return s + (Number(b.qty) || 1); }, 0);
+                var ordNo = o.no || o.orderNo || '';
+                return '<div class="user-ord" data-act="view-order" data-v="' + esc(ordNo) + '">' +
+                  '<div class="user-ord-top"><span>訂單 ' + esc(ordNo) + '</span><em>' + esc(statusLabelMap[o.status] || '已提交') + '</em></div>' +
+                  '<div class="user-ord-bot"><span>單品 ' + lc + ' 件' + (bc ? ' · 套裝 ' + bc + ' 套' : '') + (o.createdAt ? ' · ' + esc(String(o.createdAt).slice(0, 10)) : '') + '</span><b>實付 NT$' + money((o.totals && o.totals.total) || 0) + '</b></div>' +
+                '</div>';
+              }).join('')
+            : '<div style="padding:24px 0;text-align:center;color:#999;font-size:13px">暫無訂單記錄</div>')) +
+      '</div>' +
+
+      '<div class="ct-card" style="padding:0 14px;margin-top:8px">' +
+        '<div class="cell" data-act="kefu"><div class="cl" style="width:66px">線上客服</div><div class="cc">LINE：@guangguang</div><div class="cr">›</div></div>' +
+      '</div>';
+    root.innerHTML = '<div class="page cart-page empty">' + body + tabbar('user') + '</div>';
     window.scrollTo(0, 0);
   }
 
@@ -1717,8 +1974,16 @@
       case 'qv-opt':
         if (el.classList.contains('disabled') || !QV) return true;
         var qi = +el.getAttribute('data-i'), qid = +el.getAttribute('data-id');
-        if (qi === 0) QV.v1 = QV.v1 === qid ? null : qid;
-        else QV.v2 = QV.v2 === qid ? null : qid;
+        if (qi === 0) {
+          QV.v1 = QV.v1 === qid ? null : qid;
+          var qp = PM[QV.pid];
+          if (QV.v1 != null && qp && Array.isArray(qp.productAttributes) && qp.productAttributes.length >= 2) {
+            var qSku = QV.v2 != null ? findSku(qp, QV.v1, QV.v2) : null;
+            if (!qSku || Number(qSku.inventory) <= 0) QV.v2 = firstAvailableSecondVal(qp, QV.v1);
+          }
+        } else {
+          QV.v2 = QV.v2 === qid ? null : qid;
+        }
         drawQuick();
         return true;
       case 'qv-ok':
@@ -1788,31 +2053,62 @@
     AF = JSON.parse(JSON.stringify(S.address || { type: 'store', name: '', phone: '', store: '', city: D.homeCities[0].name, area: D.homeCities[0].areas[0], detail: '' }));
     drawAddress();
   }
+  function phoneHintState(val) {
+    var digits = String(val || '').replace(/\D/g, '');
+    if (!digits) return { cls: '', txt: '請輸入 09 開頭 10 位台灣手機號碼' };
+    if (/^09\d{8}$/.test(digits)) return { cls: ' is-ok', txt: '✓ 手機號碼格式正確（10/10）' };
+    if (digits.length >= 2 && digits.slice(0, 2) !== '09') return { cls: ' is-err', txt: '需以 09 開頭（目前已輸入 ' + digits.length + '/10 位）' };
+    return { cls: '', txt: '已輸入 ' + digits.length + '/10 位數字' };
+  }
   function drawAddress() {
     var city = D.homeCities.filter(function (c) { return c.name === AF.city; })[0] || D.homeCities[0];
     var stores = [];
     (D.sevenStores || []).forEach(function (c) { (c.children || []).forEach(function (a) { (a.children || []).forEach(function (r) { (r.children || []).forEach(function (s) { stores.push({ label: s.storeName + '（' + c.name + a.name + s.addressNumber + '）', name: s.storeName }); }); }); }); });
+    var pHint = phoneHintState(AF.phone);
     var inner =
       '<a class="close" data-act="close-layer">×</a><div class="sheet-body addr-form">' +
         '<div class="sec-title" style="margin-top:14px">收貨信息</div>' +
         '<div class="seg"><div class="' + (AF.type === 'store' ? 'on' : '') + '" data-act="addr-type" data-v="store">7-11 超商取貨</div><div class="' + (AF.type === 'home' ? 'on' : '') + '" data-act="addr-type" data-v="home">宅配到府</div></div>' +
-        '<div class="field-row"><div class="field"><label>收件人</label><input id="af_name" value="' + esc(AF.name) + '" placeholder="請填寫真實姓名"></div>' +
-        '<div class="field"><label>手機號碼</label><input id="af_phone" value="' + esc(AF.phone) + '" placeholder="09xxxxxxxx" maxlength="10"></div></div>' +
+        '<div class="field-row"><div class="field"><label>收件人</label><input id="af_name" value="' + esc(AF.name) + '" placeholder="請填寫真實姓名" autocomplete="name"></div>' +
+        '<div class="field"><label>手機號碼</label><input id="af_phone" type="tel" inputmode="tel" pattern="[0-9]*" autocomplete="tel" value="' + esc(AF.phone) + '" placeholder="09xxxxxxxx" maxlength="16"><div id="af_phone_hint" class="af-hint' + pHint.cls + '">' + esc(pHint.txt) + '</div></div></div>' +
         (AF.type === 'store' ?
           '<div class="field"><label>取貨門市</label><select id="af_store"><option value="">請選擇 7-11 門市</option>' + stores.map(function (s) { return '<option value="' + esc(s.name) + '"' + (AF.store === s.name ? ' selected' : '') + '>' + esc(s.label) + '</option>'; }).join('') + '</select></div>'
           :
           '<div class="field-row"><div class="field"><label>縣市</label><select id="af_city" data-act-change="city">' + D.homeCities.map(function (c) { return '<option' + (c.name === AF.city ? ' selected' : '') + '>' + c.name + '</option>'; }).join('') + '</select></div>' +
           '<div class="field"><label>區域</label><select id="af_area">' + city.areas.map(function (a) { return '<option' + (a === AF.area ? ' selected' : '') + '>' + a + '</option>'; }).join('') + '</select></div></div>' +
-          '<div class="field"><label>詳細地址</label><input id="af_detail" value="' + esc(AF.detail) + '" placeholder="街道、門牌號、樓層"></div>') +
+          '<div class="field"><label>詳細地址</label><input id="af_detail" value="' + esc(AF.detail) + '" placeholder="街道、門牌號、樓層" autocomplete="street-address"></div>') +
       '</div><div class="sheet-foot"><button class="btn-main" data-act="addr-save">保存</button></div>';
     var sheet = document.getElementById('addrSheet');
     if (sheet) sheet.innerHTML = inner;
     else layer('<div class="mask" data-act="close-layer"></div><div class="sheet" id="addrSheet">' + inner + '</div>');
     var c = document.getElementById('af_city');
     if (c) c.addEventListener('change', function () { readAddr(); AF.city = c.value; AF.area = (D.homeCities.filter(function (x) { return x.name === c.value; })[0] || {}).areas[0]; drawAddress(); });
+    var ph = document.getElementById('af_phone');
+    if (ph) {
+      ph.addEventListener('input', function () {
+        var raw = ph.value;
+        var clean = raw.replace(/\D/g, '').slice(0, 10);
+        if (raw !== clean) ph.value = clean;
+        AF.phone = clean;
+        var hEl = document.getElementById('af_phone_hint');
+        if (hEl) {
+          var st = phoneHintState(clean);
+          hEl.className = 'af-hint' + st.cls;
+          hEl.textContent = st.txt;
+        }
+      });
+    }
+    ['af_name', 'af_phone', 'af_detail'].forEach(function (fid) {
+      var inp = document.getElementById(fid);
+      if (inp) inp.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); saveAddress(); } });
+    });
   }
   function readAddr() {
-    ['name', 'phone', 'store', 'area', 'detail', 'city'].forEach(function (k) { var el = document.getElementById('af_' + k); if (el) AF[k] = el.value.trim(); });
+    ['name', 'phone', 'store', 'area', 'detail', 'city'].forEach(function (k) {
+      var el = document.getElementById('af_' + k);
+      if (!el) return;
+      AF[k] = k === 'phone' ? el.value.replace(/\D/g, '').slice(0, 10) : el.value.trim();
+    });
   }
   function saveAddress() {
     readAddr();
@@ -1820,29 +2116,49 @@
     if (!/^09\d{8}$/.test(AF.phone)) return toast('請填寫正確的手機號碼(09開頭10位)');
     if (AF.type === 'store' && !AF.store) return toast('請選擇取貨門市');
     if (AF.type === 'home' && !AF.detail) return toast('請填寫詳細地址');
-    S.address = AF; persist(); closeLayers(); renderCart(); toast('地址已保存');
+    S.address = AF; persist(); closeLayers();
+    if (/^#\/user/.test(location.hash)) renderUser();
+    else renderCart();
+    toast('地址已保存');
   }
 
   /* ---------- 首頁彈層：足跡 / 搜索 ---------- */
   function openFootprints() {
     var list = S.footprints.map(function (id) { return PM[id]; }).filter(Boolean);
     layer('<div class="mask" data-act="close-layer"></div><div class="sheet"><a class="close" data-act="close-layer">×</a><div class="sheet-body">' +
-      '<div class="sec-title" style="margin-top:14px">歷史足跡</div>' +
+      '<div class="fp-hd"><div class="sec-title">歷史足跡（' + list.length + '）</div>' + (list.length ? '<a class="fp-clear" data-act="clear-footprints">清空足跡</a>' : '') + '</div>' +
       (list.length ? '<div class="fp-list">' + list.map(recCard).join('') + '</div>' : '<div class="empty-cart" style="padding:30px 0">暫無瀏覽記錄</div>') +
       '</div></div>');
+  }
+  function getHotSearchWords() {
+    var candidates = ['外套', 'T恤', '馬甲', '西裝', '運動鞋', '小白鞋', '包', '裙', '褲', '夾克', '男鞋', '女裝'];
+    var words = candidates.filter(function (w) {
+      var lw = w.toLowerCase();
+      return D.products.some(function (p) { return String(p.title || '').toLowerCase().indexOf(lw) > -1; });
+    }).slice(0, 6);
+    if (!words.length) {
+      D.products.slice(0, 6).forEach(function (p) {
+        var tok = String(p.title || '').trim().slice(0, 4);
+        if (tok && words.indexOf(tok) < 0) words.push(tok);
+      });
+    }
+    return words;
   }
   function openSearch(kw) {
     var q = String(kw || '').trim().toLowerCase();
     var res = q ? D.products.filter(function (p) {
       return String(p.title || '').toLowerCase().indexOf(q) > -1 || String(p.id).indexOf(q) > -1;
     }) : [];
+    var hotWords = getHotSearchWords();
     layer('<div class="mask" data-act="close-layer"></div><div class="sheet" style="height:80vh"><a class="close" data-act="close-layer">×</a><div class="sheet-body">' +
-      '<div class="search-box" style="padding-right:28px"><input id="kw" placeholder="搜索商品" value="' + esc(kw || '') + '"><button data-act="do-search">搜索</button></div>' +
-      '<div class="hot-words">' + ['護膝', '按摩', '外套', '運動鞋', '包', 'T恤'].map(function (w) { return '<span data-act="hot" data-v="' + w + '">' + w + '</span>'; }).join('') + '</div>' +
+      '<div class="search-box" style="padding-right:28px"><input id="kw" placeholder="搜索商品名稱或編號" value="' + esc(kw || '') + '"><button data-act="do-search">搜索</button></div>' +
+      (hotWords.length ? '<div class="hot-words">' + hotWords.map(function (w) { return '<span data-act="hot" data-v="' + esc(w) + '">' + esc(w) + '</span>'; }).join('') + '</div>' : '') +
       (kw ? (res.length ? '<div class="fp-list">' + res.map(recCard).join('') + '</div>' : '<div class="empty-cart" style="padding:30px 0">沒有找到相關商品</div>') : '') +
       '</div></div>');
     var input = document.getElementById('kw');
-    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') openSearch(input.value.trim()); });
+    if (input) {
+      input.addEventListener('keydown', function (e) { if (e.key === 'Enter') openSearch(input.value.trim()); });
+    }
   }
 
   /* ---------- 彈層 / 提示 ---------- */
@@ -1852,6 +2168,15 @@
     l.innerHTML = html;
   }
   function closeLayers() { var l = document.getElementById('gg-layer'); if (l) l.innerHTML = ''; SK = null; QV = null; }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      var l = document.getElementById('gg-layer');
+      if (l && l.innerHTML) {
+        e.preventDefault();
+        closeLayers();
+      }
+    }
+  });
   var toastTimer;
   function toast(msg, ms) {
     var t = document.getElementById('gg-toast');
@@ -1871,14 +2196,37 @@
     switch (a) {
       case 'cat': S.cat = id; S.sub = null; S.homeScroll = 0; renderHome(); break;
       case 'sub': S.sub = id; renderHome(); break;
+      case 'sub-reset': S.sub = null; renderHome(); break;
       case 'product':
         if (location.hash.replace('#', '') === '' || location.hash === '#/') S.homeScroll = window.scrollY;
         closeLayers(); go('/p/' + id); break;
       case 'back': if (history.length > 1) history.back(); else go('/'); break;
       case 'tab':
         if (v === 'home') go('/');
+        else if (v === 'favs') go('/favs');
         else if (v === 'cart') go('/cart');
-        else toast((v === 'clear' ? '出清' : '個人中心') + '頁暫未開放');
+        else if (v === 'user') go('/user');
+        break;
+      case 'fav-rm':
+        e.stopPropagation();
+        S.favs = S.favs.filter(function (x) { return x !== id; });
+        persist();
+        renderFavs();
+        toast('已取消收藏');
+        break;
+      case 'view-order':
+        if (v) go('/order/' + encodeURIComponent(v));
+        break;
+      case 'user-scroll-orders':
+        var ordSec = document.getElementById('userOrdersSec');
+        if (ordSec) ordSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        break;
+      case 'clear-footprints':
+        S.footprints = [];
+        persist();
+        closeLayers();
+        if (/^#\/user/.test(location.hash)) renderUser();
+        toast('已清空歷史足跡');
         break;
       case 'footprints': openFootprints(); break;
       case 'search': openSearch(''); break;
@@ -1896,12 +2244,33 @@
       case 'edit-sku': openSku('edit', k); break;
       case 'close-layer': closeLayers(); if (DS && /\/p\//.test(location.hash)) renderDetail(PM[DS.pid]); break;
       case 'opt':
-        if (el.classList.contains('disabled')) return;
+        if (el.classList.contains('disabled') || !SK) return;
         var i = +el.getAttribute('data-i');
-        if (i === 0) SK.st.v1 = SK.st.v1 === id ? null : id; else SK.st.v2 = SK.st.v2 === id ? null : id;
+        var sp = PM[SK.st.pid];
+        if (i === 0) {
+          SK.st.v1 = SK.st.v1 === id ? null : id;
+          if (SK.st.v1 != null && sp && Array.isArray(sp.productAttributes) && sp.productAttributes.length >= 2) {
+            var matchS = SK.st.v2 != null ? findSku(sp, SK.st.v1, SK.st.v2) : null;
+            if (!matchS || Number(matchS.inventory) <= 0) SK.st.v2 = firstAvailableSecondVal(sp, SK.st.v1);
+          }
+        } else {
+          SK.st.v2 = SK.st.v2 === id ? null : id;
+        }
+        var maxAfterOpt = maxSkuQty(sp, SK.st);
+        if (SK.st.qty > maxAfterOpt) SK.st.qty = maxAfterOpt;
         drawSku(); break;
       case 'ship': SK.st.ship = v; drawSku(); break;
-      case 'qty': SK.st.qty = Math.max(1, Math.min(99, SK.st.qty + (+el.getAttribute('data-d')))); drawSku(); break;
+      case 'qty':
+        if (!SK) break;
+        var qp2 = PM[SK.st.pid];
+        var qMax = maxSkuQty(qp2, SK.st);
+        var qDelta = +el.getAttribute('data-d');
+        if (qDelta > 0 && SK.st.qty >= qMax) {
+          toast('已達當前規格最大庫存（' + qMax + ' 件）');
+          break;
+        }
+        SK.st.qty = Math.max(1, Math.min(qMax, SK.st.qty + qDelta));
+        drawSku(); break;
       case 'sku-ok': confirmSku(el.getAttribute('data-mode')); break;
       case 'check': item.checked = !item.checked; persist(); keepCart(); break;
       case 'check-all':
@@ -1910,11 +2279,20 @@
         S.bundles.forEach(function (b) { b.checked = on; });
         persist(); keepCart(); break;
       case 'cqty':
-        if (item.qty <= 1 && +el.getAttribute('data-d') < 0) {
+        if (!item) break;
+        var cd = +el.getAttribute('data-d');
+        if (item.qty <= 1 && cd < 0) {
           dialog('<div class="dc">確定要刪除這件商品嗎？</div><div class="df"><button data-act="close-layer">取消</button><button data-act="del-ok" data-k="' + k + '">刪除</button></div>');
           break;
         }
-        item.qty = Math.max(1, Math.min(99, item.qty + (+el.getAttribute('data-d')))); persist(); keepCart(); break;
+        var cp = PM[item.pid];
+        var cSku = cp && cp.productSkus.filter(function (s) { return s.id === item.skuId; })[0];
+        var cMax = cSku ? Math.max(1, Math.min(99, Math.floor(Number(cSku.inventory) || 0))) : 99;
+        if (cd > 0 && item.qty >= cMax) {
+          toast('已達當前規格最大庫存（' + cMax + ' 件）');
+          break;
+        }
+        item.qty = Math.max(1, Math.min(cMax, item.qty + cd)); persist(); keepCart(); break;
       case 'addon':
         e.stopPropagation();
         DS = { pid: id, v1: null, v2: null, ship: 'sea', qty: 1 };
@@ -1929,6 +2307,7 @@
         if (dt) window.scrollTo({ top: dt.getBoundingClientRect().top + window.scrollY - 56, behavior: 'smooth' });
         break;
       case 'del':
+        e.stopPropagation();
         dialog('<div class="dc">確定要刪除這件商品嗎？</div><div class="df"><button data-act="close-layer">取消</button><button data-act="del-ok" data-k="' + k + '">刪除</button></div>'); break;
       case 'del-ok': S.cart = S.cart.filter(function (c) { return c.key !== k; }); persist(); closeLayers(); keepCart(); toast('已刪除'); break;
       case 'pay': S.pay = v; keepCart(); break;
