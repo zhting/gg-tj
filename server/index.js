@@ -836,16 +836,24 @@ async function handleApi(req, res, urlObj) {
     }
     if (method === 'POST' && pathname === '/api/models') {
       const body = await readBody(req);
+      body.photo = String(body.photo || '').trim();
+      if (/^data:image\//i.test(body.photo)) {
+        body.photo = ai.saveBase64Image(body.photo, 'model_ref');
+      }
       db.upsertModel(body);
-      return sendJson(res, 200, { ok: true, id: body.id });
+      return sendJson(res, 200, { ok: true, id: body.id, photo: body.photo });
     }
     const modelMatch = pathname.match(/^\/api\/models\/([^/]+)$/);
     if (modelMatch) {
       if (method === 'PUT') {
         const body = await readBody(req);
         body.id = decodeURIComponent(modelMatch[1]);
+        body.photo = String(body.photo || '').trim();
+        if (/^data:image\//i.test(body.photo)) {
+          body.photo = ai.saveBase64Image(body.photo, 'model_ref');
+        }
         db.upsertModel(body);
-        return sendJson(res, 200, { ok: true });
+        return sendJson(res, 200, { ok: true, photo: body.photo });
       }
       if (method === 'DELETE') {
         db.deleteModel(decodeURIComponent(modelMatch[1]));
