@@ -655,6 +655,7 @@
       apiKeyPreview: '',
       defaultModel: 'gpt-4o-mini',
       defaultImageModel: 'gpt-image-1',
+      refImageMode: 'auto',
       timeoutMs: 30000,
       availableModels: [],
       modelCatalog: [],
@@ -663,8 +664,8 @@
         batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '为列表商品生成单品组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
         create_plan: { label: '新建套装 · AI 推荐方案', desc: '根据主商品与风格偏好生成多套搭配建议', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
         model_persona: { label: '模特管理 · AI 生成模特档案', desc: '按受众地区/年龄/职业/兴趣生成模特人设文案', type: 'chat', model: 'gpt-4o-mini', temperature: 0.8, enabled: true },
-        img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '将套装内单品合成为干净平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
-        img_model_look: { label: 'AI 图像 · 生成模特上身图', desc: '结合选定模特与套装单品生成全身试穿效果图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+        img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '上传商品真实主图/色图作为参考图，合成为高一致性的平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+        img_model_look: { label: 'AI 图像 · 生成模特上身图', desc: '上传商品真实主图/色图作为参考图，结合选定模特生成高一致性全身试穿图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
         img_model_photo: { label: '模特管理 · AI 生成模特头像', desc: '按人口统计与身材条件生成模特形象照片', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true }
       }
     },
@@ -674,6 +675,8 @@
     aiCatalogKw: '',
     aiCustomModelFields: {},
     aiDraftApiKey: '',
+    regenPairImgId: null,
+    regenComboLoading: false,
     dictionaries: { organizes: [], category_tree: [], scopes: [], dpa_groups: [], purchase_groups: [] },
     dictSyncedAt: '',
     syncLogs: [],
@@ -1655,7 +1658,10 @@
       '<div class="card">' +
         '<div class="card-hd">' +
           '<h2>整套上身效果图管理 <span class="sub">当前已配置 ' + lookKeys.length + ' 套全身试穿图，前台换款同步切换</span></h2>' +
-          '<button class="btn btn-soft btn-sm" data-act="open-add-look">+ 新增组合上身图</button>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+            '<button class="btn btn-ai btn-sm" data-act="regen-combo-look"' + (ST.regenComboLoading ? ' disabled' : '') + '>' + (ST.regenComboLoading ? '⏳ 上传商品参考图生成中…' : '🎨 参考商品原图生成上身图') + '</button>' +
+            '<button class="btn btn-soft btn-sm" data-act="open-add-look">+ 新增组合上身图</button>' +
+          '</div>' +
         '</div>' +
         '<div class="card-bd"><div class="look-grid">' +
           lookKeys.map(function (k) {
@@ -1789,18 +1795,20 @@
             var flatlayItems = pids.slice(0, 4).map(function (id) { return PM[id]; }).filter(Boolean);
 
             var rMainColor = pairMainColorOf(r);
+            var mainFallbackImg = (rMainColor && rMainColor.image) || prodImg(mp);
+            var hasGenFlatlay = Boolean(r.flatlayUrl && (String(r.flatlayUrl).indexOf('/generated/') === 0 || String(r.flatlayUrl).indexOf('data:image/') === 0 || (r.flatlayUrl !== mainFallbackImg && r.flatlayUrl !== prodImg(mp))));
             var flatlaySlot = hasFlatlay
-              ? '<div class="bundle-media-slot is-flatlay-slot" title="点击放大查看单品摆拍图" data-act="zoom-look" data-url="' + esc(r.flatlayUrl || (rMainColor && rMainColor.image) || prodImg(mp)) + '" data-key="摆拍图 · ' + esc(r.code || '') + '">' +
+              ? '<div class="bundle-media-slot is-flatlay-slot" title="点击放大查看单品摆拍图" data-act="zoom-look" data-url="' + esc(r.flatlayUrl || mainFallbackImg) + '" data-key="摆拍图 · ' + esc(r.code || '') + '">' +
                   '<div class="bundle-img-stage">' +
-                    (flatlayItems.length > 1
-                      ? '<div class="flatlay-collage">' + flatlayItems.map(function (fp) {
+                    ((hasGenFlatlay || flatlayItems.length <= 1)
+                      ? '<img src="' + esc(r.flatlayUrl || mainFallbackImg) + '" alt="摆拍图">'
+                      : '<div class="flatlay-collage">' + flatlayItems.map(function (fp) {
                           var fc = fp.id === r.mainPid ? rMainColor : pairMatchColorOf(r, fp.id);
                           return '<img src="' + esc((fc && fc.image) || prodImg(fp)) + '" alt="">';
-                        }).join('') + '</div>'
-                      : '<img src="' + esc(r.flatlayUrl || (rMainColor && rMainColor.image) || prodImg(mp)) + '" alt="摆拍图">') +
+                        }).join('') + '</div>') +
                   '</div>' +
                   '<span class="bundle-zoom-hint">放大</span>' +
-                  '<div class="bundle-slot-bar">单品摆拍图</div>' +
+                  '<div class="bundle-slot-bar">' + (hasGenFlatlay ? 'AI 参考原图摆拍' : '单品摆拍图') + '</div>' +
                 '</div>'
               : '';
             var modelSlot = hasModel
@@ -1876,13 +1884,17 @@
 
                 '<div class="bundle-ft">' +
                   (isPending
-                    ? '<button class="btn btn-primary btn-xs" data-act="approve-pair" data-id="' + esc(r.id) + '">✓ 审核通过</button>' +
+                    ? '<div class="pg-ops">' +
+                        '<button class="btn btn-primary btn-xs" data-act="approve-pair" data-id="' + esc(r.id) + '">✓ 审核通过</button>' +
+                        '<button class="btn btn-soft btn-xs" data-act="regen-pair-img" data-id="' + esc(r.id) + '"' + (ST.regenPairImgId === r.id ? ' disabled' : '') + ' title="上传该套装全部商品实拍图作为参考图生成搭配图">' + (ST.regenPairImgId === r.id ? '⏳ 生图中…' : '🎨 参考原图生图') + '</button>' +
+                      '</div>' +
                       '<div class="pg-ops">' +
                         '<button class="btn btn-soft btn-xs" data-act="edit-pair" data-id="' + esc(r.id) + '">编辑</button>' +
                         '<button class="btn btn-ghost btn-xs" style="color:var(--danger)" data-act="del-pair" data-id="' + esc(r.id) + '">删除</button>' +
                       '</div>'
                     : '<div class="pg-ops">' +
                         '<button class="btn btn-soft btn-xs" data-act="edit-pair" data-id="' + esc(r.id) + '">编辑</button>' +
+                        '<button class="btn btn-soft btn-xs" data-act="regen-pair-img" data-id="' + esc(r.id) + '"' + (ST.regenPairImgId === r.id ? ' disabled' : '') + ' title="上传该套装全部商品实拍图作为参考图重新生成搭配图">' + (ST.regenPairImgId === r.id ? '⏳ 生图中…' : '🎨 参考原图生图') + '</button>' +
                         (r.isLive
                           ? '<button class="btn btn-ghost btn-xs" data-act="publish-pair" data-id="' + esc(r.id) + '">重新同步</button>'
                           : '<button class="btn btn-primary btn-xs" data-act="publish-pair" data-id="' + esc(r.id) + '">发布前台</button>') +
@@ -1925,11 +1937,14 @@
               var hasFlatlay = genImgs.indexOf('flatlay') > -1;
               var hasModel = genImgs.indexOf('model') > -1;
               var flatlayItems = pids.slice(0, 4).map(function (id) { return PM[id]; }).filter(Boolean);
+              var rMainColorTbl = pairMainColorOf(r);
+              var mainFbTbl = (rMainColorTbl && rMainColorTbl.image) || prodImg(mp);
+              var hasGenFlatlayTbl = Boolean(r.flatlayUrl && (String(r.flatlayUrl).indexOf('/generated/') === 0 || String(r.flatlayUrl).indexOf('data:image/') === 0 || (r.flatlayUrl !== mainFbTbl && r.flatlayUrl !== prodImg(mp))));
               var flatlayThumb = hasFlatlay
-                ? '<div class="look-box" title="点击放大查看主品摆拍图" data-act="zoom-look" data-url="' + esc(r.flatlayUrl || prodImg(mp)) + '" data-key="摆拍图 · ' + esc(r.code || '') + '">' +
-                    (flatlayItems.length > 1
-                      ? '<div class="flatlay-collage">' + flatlayItems.map(function (fp) { return '<img src="' + esc(prodImg(fp)) + '" alt="">'; }).join('') + '</div>'
-                      : '<img src="' + esc(r.flatlayUrl || prodImg(mp)) + '" alt="摆拍图">') +
+                ? '<div class="look-box" title="点击放大查看单品摆拍图" data-act="zoom-look" data-url="' + esc(r.flatlayUrl || mainFbTbl) + '" data-key="摆拍图 · ' + esc(r.code || '') + '">' +
+                    ((hasGenFlatlayTbl || flatlayItems.length <= 1)
+                      ? '<img src="' + esc(r.flatlayUrl || mainFbTbl) + '" alt="摆拍图">'
+                      : '<div class="flatlay-collage">' + flatlayItems.map(function (fp) { return '<img src="' + esc(prodImg(fp)) + '" alt="">'; }).join('') + '</div>') +
                     '<span class="look-badge">摆拍图</span>' +
                   '</div>'
                 : '';
@@ -2240,7 +2255,7 @@
     var scopeHint = (scope === 'extended'
       ? '当前范围「扩展搭配库（' + ST.extLibPids.length + ' 款）」：从' + targetDesc + '与扩展库中按跨品类、色彩和谐与库存优选 ' + aiCount + ' 套效果最佳的搭配；'
       : '当前范围「当前列表商品（' + list.length + ' 款）」：在商品范围内按跨品类、色彩和谐与库存优选 ' + aiCount + ' 套效果最佳的搭配；') +
-      (imgMode === 'both' ? '同步生成「摆拍图 + 模特图」至待审核搭配' : imgMode === 'flatlay' ? '仅生成「摆拍图」至待审核搭配' : '仅生成「模特图」至待审核搭配');
+      (imgMode === 'both' ? '自动上传商品实拍主图/色图作参考，同步生成「摆拍图 + 模特图」至待审核搭配' : imgMode === 'flatlay' ? '自动上传商品实拍主图/色图作参考，仅生成「摆拍图」至待审核搭配' : '自动上传商品实拍主图/色图作参考，仅生成「模特图」至待审核搭配');
     var batchBtnText = ST.todoBatchLoading
       ? '⏳ 正在优选生成 ' + aiCount + ' 套搭配…'
       : ('✨ AI 一键生成 ' + aiCount + ' 套搭配（' + targetDesc + '）');
@@ -3183,6 +3198,7 @@
     var clrEl = document.getElementById('aic_clear_key');
     var dmEl = document.getElementById('aic_default_model');
     var dimEl = document.getElementById('aic_default_img_model');
+    var refModeEl = document.getElementById('aic_ref_img_mode');
     var toEl = document.getElementById('aic_timeout');
     var dmVal = dmEl ? dmEl.value.trim() : (cfg.defaultModel || 'gpt-4o-mini');
     var dimVal = dimEl ? dimEl.value.trim() : (cfg.defaultImageModel || 'gpt-image-1');
@@ -3193,6 +3209,7 @@
       baseUrl: baseEl ? baseEl.value.trim() : (cfg.baseUrl || 'https://api.openai.com/v1'),
       defaultModel: dmVal,
       defaultImageModel: dimVal,
+      refImageMode: refModeEl ? refModeEl.value : (cfg.refImageMode || 'auto'),
       timeoutMs: toEl ? (Number(toEl.value) || 30000) : (cfg.timeoutMs || 30000),
       scenes: outScenes
     };
@@ -3211,6 +3228,7 @@
     ST.aiConfig.baseUrl = form.baseUrl;
     ST.aiConfig.defaultModel = form.defaultModel;
     ST.aiConfig.defaultImageModel = form.defaultImageModel;
+    ST.aiConfig.refImageMode = form.refImageMode;
     ST.aiConfig.timeoutMs = form.timeoutMs;
     if (ST.aiConfig.scenes && form.scenes) {
       Object.keys(form.scenes).forEach(function (k) {
@@ -3356,6 +3374,15 @@
           '</div>' +
           '<div class="field"><label>默认图像兜底模型（已按「图像生成」筛选）</label>' +
             renderModelPickerHtml('aic_default_img_model', 'image', cfg.defaultImageModel || 'gpt-image-1', grouped, '如 gpt-image-1') +
+          '</div>' +
+          '<div class="field span-2"><label>搭配生图 · 商品参考图上传协议（确保生成图与实拍商品一致）</label>' +
+            '<select class="sel" id="aic_ref_img_mode">' +
+              '<option value="auto"' + ((cfg.refImageMode || 'auto') === 'auto' ? ' selected' : '') + '>自动适配协议（推荐 · 自动上传商品主图/色图并按模型兼容顺序尝试）</option>' +
+              '<option value="edits"' + (cfg.refImageMode === 'edits' ? ' selected' : '') + '>表单上传 POST /images/edits（适用 GPT-Image / Flux Kontext / NewAPI）</option>' +
+              '<option value="chat"' + (cfg.refImageMode === 'chat' ? ' selected' : '') + '>多模态对话 POST /chat/completions（适用 Gemini Image / Nano-Banana / GPT-4o-Image）</option>' +
+              '<option value="generations"' + (cfg.refImageMode === 'generations' ? ' selected' : '') + '>JSON 参考图 POST /images/generations（适用豆包 Seedream / 即梦等）</option>' +
+            '</select>' +
+            '<div style="font-size:11px;color:var(--ink-3);margin-top:4px">生成单品摆拍图与模特上身图时，后端会自动读取套装内所有商品的真实主图/SKU色图上传给中转站作为参考图，禁止纯文生图胡乱替换款式。</div>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -4220,7 +4247,7 @@
   function batchProgressStepsHtml(p) {
     var steps = [
       { idx: 0, label: '规划最佳商品组合（' + p.totalCount + ' 套）' },
-      { idx: 1, label: '生成' + p.modeLbl },
+      { idx: 1, label: '上传商品参考图生成' + p.modeLbl },
       { idx: 2, label: '写入 SQLite 并归档待审核' }
     ];
     return steps.map(function (st) {
@@ -5092,14 +5119,29 @@
         syncAiFormToState();
         ST.aiSceneTestMap[scKey] = { pending: true, msg: '试调中...' };
         render();
-        API.runAiScene(scKey, scKey.indexOf('img_') === 0 ? 'minimalist studio flatlay of white sport sneakers, clean white background' : '请仅回复“连通成功”四个字。').then(function (res) {
+        var testRefs = [];
+        if ((scKey === 'img_flatlay' || scKey === 'img_model_look') && D.products && D.products.length) {
+          var sampleProd = D.products[0];
+          var sampleColor = defaultColorOf(sampleProd.id);
+          var sampleUrl = (sampleColor && sampleColor.image) || prodImg(sampleProd);
+          if (sampleUrl) testRefs.push({ url: sampleUrl, label: sampleProd.title });
+        }
+        var testPrompt = scKey === 'img_flatlay'
+          ? 'Clean minimalist e-commerce flatlay photo on pure white background reproducing the exact product in Reference Image 1 with 100% fidelity. No text, no watermark.'
+          : (scKey === 'img_model_look'
+            ? 'Full-body studio lookbook photo of an East Asian fashion model wearing the exact product shown in Reference Image 1 with 100% fidelity. Clean neutral background.'
+            : (scKey.indexOf('img_') === 0
+              ? 'minimalist studio flatlay of white sport sneakers, clean white background'
+              : '请仅回复“连通成功”四个字。'));
+        API.runAiScene(scKey, testPrompt, null, testRefs).then(function (res) {
           if (res && res.ok) {
+            var refTxt = res.refCount ? ('已上传 ' + res.refCount + ' 张参考图' + (res.protocol ? ' · ' + res.protocol : '') + ' · ') : '';
             ST.aiSceneTestMap[scKey] = {
               ok: true,
               mode: res.mode,
               msg: res.mode === 'mock'
                 ? '模拟：' + (res.message || '未启用实时中转')
-                : ('✓ ' + res.latencyMs + 'ms · ' + (res.imageUrl ? '已返回生成图片' : String(res.content || '').slice(0, 40)))
+                : ('✓ ' + res.latencyMs + 'ms · ' + refTxt + (res.imageUrl ? '已返回生成图片' : String(res.content || '').slice(0, 40)))
             };
           } else {
             ST.aiSceneTestMap[scKey] = { ok: false, msg: '✕ ' + ((res && res.error) || '调用失败') };
@@ -5108,6 +5150,69 @@
         }).catch(function (err) {
           ST.aiSceneTestMap[scKey] = { ok: false, msg: '✕ ' + (err && err.message ? err.message : '异常') };
           render();
+        });
+        break;
+      case 'regen-pair-img':
+        if (ST.regenPairImgId) break;
+        if (!HAS_API) { toast('离线模式无法调用 AI 中转站参考原图生图'); break; }
+        var targetRec = ST.pairedSets.filter(function (x) { return x.id === recId; })[0];
+        if (!targetRec) break;
+        ST.regenPairImgId = targetRec.id;
+        render();
+        toast('正在上传 ' + (1 + (targetRec.matchPids || []).length) + ' 件商品实拍图作为参考图生成搭配图…', { duration: 4000 });
+        API.generateOutfitImages({ pairId: targetRec.id }).then(function (res) {
+          ST.regenPairImgId = null;
+          if (res && Array.isArray(res.pairedSets)) ST.pairedSets = res.pairedSets;
+          render();
+          if (res && res.ok) {
+            var protoTxt = (res.protocols && res.protocols.length) ? ('（' + res.protocols.join(' / ') + '）') : '';
+            toast('已上传 ' + (res.refCount || 0) + ' 张商品参考图重绘 ' + (targetRec.code || '') + ' 搭配图' + protoTxt, { duration: 4500 });
+          } else {
+            var warnMsg = (res && res.warnings && res.warnings[0]) || '参考原图生图未成功，请检查 AI 中转站配置';
+            toast(warnMsg, { duration: 5500 });
+          }
+        }).catch(function (err) {
+          ST.regenPairImgId = null;
+          render();
+          apiFailToast('参考原图生图', err);
+        });
+        break;
+      case 'regen-combo-look':
+        if (ST.regenComboLoading) break;
+        if (!HAS_API) { toast('离线模式无法调用 AI 中转站参考原图生图'); break; }
+        var curCombo = computePreviewCombo();
+        if (!curCombo || !curCombo.mp) { toast('请先选择主商品与搭配单品'); break; }
+        ST.regenComboLoading = true;
+        render();
+        var matchColorsMap = {};
+        (curCombo.slotItems || []).forEach(function (si) {
+          if (si.p && si.color) matchColorsMap[si.p.id] = si.color;
+        });
+        var comboMatchPids = (curCombo.slotItems || []).map(function (si) { return si.p && si.p.id; }).filter(Boolean);
+        toast('正在上传 ' + (1 + comboMatchPids.length) + ' 件商品实拍图作为参考图生成全身试穿图…', { duration: 4000 });
+        API.generateOutfitImages({
+          mainPid: curCombo.mp.id,
+          mainColor: curCombo.mainColor,
+          matchPids: comboMatchPids,
+          matchColors: matchColorsMap,
+          imageMode: 'model'
+        }).then(function (res) {
+          ST.regenComboLoading = false;
+          if (res && res.ok && res.modelLookUrl) {
+            ST.outfitLooks[curCombo.lookKey] = res.modelLookUrl;
+            markDirty();
+            render();
+            var protoLbl = (res.protocols && res.protocols.length) ? ('（' + res.protocols.join(' / ') + '）') : '';
+            toast('已上传 ' + (res.refCount || 0) + ' 张商品参考图生成上身图' + protoLbl + '，已应用到当前预览', { duration: 4500 });
+          } else {
+            render();
+            var failMsg = (res && res.warnings && res.warnings[0]) || '参考原图生成上身图失败';
+            toast(failMsg, { duration: 5500 });
+          }
+        }).catch(function (err) {
+          ST.regenComboLoading = false;
+          render();
+          apiFailToast('参考原图生成上身图', err);
         });
         break;
       case 'open-model-modal':
@@ -5989,6 +6094,10 @@
       syncAiFormToState();
       ST.aiConfig.enabled = t.checked;
       render();
+      return;
+    }
+    if (t.id === 'aic_ref_img_mode') {
+      syncAiFormToState();
       return;
     }
     if (t.hasAttribute('data-aic-picker')) {
