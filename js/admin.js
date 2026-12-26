@@ -3422,7 +3422,7 @@
               '<option value="chat"' + (cfg.refImageMode === 'chat' ? ' selected' : '') + '>多模态对话 POST /chat/completions（适用 Gemini Image / Nano-Banana / GPT-4o-Image）</option>' +
               '<option value="generations"' + (cfg.refImageMode === 'generations' ? ' selected' : '') + '>JSON 参考图 POST /images/generations（适用豆包 Seedream / 即梦等）</option>' +
             '</select>' +
-            '<div style="font-size:11px;color:var(--ink-3);margin-top:4px">生成单品摆拍图与模特上身图时，后端会自动读取套装内所有商品的真实主图/SKU色图上传给中转站作为参考图，禁止纯文生图胡乱替换款式。</div>' +
+            '<div style="font-size:11px;color:var(--ink-3);margin-top:4px">生成单品摆拍图与模特上身图时，后端会自动读取套装内所有商品的真实主图/SKU色图，上传前自动压缩至 ≤1024px 轻量化 JPEG（单图约 300~450KB、多图总预算 ~1.4MB），加快上传并避免触发中转站大小限制，同时禁止纯文生图胡乱替换款式。</div>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -5302,7 +5302,10 @@
           render();
           if (res && res.ok) {
             var protoTxt = (res.protocols && res.protocols.length) ? ('（' + res.protocols.join(' / ') + '）') : '';
-            toast('已上传 ' + (res.refCount || 0) + ' 张商品参考图重绘 ' + (targetRec.code || '') + ' 搭配图' + protoTxt, { duration: 4500 });
+            var cmpTxt = (res.refStats && res.refStats.compressedCount > 0 && res.refStats.totalBytes < res.refStats.totalOrigBytes)
+              ? ('，已压缩 ' + Math.round(res.refStats.totalOrigBytes / 1024) + 'KB→' + Math.round(res.refStats.totalBytes / 1024) + 'KB')
+              : '';
+            toast('已上传 ' + (res.refCount || 0) + ' 张商品参考图' + cmpTxt + '重绘 ' + (targetRec.code || '') + ' 搭配图' + protoTxt, { duration: 4500 });
           } else {
             var warnMsg = (res && res.warnings && res.warnings[0]) || '参考原图生图未成功，请检查 AI 中转站配置';
             toast(warnMsg, { duration: 5500 });
@@ -5325,7 +5328,7 @@
           if (si.p && si.color) matchColorsMap[si.p.id] = si.color;
         });
         var comboMatchPids = (curCombo.slotItems || []).map(function (si) { return si.p && si.p.id; }).filter(Boolean);
-        toast('正在上传 ' + (1 + comboMatchPids.length) + ' 件商品实拍图作为参考图生成全身试穿图…', { duration: 4000 });
+        toast('正在压缩并上传 ' + (1 + comboMatchPids.length) + ' 件商品实拍图作为参考图生成全身试穿图…', { duration: 4000 });
         API.generateOutfitImages({
           mainPid: curCombo.mp.id,
           mainColor: curCombo.mainColor,
@@ -5339,7 +5342,10 @@
             markDirty();
             render();
             var protoLbl = (res.protocols && res.protocols.length) ? ('（' + res.protocols.join(' / ') + '）') : '';
-            toast('已上传 ' + (res.refCount || 0) + ' 张商品参考图生成上身图' + protoLbl + '，已应用到当前预览', { duration: 4500 });
+            var cmpLbl = (res.refStats && res.refStats.compressedCount > 0 && res.refStats.totalBytes < res.refStats.totalOrigBytes)
+              ? ('，已压缩 ' + Math.round(res.refStats.totalOrigBytes / 1024) + 'KB→' + Math.round(res.refStats.totalBytes / 1024) + 'KB')
+              : '';
+            toast('已上传 ' + (res.refCount || 0) + ' 张商品参考图' + cmpLbl + '生成上身图' + protoLbl + '，已应用到当前预览', { duration: 4500 });
           } else {
             render();
             var failMsg = (res && res.warnings && res.warnings[0]) || '参考原图生成上身图失败';
