@@ -178,36 +178,36 @@
           '<div class="adm-login-brand">' +
             '<div class="adm-login-logo">GG</div>' +
             '<div>' +
-              '<h1>逛逛运动 · 管理后台</h1>' +
-              '<p>老客套装搭配与商品运营控制台</p>' +
+              '<h1>逛逛运动 · 搭配后台</h1>' +
+              '<p>套装搭配与商品运营控制台</p>' +
             '</div>' +
           '</div>' +
           '<div id="login-err" class="adm-login-err" style="' + (noticeMsg ? '' : 'display:none') + '">' + (noticeMsg || '') + '</div>' +
           '<form id="adm-login-form" class="adm-login-form" autocomplete="on" novalidate>' +
             '<div class="adm-login-field">' +
-              '<label for="lg_user">管理员账号</label>' +
-              '<input class="inp" id="lg_user" name="username" type="text" placeholder="请输入账号" autocomplete="username" autofocus>' +
+              '<label for="lg_user">账号</label>' +
+              '<input class="inp" id="lg_user" name="username" type="text" placeholder="管理员账号" autocomplete="username" autofocus>' +
             '</div>' +
             '<div class="adm-login-field">' +
-              '<label for="lg_pass">登录密码</label>' +
+              '<label for="lg_pass">密码</label>' +
               '<div class="adm-pass-wrap">' +
-                '<input class="inp" id="lg_pass" name="password" type="password" placeholder="请输入密码" autocomplete="current-password">' +
+                '<input class="inp" id="lg_pass" name="password" type="password" placeholder="登录密码" autocomplete="current-password">' +
                 '<button type="button" class="adm-pass-eye" id="lg_eye" title="显示/隐藏密码">显示</button>' +
               '</div>' +
             '</div>' +
             '<div class="adm-login-field">' +
               '<label for="lg_cap">验证码</label>' +
               '<div class="adm-captcha-row">' +
-                '<input class="inp" id="lg_cap" name="captcha" type="text" maxlength="6" placeholder="请输入右侧验证码" autocomplete="off">' +
+                '<input class="inp" id="lg_cap" name="captcha" type="text" maxlength="6" placeholder="右侧字符" autocomplete="off">' +
                 '<button type="button" class="adm-captcha-box" id="lg_cap_btn" title="点击刷新验证码">加载中…</button>' +
               '</div>' +
-              '<div class="adm-captcha-tip">点击图形可换一张（不区分大小写）</div>' +
+              '<div class="adm-captcha-tip">点击图形刷新，不区分大小写</div>' +
             '</div>' +
-            '<button type="submit" class="btn btn-primary adm-login-submit" id="lg_submit">登录管理后台</button>' +
+            '<button type="submit" class="btn btn-primary adm-login-submit" id="lg_submit">登录</button>' +
           '</form>' +
           '<div class="adm-login-foot">' +
-            '<span>服务端 Session + 图形验证码校验</span>' +
-            '<a href="../shop/index.html" target="_blank">前往前台商城 ↗</a>' +
+            '<span>Session 安全校验</span>' +
+            '<a href="../shop/index.html" target="_blank">前台商城 ↗</a>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -277,7 +277,7 @@
       }).catch(function (err) {
         busy = false;
         submitBtn.disabled = false;
-        submitBtn.textContent = '登录管理后台';
+        submitBtn.textContent = '登录';
         showErr((err && err.message) || '登录失败，请重试');
         loadCaptcha();
       });
