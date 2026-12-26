@@ -618,12 +618,20 @@ async function handleApi(req, res, urlObj) {
       const matchColors = body.matchColors || (existingRec && existingRec.matchColors) || {};
 
       const models = db.listModels();
+      const outfitGender = ai.resolveOutfitGender(mainProduct, matchProducts);
+      const isModelGenderMatch = (m) => {
+        if (!m) return false;
+        if (outfitGender === 'female') return m.gender === '女';
+        if (outfitGender === 'male') return m.gender === '男';
+        return true;
+      };
       let modelProfile = null;
       if (body.modelId) modelProfile = models.find((m) => m.id === String(body.modelId)) || null;
       if (!modelProfile && existingRec && existingRec.matchedModel && existingRec.matchedModel.code) {
-        modelProfile = models.find((m) => m.code === existingRec.matchedModel.code) || null;
+        const prevMod = models.find((m) => m.code === existingRec.matchedModel.code) || null;
+        if (prevMod && isModelGenderMatch(prevMod)) modelProfile = prevMod;
       }
-      if (!modelProfile) modelProfile = ai.pickModelForProduct(models, mainProduct);
+      if (!modelProfile) modelProfile = ai.pickModelForProduct(models, mainProduct, matchProducts);
 
       const imageMode = body.imageMode === 'flatlay' || body.imageMode === 'model'
         ? body.imageMode
@@ -647,11 +655,15 @@ async function handleApi(req, res, urlObj) {
         const nextGenImages = Array.isArray(existingRec.genImages) ? existingRec.genImages.slice() : [];
         if (genRes.generatedFlatlay && !nextGenImages.includes('flatlay')) nextGenImages.push('flatlay');
         if (genRes.generatedModelLook && !nextGenImages.includes('model')) nextGenImages.push('model');
+        const nextMatchedModel = modelProfile
+          ? { code: modelProfile.code || '', name: modelProfile.name, region: modelProfile.region || '台湾', gender: modelProfile.gender, ageGroup: modelProfile.ageGroup }
+          : existingRec.matchedModel;
         updatedRec = {
           ...existingRec,
           genImages: nextGenImages.length ? nextGenImages : ['model'],
           flatlayUrl: genRes.generatedFlatlay ? genRes.flatlayUrl : existingRec.flatlayUrl,
           modelLookUrl: genRes.generatedModelLook ? genRes.modelLookUrl : existingRec.modelLookUrl,
+          matchedModel: nextMatchedModel,
           aiMode: 'live',
           isMock: false,
           aiNote: [existingRec.aiNote || '', genRes.notes.join(' / ')].filter(Boolean).join(' · ').slice(0, 260)

@@ -1246,71 +1246,110 @@
 
   function generateAiPlans() {
     var mainPid = ST.ai.mainPid;
+    var mp = PM[mainPid];
+    if (!mp) return [];
     var mainColor = ST.previewMainColor || defaultColorOf(mainPid);
     var mcName = mainColor ? mainColor.name : '';
-    var outerPid = mainPid === 250151 ? 250105 : 250151;
-    var shoeDefs = [
-      {
-        pid: 249800,
-        name: '经典百搭小白鞋方案',
-        tags: ['百搭通勤', '爆款共购'],
-        scores: { commute: 96, street: 90, outdoor: 82, margin: 93 },
-        reason: mainPid === 250358
-          ? '灰印花 T 恤 + 黑色翻领夹克叠穿，配白红厚底小白鞋提亮下半身比例，最符合老客通勤休闲高频复购偏好。'
-          : '主品（' + (mcName || '默认色') + '）与多口袋马甲层次呼应，搭配厚底小白鞋清爽提亮，视觉最均衡。'
-      },
-      {
-        pid: 249802,
-        name: '潮流飞织机能方案',
-        tags: ['运动街头', '新品加权'],
-        scores: { commute: 90, street: 97, outdoor: 88, margin: 89 },
-        reason: '基于主品（' + (mcName || '默认色') + '）匹配透气镂空厚底飞织鞋，兼顾脚感与街头辨识度。'
-      },
-      {
-        pid: 249858,
-        name: '大地色户外工装方案',
-        tags: ['户外机能', '秋冬耐磨'],
-        scores: { commute: 83, street: 86, outdoor: 96, margin: 91 },
-        reason: '以主品（' + (mcName || '默认色') + '）衔接高帮侧拉链工装鞋，突出秋冬保暖与户外机能感。'
-      }
-    ];
+    var mainCat = catOf(mainPid);
+    var mainGender = detectProductGender(mainPid);
 
-    var plans = shoeDefs.map(function (sd) {
-      var pids = [mainPid, outerPid, sd.pid];
-      var mp = PM[mainPid], op = PM[outerPid], sp = PM[sd.pid];
-      var outerColor = pickHarmoniousColor(outerPid, mcName) || defaultColorOf(outerPid);
-      var shoeColor = pickHarmoniousColor(sd.pid, mcName) || defaultColorOf(sd.pid);
-      var listTotal = ((mainColor && mainColor.price) || mp.minPrice || listPrice(mp)) + ((outerColor && outerColor.price) || listPrice(op)) + ((shoeColor && shoeColor.price) || listPrice(sp));
-      var costTotal = costOf(mainPid) + costOf(outerPid) + costOf(sd.pid);
-      var bundlePrice = Math.round(listTotal * ST.bundle.rate / 10) * 10;
-      var saving = Math.max(0, listTotal - bundlePrice);
-      var marginPct = bundlePrice > 0 ? ((bundlePrice - costTotal) / bundlePrice) * 100 : 0;
-      var look = resolveOutfitLook(pids);
-      var baseScore = sd.scores[ST.ai.style] || 90;
-      if (ST.ai.style === 'margin') baseScore = Math.min(99, Math.round(62 + marginPct * 0.72));
-      return {
-        id: mainPid + '_' + (mainColor ? mainColor.id + '_' : '') + outerPid + '_' + sd.pid,
-        name: (mcName ? mcName + ' · ' : '') + sd.name,
-        score: baseScore,
-        tags: sd.tags,
-        reason: sd.reason,
-        mainPid: mainPid,
-        mainColor: mainColor,
-        outerPid: outerPid,
-        outerColor: outerColor,
-        shoePid: sd.pid,
-        shoeColor: shoeColor,
-        listTotal: listTotal,
-        bundlePrice: bundlePrice,
-        saving: saving,
-        marginPct: marginPct,
-        lookUrl: look.url,
-        lookKey: look.key
-      };
+    var allProds = Array.isArray(D.products) ? D.products : [];
+    var pool = allProds.filter(function (p) {
+      return p.id !== mainPid && isGenderCompatible(mainGender, detectProductGender(p));
+    });
+    if (pool.length < 2) {
+      pool = allProds.filter(function (p) { return p.id !== mainPid; });
+    }
+    var byCat = { '服裝': [], '運動鞋': [], '包袋': [], '其他': [] };
+    pool.forEach(function (p) {
+      var c = catOf(p.id);
+      (byCat[c] || byCat['其他']).push(p);
+    });
+    var slot1Pool = mainCat === '服裝'
+      ? (byCat['服裝'].length >= 2 ? byCat['服裝'] : byCat['服裝'].concat(byCat['包袋'], byCat['運動鞋']))
+      : (byCat['服裝'].length ? byCat['服裝'].concat(pool) : pool);
+    var slot2Pool = mainCat === '運動鞋'
+      ? byCat['包袋'].concat(byCat['服裝'], pool)
+      : byCat['運動鞋'].concat(byCat['包袋'], pool);
+
+    var styleKw = {
+      commute: /夹克|夾克|T恤|馬甲|马甲|西裝|西装|小白鞋|休閒|休闲|百搭/i,
+      street: /飛織|飞织|街頭|街头|潮流|運動|运动|工裝|工装|寬鬆|宽松/i,
+      outdoor: /戶外|户外|工裝|工装|防水|耐磨|馬甲|马甲|徒步|登山/i,
+      margin: /.*/
+    }[ST.ai.style] || /.*/;
+    var styleLabel = (AI_STYLES.filter(function (x) { return x.id === ST.ai.style; })[0] || AI_STYLES[0]).label;
+
+    var seen = {};
+    var plans = [];
+    slot1Pool.forEach(function (op) {
+      slot2Pool.forEach(function (sp) {
+        if (op.id === sp.id) return;
+        if (!isOutfitGenderConsistent([mainPid, op.id, sp.id])) return;
+        var key = [mainPid, op.id, sp.id].sort(function (a, b) { return a - b; }).join('_');
+        if (seen[key]) return;
+        seen[key] = true;
+
+        var outerColor = pickHarmoniousColor(op.id, mcName) || defaultColorOf(op.id);
+        var shoeColor = pickHarmoniousColor(sp.id, mcName) || defaultColorOf(sp.id);
+        var listTotal = ((mainColor && mainColor.price) || mp.minPrice || listPrice(mp))
+          + ((outerColor && outerColor.price) || listPrice(op))
+          + ((shoeColor && shoeColor.price) || listPrice(sp));
+        var costTotal = costOf(mainPid) + costOf(op.id) + costOf(sp.id);
+        var bundlePrice = Math.round(listTotal * ST.bundle.rate / 10) * 10;
+        var saving = Math.max(0, listTotal - bundlePrice);
+        var marginPct = bundlePrice > 0 ? ((bundlePrice - costTotal) / bundlePrice) * 100 : 0;
+        var pids = [mainPid, op.id, sp.id];
+        var look = resolveOutfitLook(pids);
+        var outfitG = resolveOutfitGender(mainPid, [op.id, sp.id]);
+        var gLabel = outfitGenderLabelZh(outfitG);
+
+        var score = 74;
+        var c1 = catOf(op.id), c2 = catOf(sp.id);
+        if (c1 !== c2) score += 6;
+        if (c1 !== mainCat || c2 !== mainCat) score += 4;
+        if (c1 === '服裝' && (c2 === '運動鞋' || c2 === '包袋')) score += 4;
+        if (mainGender !== 'unisex') {
+          if (detectProductGender(op.id) === mainGender) score += 3;
+          if (detectProductGender(sp.id) === mainGender) score += 3;
+        }
+        if (styleKw.test(mp.title + ' ' + op.title + ' ' + sp.title)) score += 8;
+        if (ST.ai.style === 'margin') {
+          score = Math.min(99, Math.round(60 + marginPct * 0.72));
+        } else {
+          score = Math.min(98, Math.round(score + Math.min(5, Math.max(0, marginPct - 25) * 0.15)));
+        }
+
+        var opShort6 = String(op.title || '').slice(0, 6);
+        var spShort6 = String(sp.title || '').slice(0, 6);
+        var opShort10 = String(op.title || '').slice(0, 10);
+        var spShort10 = String(sp.title || '').slice(0, 10);
+
+        plans.push({
+          id: mainPid + '_' + (mainColor ? mainColor.id + '_' : '') + op.id + '_' + sp.id,
+          name: (mcName ? mcName + ' · ' : '') + opShort6 + '×' + spShort6 + '方案',
+          score: score,
+          tags: [gLabel, styleLabel, c1 !== c2 ? '跨品类互补' : '同系叠穿'],
+          reason: '按' + gLabel + '（同性别一致）筛选：主品（' + (mcName || '默认色') + '）搭配' + opShort10 + '与' + spShort10 + '，套装省 NT$' + saving + '。',
+          outfitGender: outfitG,
+          mainPid: mainPid,
+          mainColor: mainColor,
+          outerPid: op.id,
+          outerColor: outerColor,
+          shoePid: sp.id,
+          shoeColor: shoeColor,
+          listTotal: listTotal,
+          bundlePrice: bundlePrice,
+          saving: saving,
+          marginPct: marginPct,
+          lookUrl: look.url,
+          lookKey: look.key
+        });
+      });
     });
 
     plans.sort(function (a, b) { return b.score - a.score; });
-    return plans;
+    return plans.slice(0, 3);
   }
 
   function aiPlansCacheKey() {
@@ -1830,6 +1869,7 @@
                 '<div class="bundle-top-meta">' +
                   '<div class="bundle-top-tags">' +
                     '<span class="dp-code">' + esc(r.code || 'DP-1000') + '</span>' +
+                    outfitGenderTagHtml(r.mainPid, r.matchPids) +
                     (!isPending && r.isLive ? '<span class="tag tag-ok">前台生效</span>' : '') +
                     (isPending ? '<span class="tag tag-warn">待审核</span>' : '') +
                     (r.source === 'ai'
@@ -2253,9 +2293,9 @@
     var aiCount = Math.max(1, Math.min(30, Math.floor(Number(ST.todoAiCount) || 3)));
     var targetDesc = checkedIds.length ? ('已选 ' + checkedIds.length + ' 款') : ('列表 ' + list.length + ' 款');
     var scopeHint = (scope === 'extended'
-      ? '当前范围「扩展搭配库（' + ST.extLibPids.length + ' 款）」：从' + targetDesc + '与扩展库中按跨品类、色彩和谐与库存优选 ' + aiCount + ' 套效果最佳的搭配；'
-      : '当前范围「当前列表商品（' + list.length + ' 款）」：在商品范围内按跨品类、色彩和谐与库存优选 ' + aiCount + ' 套效果最佳的搭配；') +
-      (imgMode === 'both' ? '自动上传商品实拍主图/色图作参考，同步生成「摆拍图 + 模特图」至待审核搭配' : imgMode === 'flatlay' ? '自动上传商品实拍主图/色图作参考，仅生成「摆拍图」至待审核搭配' : '自动上传商品实拍主图/色图作参考，仅生成「模特图」至待审核搭配');
+      ? '当前范围「扩展搭配库（' + ST.extLibPids.length + ' 款）」：从' + targetDesc + '与扩展库中按男女装同性别、跨品类、色彩和谐与库存优选 ' + aiCount + ' 套效果最佳的搭配；'
+      : '当前范围「当前列表商品（' + list.length + ' 款）」：在商品范围内按男女装同性别、跨品类、色彩和谐与库存优选 ' + aiCount + ' 套效果最佳的搭配；') +
+      (imgMode === 'both' ? '自动上传商品实拍主图/色图作参考并按对应性别生成「摆拍图 + 模特图」至待审核搭配' : imgMode === 'flatlay' ? '自动上传商品实拍主图/色图作参考，仅生成「摆拍图」至待审核搭配' : '自动上传商品实拍主图/色图作参考并按对应性别生成「模特图」至待审核搭配');
     var batchBtnText = ST.todoBatchLoading
       ? '⏳ 正在优选生成 ' + aiCount + ' 套搭配…'
       : ('✨ AI 一键生成 ' + aiCount + ' 套搭配（' + targetDesc + '）');
@@ -3857,26 +3897,103 @@
     '</div>';
   }
 
-  function pickModelForProduct(mainPid) {
-    var active = ST.models.filter(function (m) { return m.enabled; });
-    if (!active.length) active = ST.models.slice();
-    if (!active.length) return null;
-    var mp = PM[mainPid];
-    var title = mp ? mp.title : '';
-    var wantFemale = /女|裙|淑女/.test(title);
-    var wantMale = /男/.test(title);
-    var matched = active.filter(function (m) {
-      if (wantFemale) return m.gender === '女';
-      if (wantMale) return m.gender === '男';
-      return true;
+  var UNISEX_RE = /情侶|情侣|男女同款|男女通用|男女款|男女皆宜|男女适用|男女適用|中性款?|通用款|unisex/i;
+  var FEMALE_CAT_RE = /女裝|女装|女鞋|女包|女士|女款|女童|連衣裙|连衣裙|半身裙|短裙|長裙|长裙|高跟|淑女|women|ladies|female/i;
+  var MALE_CAT_RE = /男裝|男装|男鞋|男包|男士|男款|男童|men'?s|male/i;
+  var FEMALE_TITLE_RE = /女士|女款|女裝|女装|女鞋|女包|女生|少女|淑女|連衣裙|连衣裙|半身裙|百褶裙|A字裙|短裙|長裙|长裙|小香風|小香风|露臍|露脐|吊帶|吊带|女(?!友|伴|神节|神節)/i;
+  var MALE_TITLE_RE = /男士|男款|男裝|男装|男鞋|男包|男生|紳士|绅士|型男|男(?!友|女)/i;
+
+  function detectProductGender(pOrId) {
+    var p = (pOrId && typeof pOrId === 'object') ? pOrId : PM[pOrId];
+    if (!p) return 'unisex';
+    if (p.gender === 1 || p.gender === '1' || p.gender === '男' || p.gender === 'male') return 'male';
+    if (p.gender === 2 || p.gender === '2' || p.gender === '女' || p.gender === 'female') return 'female';
+    var catPath = (Array.isArray(p.catPath) && p.catPath.length) ? p.catPath : catPathOf(p.id);
+    var catText = (catPath || []).concat([p.organize || '', p.categoryName || '']).join(' ');
+    if (UNISEX_RE.test(catText)) return 'unisex';
+    var catF = FEMALE_CAT_RE.test(catText);
+    var catM = MALE_CAT_RE.test(catText);
+    if (catF && !catM) return 'female';
+    if (catM && !catF) return 'male';
+    var text = (p.title || '') + ' ' + (p.originalTitle || '') + ' ' + (p.keywords || '');
+    if (UNISEX_RE.test(text)) return 'unisex';
+    var titleF = FEMALE_TITLE_RE.test(text);
+    var titleM = MALE_TITLE_RE.test(text);
+    if (titleF && !titleM) return 'female';
+    if (titleM && !titleF) return 'male';
+    return 'unisex';
+  }
+  function isGenderCompatible(g1, g2) {
+    if (!g1 || !g2 || g1 === 'unisex' || g2 === 'unisex') return true;
+    return g1 === g2;
+  }
+  function isOutfitGenderConsistent(pids) {
+    var seen = null;
+    for (var i = 0; i < (pids || []).length; i++) {
+      var g = detectProductGender(pids[i]);
+      if (g === 'unisex') continue;
+      if (seen && seen !== g) return false;
+      seen = g;
+    }
+    return true;
+  }
+  function resolveOutfitGender(mainPid, matchPids) {
+    var maleCnt = 0, femaleCnt = 0;
+    var mainG = detectProductGender(mainPid);
+    if (mainG === 'male') maleCnt++;
+    else if (mainG === 'female') femaleCnt++;
+    (matchPids || []).forEach(function (id) {
+      var g = detectProductGender(id);
+      if (g === 'male') maleCnt++;
+      else if (g === 'female') femaleCnt++;
     });
-    return (matched[0] || active[0]);
+    if (femaleCnt > 0 && maleCnt === 0) return 'female';
+    if (maleCnt > 0 && femaleCnt === 0) return 'male';
+    if (femaleCnt > 0 && maleCnt > 0) {
+      if (mainG === 'female' || mainG === 'male') return mainG;
+      return femaleCnt >= maleCnt ? 'female' : 'male';
+    }
+    return 'unisex';
+  }
+  function outfitGenderLabelZh(g) {
+    if (g === 'female') return '女装搭配';
+    if (g === 'male') return '男装搭配';
+    return '中性百搭';
+  }
+  function outfitGenderTagHtml(mainPid, matchPids) {
+    var g = resolveOutfitGender(mainPid, matchPids);
+    if (g === 'female') return '<span class="tag tag-pink">♀ 女装</span>';
+    if (g === 'male') return '<span class="tag tag-blue">♂ 男装</span>';
+    return '<span class="tag tag-gray">⚥ 中性</span>';
+  }
+
+  function pickModelForProduct(mainPid, matchPids) {
+    var allModels = ST.models || [];
+    var active = allModels.filter(function (m) { return m && m.enabled; });
+    var outfitG = resolveOutfitGender(mainPid, matchPids);
+    if (outfitG === 'female') {
+      var fHit = active.filter(function (m) { return m.gender === '女'; })[0] || allModels.filter(function (m) { return m && m.gender === '女'; })[0];
+      if (fHit) return fHit;
+      var fn = active.filter(function (m) { return m.gender === '中性'; })[0];
+      if (fn) return Object.assign({}, fn, { gender: '女' });
+      return { code: '', name: '女装默认模特', region: '台湾', gender: '女', ageGroup: '25-34岁', photo: '' };
+    }
+    if (outfitG === 'male') {
+      var mHit = active.filter(function (m) { return m.gender === '男'; })[0] || allModels.filter(function (m) { return m && m.gender === '男'; })[0];
+      if (mHit) return mHit;
+      var mn = active.filter(function (m) { return m.gender === '中性'; })[0];
+      if (mn) return Object.assign({}, mn, { gender: '男' });
+      return { code: '', name: '男装默认模特', region: '台湾', gender: '男', ageGroup: '25-34岁', photo: '' };
+    }
+    var nHit = active.filter(function (m) { return m.gender === '中性'; })[0];
+    return nHit || active[0] || allModels[0] || null;
   }
 
   function buildAiPairForProduct(mainPid, scope, listPids, imageMode, variantOpts) {
     var mp = PM[mainPid];
     if (!mp) return null;
     var cat = catOf(mainPid);
+    var mainG = detectProductGender(mainPid);
     var opts = variantOpts || {};
     var vIdx = Number(opts.variantIdx) || 0;
     var totalCount = Math.max(1, Number(opts.totalCount) || 1);
@@ -3888,6 +4005,7 @@
       pool = ST.extLibPids.filter(function (id) { return id !== mainPid && PM[id]; });
       if (!pool.length) pool = D.products.map(function (p) { return p.id; }).filter(function (id) { return id !== mainPid; });
     }
+    pool = pool.filter(function (id) { return isGenderCompatible(mainG, detectProductGender(id)); });
     if (!pool.length) return null;
     var diffCat = pool.filter(function (id) { return catOf(id) !== cat; });
     var sameCat = pool.filter(function (id) { return catOf(id) === cat; });
@@ -3896,6 +4014,7 @@
     var seenCombo = {};
     function pushCombo(arr) {
       if (!arr.length) return;
+      if (!isOutfitGenderConsistent([mainPid].concat(arr))) return;
       var k = arr.slice().sort(function (a, b) { return a - b; }).join('_');
       if (seenCombo[k]) return;
       seenCombo[k] = true;
@@ -3919,6 +4038,9 @@
         for (var j3 = i3 + 1; j3 < sameCat.length && combos.length < 40; j3++) {
           pushCombo([sameCat[i3], sameCat[j3]]);
         }
+      }
+      if (!combos.length) {
+        for (var i4 = 0; i4 < ordered.length && combos.length < 40; i4++) pushCombo([ordered[i4]]);
       }
     }
     if (!combos.length) return null;
@@ -3954,7 +4076,8 @@
     var genImages = mode === 'both' ? ['flatlay', 'model'] : (mode === 'flatlay' ? ['flatlay'] : ['model']);
     var pids = [mainPid].concat(matchPids);
     var look = resolveOutfitLook(pids);
-    var mod = pickModelForProduct(mainPid);
+    var outfitG = resolveOutfitGender(mainPid, matchPids);
+    var mod = pickModelForProduct(mainPid, matchPids);
     var matchColors = {};
     matchPids.forEach(function (mpid) {
       matchColors[mpid] = pickHarmoniousColor(mpid, mainColor && mainColor.name) || defaultColorOf(mpid);
@@ -3975,8 +4098,8 @@
       genImages: genImages,
       flatlayUrl: (mainColor && mainColor.image) || prodImg(mp),
       modelLookUrl: (mod && mod.photo) ? mod.photo : look.url,
-      matchedModel: mod ? { code: mod.code, name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
-      styleLabel: (scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色'),
+      matchedModel: mod ? { code: mod.code || '', name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
+      styleLabel: outfitGenderLabelZh(outfitG) + ' · ' + (scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色'),
       enabled: true,
       isLive: false,
       isMock: true,
@@ -4009,11 +4132,16 @@
       return parts.sort(function (a, b) { return a.pid - b.pid; }).map(function (x) { return x.pid + ':' + x.c; }).join(',');
     }
     function scoreCand(mpid, mc, arr, mcs) {
+      if (!isOutfitGenderConsistent([mpid].concat(arr))) return -999;
       var cats = {};
       cats[catOf(mpid)] = 1;
       arr.forEach(function (id) { cats[catOf(id)] = 1; });
       var catCnt = Object.keys(cats).length;
       var sc = catCnt >= 3 ? 60 : (catCnt === 2 ? 32 : 0);
+      var mG = detectProductGender(mpid);
+      if (mG !== 'unisex') {
+        arr.forEach(function (id) { if (detectProductGender(id) === mG) sc += 6; });
+      }
       var mCat = catOf(mpid);
       if (/服裝|服装|衣/.test(mCat)) sc += 12;
       else if (hasApparel && /包|袋/.test(mCat)) sc -= 4;
@@ -4039,10 +4167,12 @@
     targets.forEach(function (mp) {
       var mpid = mp.id;
       var mCat = catOf(mpid);
+      var mGender = detectProductGender(mpid);
       var pool = scope === 'list'
         ? (listPids || []).filter(function (id) { return id !== mpid && PM[id]; })
         : ST.extLibPids.filter(function (id) { return id !== mpid && PM[id]; });
       if (scope !== 'list' && !pool.length) pool = D.products.map(function (p) { return p.id; }).filter(function (id) { return id !== mpid; });
+      pool = pool.filter(function (id) { return isGenderCompatible(mGender, detectProductGender(id)); });
       if (!pool.length) return;
       var diffCat = pool.filter(function (id) { return catOf(id) !== mCat; });
       var sameCat = pool.filter(function (id) { return catOf(id) === mCat; });
@@ -4051,6 +4181,7 @@
       var seen = {};
       function pushC(arr) {
         if (!arr.length || combos.length >= 24) return;
+        if (!isOutfitGenderConsistent([mpid].concat(arr))) return;
         var k = arr.slice().sort(function (a, b) { return a - b; }).join('_');
         if (seen[k]) return;
         seen[k] = true;
@@ -4070,6 +4201,9 @@
         }
         for (var i3 = 0; i3 < sameCat.length && combos.length < 24; i3++) {
           for (var j3 = i3 + 1; j3 < sameCat.length && combos.length < 24; j3++) pushC([sameCat[i3], sameCat[j3]]);
+        }
+        if (!combos.length) {
+          for (var i4 = 0; i4 < ordered.length && combos.length < 24; i4++) pushC([ordered[i4]]);
         }
       }
       var mColors = colorOptionsOf(mp);
@@ -4120,14 +4254,16 @@
     if (picked.length < totalCount) runPass(alt, false);
     if (picked.length < totalCount) runPass(base, false);
 
-    return picked.map(function (c) {
+    var baseCodeNum = parseInt(String(nextPairCode()).replace(/\D+/g, ''), 10) || 1001;
+    return picked.map(function (c, idx) {
       var pids = [c.mainPid].concat(c.matchPids);
       var look = resolveOutfitLook(pids);
-      var mod = pickModelForProduct(c.mainPid);
+      var outfitG = resolveOutfitGender(c.mainPid, c.matchPids);
+      var mod = pickModelForProduct(c.mainPid, c.matchPids);
       var colorLabel = (c.mainColor ? c.mainColor.name : '') + (c.matchPids.length ? ' × ' + c.matchPids.map(function (id) { return c.matchColors[id] ? c.matchColors[id].name : ''; }).filter(Boolean).join('/') : '');
       return {
         id: 'ps_' + c.mainPid + '_' + (c.mainColor ? c.mainColor.id + '_' : '') + c.matchPids.join('_') + '_' + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5),
-        code: nextPairCode(),
+        code: 'DP-' + (baseCodeNum + idx),
         auditStatus: 'pending',
         mainPid: c.mainPid,
         mainColor: c.mainColor,
@@ -4140,8 +4276,8 @@
         genImages: genImages,
         flatlayUrl: (c.mainColor && c.mainColor.image) || prodImg(c.mp),
         modelLookUrl: (mod && mod.photo) ? mod.photo : look.url,
-        matchedModel: mod ? { code: mod.code, name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
-        styleLabel: (scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色'),
+        matchedModel: mod ? { code: mod.code || '', name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
+        styleLabel: outfitGenderLabelZh(outfitG) + ' · ' + (scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色'),
         enabled: true,
         isLive: false,
         isMock: true,
@@ -5467,6 +5603,8 @@
           finalMatchColors[mpid] = (pm.pickColors && pm.pickColors[mpid]) || defaultColorOf(mpid);
         });
         var colorSuffix = finalMainColor ? ('（' + finalMainColor.name + '）') : '';
+        var pmOutfitG = resolveOutfitGender(pm.mainPid, pm.picks);
+        var pmMod = pickModelForProduct(pm.mainPid, pm.picks);
         var newRec = {
           id: 'ps_' + pm.mainPid + '_' + (finalMainColor ? finalMainColor.id + '_' : '') + pm.picks.join('_') + '_' + Date.now().toString(36).slice(-4),
           code: nextPairCode(),
@@ -5479,7 +5617,8 @@
           tplName: ST.bundle.name,
           rate: ST.bundle.rate,
           source: 'manual',
-          styleLabel: '按 SKU 颜色搭配',
+          matchedModel: pmMod ? { code: pmMod.code || '', name: pmMod.name, region: pmMod.region || '台湾', gender: pmMod.gender, ageGroup: pmMod.ageGroup } : null,
+          styleLabel: outfitGenderLabelZh(pmOutfitG) + ' · 按 SKU 颜色搭配',
           enabled: true,
           isLive: false,
           isMock: PM[pm.mainPid] ? PM[pm.mainPid].isMock !== false : false,
