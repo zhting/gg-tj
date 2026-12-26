@@ -286,6 +286,83 @@
     loadCaptcha();
   }
 
+  function renderShopBootSkeleton() {
+    var root = document.getElementById('app-root');
+    if (!root || root.childNodes.length) return;
+    var cards = '';
+    for (var i = 0; i < 4; i++) {
+      cards += '<div class="gg-boot-sk-card">' +
+        '<div class="sk-box gg-boot-sk-img"></div>' +
+        '<div class="sk-box gg-boot-sk-line"></div>' +
+        '<div class="sk-box gg-boot-sk-line short"></div>' +
+        '<div class="sk-box gg-boot-sk-price"></div>' +
+      '</div>';
+    }
+    root.innerHTML =
+      '<div class="gg-boot-sk" aria-busy="true" aria-label="正在加載商品資料">' +
+        '<div class="gg-boot-sk-hd">' +
+          '<div class="gg-boot-sk-top">' +
+            '<div class="sk-box gg-boot-sk-logo"></div>' +
+            '<div class="sk-box gg-boot-sk-search"></div>' +
+            '<div class="sk-box gg-boot-sk-ico"></div>' +
+          '</div>' +
+          '<div class="gg-boot-sk-tabs">' +
+            '<div class="sk-box gg-boot-sk-tab"></div>' +
+            '<div class="sk-box gg-boot-sk-tab"></div>' +
+            '<div class="sk-box gg-boot-sk-tab"></div>' +
+            '<div class="sk-box gg-boot-sk-tab"></div>' +
+            '<div class="sk-box gg-boot-sk-tab"></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="sk-box gg-boot-sk-banner"></div>' +
+        '<div class="gg-boot-sk-grid">' + cards + '</div>' +
+        '<div class="gg-boot-sk-tabbar">' +
+          '<div class="sk-box gg-boot-sk-nav"></div>' +
+          '<div class="sk-box gg-boot-sk-nav"></div>' +
+          '<div class="sk-box gg-boot-sk-nav"></div>' +
+          '<div class="sk-box gg-boot-sk-nav"></div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function renderAdminBootSkeleton() {
+    var root = document.getElementById('admin-root');
+    if (!root || root.childNodes.length) return;
+    var navItems = '';
+    for (var i = 0; i < 6; i++) {
+      navItems += '<div class="adm-sk-dark" style="height:36px;width:100%"></div>';
+    }
+    var kpis = '';
+    for (var j = 0; j < 4; j++) {
+      kpis += '<div class="adm-boot-sk-kpi"><div class="adm-sk" style="height:12px;width:45%"></div><div class="adm-sk" style="height:24px;width:60%"></div><div class="adm-sk" style="height:10px;width:75%"></div></div>';
+    }
+    var rows = '';
+    for (var r = 0; r < 5; r++) {
+      rows += '<div style="display:flex;gap:12px;align-items:center">' +
+        '<div class="adm-sk" style="width:42px;height:42px;flex-shrink:0"></div>' +
+        '<div style="flex:1;display:flex;flex-direction:column;gap:6px"><div class="adm-sk" style="height:13px;width:55%"></div><div class="adm-sk" style="height:10px;width:35%"></div></div>' +
+        '<div class="adm-sk" style="width:84px;height:24px"></div>' +
+      '</div>';
+    }
+    root.innerHTML =
+      '<div class="adm-boot-sk" aria-busy="true" aria-label="正在加载管理后台">' +
+        '<div class="adm-boot-sk-side">' +
+          '<div class="adm-sk-dark" style="height:40px;margin-bottom:8px"></div>' +
+          navItems +
+        '</div>' +
+        '<div class="adm-boot-sk-main">' +
+          '<div class="adm-boot-sk-top">' +
+            '<div class="adm-sk" style="height:22px;width:220px"></div>' +
+            '<div class="adm-sk" style="height:32px;width:120px"></div>' +
+          '</div>' +
+          '<div class="adm-boot-sk-body">' +
+            '<div class="adm-boot-sk-kpis">' + kpis + '</div>' +
+            '<div class="adm-boot-sk-card">' + rows + '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
   var api = {
     available: false,
     bootError: null,
@@ -353,8 +430,11 @@
     },
     applyBootstrapToGlobals: applyBootstrapToGlobals,
     renderAdminLogin: renderAdminLogin,
+    renderShopBootSkeleton: renderShopBootSkeleton,
+    renderAdminBootSkeleton: renderAdminBootSkeleton,
     bootApp: function (scriptSrc, role) {
       if (role === 'admin') {
+        renderAdminBootSkeleton();
         api.onAuthRequired = function () {
           window.location.reload();
         };
@@ -375,6 +455,7 @@
         });
         return;
       }
+      renderShopBootSkeleton();
       req('GET', '/api/shop/bootstrap').then(function (data) {
         api.available = true;
         applyBootstrapToGlobals(data, role);
@@ -389,3 +470,4 @@
 
   window.GG_API = api;
 })();
+

@@ -690,6 +690,18 @@
     todoAiImageMode: 'both', // 'both' | 'flatlay' | 'model'
     todoAiCount: 3, // 1..30 total best-matching sets across selected scope
     todoBatchLoading: false,
+    todoBatchProgress: null,
+    sidebarCollapsed: (function () {
+      try {
+        var saved = localStorage.getItem('gg_admin_side_collapsed');
+        if (saved === '1') return true;
+        if (saved === '0') return false;
+      } catch (e) {}
+      return typeof window !== 'undefined' && window.innerWidth <= 1080 && window.innerWidth > 820;
+    })(),
+    sidebarManual: (function () {
+      try { return localStorage.getItem('gg_admin_side_collapsed') !== null; } catch (e) { return false; }
+    })(),
     pairModal: null,
     extLibPids: loadExtLibPids(),
     models: loadModels(),
@@ -859,6 +871,7 @@
       }
     }
     ST.snailLoading = true;
+    if (!silent) render();
     API.listWoniugouProducts(query).then(function (res) {
       var arr = (res && Array.isArray(res.content) ? res.content : []).map(normalizeWoniugouForUi).filter(Boolean);
       SNAIL_MALL_CATALOG = arr;
@@ -2268,6 +2281,7 @@
             '<button class="btn btn-ai" id="ai_batch_todo_btn" data-act="ai-batch-todo"' + (ST.todoBatchLoading ? ' disabled' : '') + '>' + batchBtnText + '</button>' +
           '</div>' +
         '</div>' +
+        renderBatchProgressHtml() +
       '</div>' +
 
       '<div class="list-bar">' +
@@ -2805,6 +2819,27 @@
     '</div>';
   }
 
+  function renderTableSkeleton(cols, rows, withMedia) {
+    var html = '';
+    var count = rows || 5;
+    for (var r = 0; r < count; r++) {
+      html += '<tr class="adm-sk-row">';
+      for (var c = 0; c < cols; c++) {
+        if (withMedia && c === 0) {
+          html += '<td><div class="adm-sk" style="width:16px;height:16px;border-radius:4px"></div></td>';
+        } else if (withMedia && c === 1) {
+          html += '<td><div class="adm-sk-prod"><div class="adm-sk adm-sk-thumb"></div><div class="adm-sk-lines"><div class="adm-sk adm-sk-bar"></div><div class="adm-sk adm-sk-bar w70"></div></div></div></td>';
+        } else if (c === cols - 1) {
+          html += '<td><div class="adm-sk adm-sk-bar h18 w70"></div></td>';
+        } else {
+          html += '<td><div class="adm-sk adm-sk-bar ' + ((r + c) % 2 ? 'w70' : 'w50') + '"></div></td>';
+        }
+      }
+      html += '</tr>';
+    }
+    return html;
+  }
+
   function renderSnailPullView() {
     var f = ST.snailFilter;
     var checkedMap = f.checked || {};
@@ -2917,7 +2952,9 @@
           '<th>操作</th>' +
         '</tr></thead>' +
         '<tbody>' +
-          (list.length
+          (ST.snailLoading
+            ? renderTableSkeleton(8, 5, true)
+            : (list.length
             ? list.map(function (item) {
                 var pulled = isSnailPulled(item.id);
                 var rec = snailPulledRec(item.id);
@@ -2969,7 +3006,7 @@
                   '</div></td>' +
                 '</tr>';
               }).join('')
-            : '<tr><td colspan="8" style="text-align:center;padding:34px;color:var(--ink-3)">未在蜗牛购接口中找到符合条件的单品</td></tr>') +
+            : '<tr><td colspan="8" style="text-align:center;padding:34px;color:var(--ink-3)">未在蜗牛购接口中找到符合条件的单品</td></tr>')) +
         '</tbody>' +
       '</table></div></div>' +
     '</div>';
@@ -3511,7 +3548,7 @@
           '</div>' +
         '</div>' +
         (ST.ordersLoading
-          ? '<div class="card-bd"><div class="hint">加载中…</div></div>'
+          ? '<div class="pg-tbl-wrap"><table class="pg-tbl"><thead><tr><th>订单编号</th><th>状态</th><th>支付方式</th><th>收货人</th><th>商品/套装明细</th><th>实付金额</th><th>下单时间</th><th>操作</th></tr></thead><tbody>' + renderTableSkeleton(8, 4, false) + '</tbody></table></div>'
           : (!filteredOrders.length
             ? '<div class="card-bd"><div class="hint">' + (orders.length ? '当前筛选条件下无匹配订单。' : '暂无订单记录。前往前台商城加入商品或套装并提交订单，即可在此实时查看。') + '</div></div>'
             : '<div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops"><thead><tr><th>订单编号</th><th>状态</th><th>支付方式</th><th>收货人</th><th>商品/套装明细</th><th>实付金额</th><th>下单时间</th><th>操作</th></tr></thead><tbody>' +
@@ -3703,13 +3740,18 @@
       bodyHtml = renderBundlesListView();
     }
 
-    root.innerHTML = '<div class="adm-shell">' +
+    var sideCol = !!ST.sidebarCollapsed;
+    root.innerHTML = '<div class="adm-shell' + (sideCol ? ' is-side-collapsed' : '') + '">' +
       '<aside class="adm-side">' +
-        '<div class="adm-brand"><img src="../image/logo-72.png" alt=""><div><div class="bt1">逛逛运动 · 搭配后台</div><div class="bt2">老客套装运营台</div></div></div>' +
+        '<div class="adm-brand">' +
+          '<img src="../image/logo-72.png" alt="">' +
+          '<div class="adm-brand-txt"><div class="bt1">逛逛运动 · 搭配后台</div><div class="bt2">老客套装运营台</div></div>' +
+          '<button type="button" class="adm-side-toggle" data-act="toggle-sidebar" title="' + (sideCol ? '展开侧边栏' : '折叠为图标栏（腾出更多表格空间）') + '" aria-label="' + (sideCol ? '展开侧边栏' : '折叠侧边栏') + '" aria-expanded="' + (!sideCol) + '">' + (sideCol ? '»' : '«') + '</button>' +
+        '</div>' +
         '<nav class="adm-nav">' +
           '<div class="adm-nav-group' + (isBundles ? ' is-active-group' : '') + '">' +
-            '<button class="adm-nav-item' + (isBundles ? ' is-parent-on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
-              '<span class="ico">✨</span><span>套装搭配管理</span><span class="adm-nav-chev">▾</span>' +
+            '<button class="adm-nav-item' + (isBundles ? ' is-parent-on' : '') + '" data-act="nav-bundles" data-audit="approved" title="套装搭配管理（已审核 ' + approvedCount + ' / 待审核 ' + pendingCount + '）">' +
+              '<span class="ico">✨' + (pendingCount > 0 ? '<i class="adm-ico-dot">' + (pendingCount > 99 ? '99+' : pendingCount) + '</i>' : '') + '</span><span>套装搭配管理</span><span class="adm-nav-chev">▾</span>' +
             '</button>' +
             '<div class="adm-nav-children">' +
               '<button class="adm-sub-item' + (isBundles && ST.auditTab === 'approved' ? ' on' : '') + '" data-act="nav-bundles" data-audit="approved">' +
@@ -3723,7 +3765,7 @@
           '</div>' +
 
           '<div class="adm-nav-group' + (isTodo ? ' is-active-group' : '') + '">' +
-            '<button class="adm-nav-item' + (isTodo ? ' is-parent-on' : '') + '" data-act="nav-todo" data-todotab="main">' +
+            '<button class="adm-nav-item' + (isTodo ? ' is-parent-on' : '') + '" data-act="nav-todo" data-todotab="main" title="待搭配商品（列表 ' + D.products.length + ' / 扩展库 ' + ST.extLibPids.length + '）">' +
               '<span class="ico">🧩</span><span>待搭配商品</span><span class="adm-nav-chev">▾</span>' +
             '</button>' +
             '<div class="adm-nav-children">' +
@@ -3737,8 +3779,8 @@
           '</div>' +
 
           '<div class="adm-nav-group' + (isProducts ? ' is-active-group' : '') + '">' +
-            '<button class="adm-nav-item' + (isProducts ? ' is-parent-on' : '') + '" data-act="nav-products" data-prodtab="snail">' +
-              '<span class="ico">📦</span><span>商品管理</span><span class="adm-nav-chev">▾</span>' +
+            '<button class="adm-nav-item' + (isProducts ? ' is-parent-on' : '') + '" data-act="nav-products" data-prodtab="snail" title="商品管理（待拉取 ' + unpulledCount + ' / 已入库 ' + D.products.length + '）">' +
+              '<span class="ico">📦' + (unpulledCount > 0 ? '<i class="adm-ico-dot">' + (unpulledCount > 99 ? '99+' : unpulledCount) + '</i>' : '') + '</span><span>商品管理</span><span class="adm-nav-chev">▾</span>' +
             '</button>' +
             '<div class="adm-nav-children">' +
               '<button class="adm-sub-item' + (isProducts && ST.prodTab !== 'local' ? ' on' : '') + '" data-act="nav-products" data-prodtab="snail">' +
@@ -3752,13 +3794,13 @@
           '</div>' +
 
           '<div class="adm-nav-group">' +
-            '<button class="adm-nav-item' + (isModels ? ' on' : '') + '" data-act="nav-models">' +
+            '<button class="adm-nav-item' + (isModels ? ' on' : '') + '" data-act="nav-models" title="模特管理（' + ST.models.length + ' 位）">' +
               '<span class="ico">💃</span><span>模特管理</span><span class="adm-nav-badge">' + ST.models.length + '</span>' +
             '</button>' +
           '</div>' +
 
           '<div class="adm-nav-group">' +
-            '<button class="adm-nav-item' + (isOrders ? ' on' : '') + '" data-act="nav-orders">' +
+            '<button class="adm-nav-item' + (isOrders ? ' on' : '') + '" data-act="nav-orders" title="订单与转化（' + ((ST.orderSummary && ST.orderSummary.orderCount) || 0) + ' 笔）">' +
               '<span class="ico">🧾</span><span>订单与转化</span><span class="adm-nav-badge">' + ((ST.orderSummary && ST.orderSummary.orderCount) || 0) + '</span>' +
             '</button>' +
           '</div>' +
@@ -3773,11 +3815,11 @@
           '</div>' +
         '</nav>' +
         '<div class="adm-side-foot">' +
-          '<div style="display:flex;align-items:center;gap:5px;margin-bottom:4px">' + (hasMock ? mockTag(true, '模拟') : '<span class="tag tag-ok">实时</span>') + '<span style="font-size:11px;color:#94a3b8">' + (hasMock ? '含示例商品数据' : '后台生产数据') + '</span></div>' +
-          '<div>生效套装：<b style="color:#e2e8f0">' + esc(ST.bundle.name) + '</b></div>' +
-          '<a href="../shop/index.html" target="_blank">📱 打开前台商城 ↗</a>' +
-          '<button type="button" class="adm-side-reset" data-act="reset-all" title="清空当前修改并恢复系统初始示例数据">↺ 恢复默认数据</button>' +
-          (HAS_API ? '<div class="adm-user-row"><span>👤 <b>' + esc((ST.currentUser && ST.currentUser.username) || 'admin') + '</b></span><button type="button" class="adm-logout-btn" data-act="admin-logout">退出登录</button></div>' : '') +
+          '<div class="sf-meta sf-meta-row">' + (hasMock ? mockTag(true, '模拟') : '<span class="tag tag-ok">实时</span>') + '<span style="font-size:11px;color:#94a3b8">' + (hasMock ? '含示例商品数据' : '后台生产数据') + '</span></div>' +
+          '<div class="sf-meta">生效套装：<b style="color:#e2e8f0">' + esc(ST.bundle.name) + '</b></div>' +
+          '<a href="../shop/index.html" target="_blank" title="打开前台商城"><span>📱</span><span class="sf-txt">打开前台商城 ↗</span></a>' +
+          '<button type="button" class="adm-side-reset" data-act="reset-all" title="清空当前修改并恢复系统初始示例数据"><span>↺</span><span class="sf-txt">恢复默认数据</span></button>' +
+          (HAS_API ? '<div class="adm-user-row"><span>👤 <b>' + esc((ST.currentUser && ST.currentUser.username) || 'admin') + '</b></span><button type="button" class="adm-logout-btn" data-act="admin-logout" title="退出登录"><span class="sf-ico-only">⏻</span><span class="sf-txt">退出登录</span></button></div>' : '') +
         '</div>' +
       '</aside>' +
 
@@ -4113,14 +4155,133 @@
     );
     pendingConfirmFn = typeof o.onConfirm === 'function' ? o.onConfirm : null;
   }
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
-  var toastTimer;
-  function toast(msg) {
-    var t = document.getElementById('adm-toast');
-    if (!t) { t = document.createElement('div'); t.id = 'adm-toast'; document.body.appendChild(t); }
-    t.innerHTML = '<div class="adm-toast">' + esc(msg) + '</div>';
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && document.getElementById('adm-modal')) {
+      e.preventDefault();
+      closeModal();
+    }
+  });
+  var toastTimer = null;
+  var toastActionFn = null;
+  var toastHoverPaused = false;
+  var toastLastDuration = 2400;
+  function clearToast() {
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.innerHTML = ''; }, 2400);
+    toastTimer = null;
+    toastActionFn = null;
+    toastHoverPaused = false;
+    var t = document.getElementById('adm-toast');
+    if (t) t.innerHTML = '';
+  }
+  function scheduleToastHide(ms) {
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      if (!toastHoverPaused) clearToast();
+    }, ms || toastLastDuration || 2400);
+  }
+  function toast(msg, opts) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var t = document.getElementById('adm-toast');
+    if (!t) {
+      t = document.createElement('div');
+      t.id = 'adm-toast';
+      t.addEventListener('mouseenter', function () {
+        toastHoverPaused = true;
+        clearTimeout(toastTimer);
+      });
+      t.addEventListener('mouseleave', function () {
+        if (!toastHoverPaused) return;
+        toastHoverPaused = false;
+        scheduleToastHide(2000);
+      });
+      document.body.appendChild(t);
+    }
+    toastActionFn = typeof o.onAction === 'function' ? o.onAction : null;
+    toastLastDuration = o.duration || (o.actionText ? 6000 : 2600);
+    toastHoverPaused = false;
+    t.innerHTML = '<div class="adm-toast' + (o.actionText ? ' has-action' : '') + '">' +
+      '<span class="adm-toast-msg">' + esc(msg) + '</span>' +
+      (o.actionText ? '<button type="button" class="adm-toast-act" data-act="toast-action">' + esc(o.actionText) + '</button>' : '') +
+      (o.actionText ? '<button type="button" class="adm-toast-close" data-act="toast-close" aria-label="关闭提示">×</button>' : '') +
+    '</div>';
+    scheduleToastHide(toastLastDuration);
+  }
+  function goPendingAudit() {
+    ST.nav = 'bundles';
+    ST.view = 'list';
+    ST.auditTab = 'pending';
+    ST.detailMainPid = null;
+    ST.editingId = null;
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  var todoBatchTimer = null;
+  function batchProgressStepsHtml(p) {
+    var steps = [
+      { idx: 0, label: '规划最佳商品组合（' + p.totalCount + ' 套）' },
+      { idx: 1, label: '生成' + p.modeLbl },
+      { idx: 2, label: '写入 SQLite 并归档待审核' }
+    ];
+    return steps.map(function (st) {
+      var cls = st.idx < p.stage ? ' is-done' : (st.idx === p.stage ? ' is-active' : '');
+      var mark = st.idx < p.stage ? '✓' : String(st.idx + 1);
+      return '<div class="ai-prog-step' + cls + '"><span class="st-dot">' + mark + '</span><span>' + esc(st.label) + '</span></div>';
+    }).join('');
+  }
+  function renderBatchProgressHtml() {
+    var p = ST.todoBatchProgress;
+    if (!ST.todoBatchLoading || !p) return '';
+    return '<div class="ai-prog-panel" id="ai_prog_panel">' +
+      '<div class="ai-prog-hd">' +
+        '<span>✨ 正在执行：<b>' + esc(p.scopeLbl) + ' · 优选生成 ' + p.totalCount + ' 套搭配</b>（' + esc(p.modeLbl) + '）</span>' +
+        '<span class="ai-prog-meta" id="ai_prog_meta">进度 ' + Math.round(p.pct) + '% · 已用时 ' + p.elapsedSec + 's</span>' +
+      '</div>' +
+      '<div class="ai-prog-track"><div class="ai-prog-fill" id="ai_prog_fill" style="width:' + Math.round(p.pct) + '%"></div></div>' +
+      '<div class="ai-prog-steps" id="ai_prog_steps">' + batchProgressStepsHtml(p) + '</div>' +
+    '</div>';
+  }
+  function updateBatchProgressDom() {
+    var p = ST.todoBatchProgress;
+    if (!p) return;
+    var fill = document.getElementById('ai_prog_fill');
+    var meta = document.getElementById('ai_prog_meta');
+    var stepsEl = document.getElementById('ai_prog_steps');
+    if (fill) fill.style.width = Math.round(p.pct) + '%';
+    if (meta) meta.textContent = '进度 ' + Math.round(p.pct) + '% · 已用时 ' + p.elapsedSec + 's';
+    if (stepsEl) stepsEl.innerHTML = batchProgressStepsHtml(p);
+  }
+  function startBatchProgress(meta) {
+    stopBatchProgress();
+    ST.todoBatchLoading = true;
+    ST.todoBatchProgress = {
+      stage: 0,
+      pct: 16,
+      totalCount: meta.totalCount || 3,
+      modeLbl: meta.modeLbl || '摆拍图 + 模特图',
+      scopeLbl: meta.scopeLbl || '当前列表商品',
+      startAt: Date.now(),
+      elapsedSec: 0
+    };
+    todoBatchTimer = setInterval(function () {
+      var p = ST.todoBatchProgress;
+      if (!p) return;
+      p.elapsedSec = Math.max(0, Math.floor((Date.now() - p.startAt) / 1000));
+      if (p.elapsedSec >= 2 && p.stage < 1) {
+        p.stage = 1;
+        p.pct = Math.max(p.pct, 48);
+      } else if (p.stage === 1 && p.pct < 86) {
+        p.pct = Math.min(86, p.pct + 4);
+      } else if (p.stage === 0 && p.pct < 42) {
+        p.pct = Math.min(42, p.pct + 8);
+      }
+      updateBatchProgressDom();
+    }, 650);
+  }
+  function stopBatchProgress() {
+    if (todoBatchTimer) { clearInterval(todoBatchTimer); todoBatchTimer = null; }
+    ST.todoBatchLoading = false;
+    ST.todoBatchProgress = null;
   }
 
   function openOrderDetailModal(orderNo) {
@@ -5225,7 +5386,24 @@
         ST.pairModal = null;
         closeModal();
         render();
-        toast('已生成「' + (finalMainColor ? finalMainColor.name : '') + '」SKU 颜色搭配 ' + newRec.code + ' 至「待审核搭配」');
+        toast('已生成「' + (finalMainColor ? finalMainColor.name : '') + '」SKU 颜色搭配 ' + newRec.code + ' 至「待审核搭配」', {
+          actionText: '立即去审核 →',
+          onAction: goPendingAudit
+        });
+        break;
+      case 'toast-action':
+        var fnToast = toastActionFn;
+        clearToast();
+        if (typeof fnToast === 'function') fnToast();
+        break;
+      case 'toast-close':
+        clearToast();
+        break;
+      case 'toggle-sidebar':
+        ST.sidebarCollapsed = !ST.sidebarCollapsed;
+        ST.sidebarManual = true;
+        try { localStorage.setItem('gg_admin_side_collapsed', ST.sidebarCollapsed ? '1' : '0'); } catch (e) {}
+        render();
         break;
       case 'todo-scope':
         ST.todoAiScope = v === 'extended' ? 'extended' : 'list';
@@ -5257,8 +5435,9 @@
           break;
         }
         var modeLbl = imgMode === 'both' ? '摆拍图 + 模特图' : (imgMode === 'flatlay' ? '摆拍图' : '模特图');
+        var scopeLbl = scope === 'extended' ? '扩展搭配库' : '当前列表商品';
         if (HAS_API) {
-          ST.todoBatchLoading = true;
+          startBatchProgress({ totalCount: totalCount, modeLbl: modeLbl, scopeLbl: scopeLbl });
           render();
           API.batchPair({
             productIds: targets.map(function (p) { return p.id; }),
@@ -5267,29 +5446,61 @@
             imageMode: imgMode,
             totalCount: totalCount
           }).then(function (res) {
-            ST.todoBatchLoading = false;
+            if (ST.todoBatchProgress) {
+              ST.todoBatchProgress.stage = 2;
+              ST.todoBatchProgress.pct = 100;
+              updateBatchProgressDom();
+            }
             if (res && Array.isArray(res.pairedSets)) ST.pairedSets = res.pairedSets;
             ST.todoFilter.checked = {};
-            render();
             var cntCreated = (res && Array.isArray(res.created)) ? res.created.length : 0;
             var engineLbl = (res && res.mode === 'live') ? 'AI 实时' : '后端规则引擎';
             var warnTxt = (res && Array.isArray(res.warnings) && res.warnings.length) ? ('（提示：' + res.warnings[0] + '）') : '';
-            toast(engineLbl + '（' + (scope === 'extended' ? '扩展搭配库' : '当前列表商品') + ' · ' + modeLbl + '）已优选生成 ' + cntCreated + ' 套搭配写入 SQLite' + warnTxt);
+            setTimeout(function () {
+              stopBatchProgress();
+              render();
+              toast(engineLbl + '（' + scopeLbl + ' · ' + modeLbl + '）已优选生成 ' + cntCreated + ' 套搭配写入待审核库' + warnTxt, {
+                actionText: '立即去审核 →',
+                onAction: goPendingAudit
+              });
+            }, 320);
           }).catch(function (err) {
-            ST.todoBatchLoading = false;
+            stopBatchProgress();
             render();
             apiFailToast('优选生成搭配', err);
           });
           break;
         }
-        var pickedPairs = buildBestAiPairsOffline(targets, scope, listPids, imgMode, totalCount);
-        pickedPairs.forEach(function (rec) {
-          ST.pairedSets.unshift(rec);
-          persistPair(rec, false);
-        });
-        ST.todoFilter.checked = {};
+        startBatchProgress({ totalCount: totalCount, modeLbl: modeLbl, scopeLbl: scopeLbl });
         render();
-        toast('离线规则已在商品范围内优选生成 ' + pickedPairs.length + '/' + totalCount + ' 套搭配至「待审核搭配」');
+        setTimeout(function () {
+          if (ST.todoBatchProgress) {
+            ST.todoBatchProgress.stage = 1;
+            ST.todoBatchProgress.pct = 62;
+            updateBatchProgressDom();
+          }
+          setTimeout(function () {
+            var pickedPairs = buildBestAiPairsOffline(targets, scope, listPids, imgMode, totalCount);
+            pickedPairs.forEach(function (rec) {
+              ST.pairedSets.unshift(rec);
+              persistPair(rec, false);
+            });
+            if (ST.todoBatchProgress) {
+              ST.todoBatchProgress.stage = 2;
+              ST.todoBatchProgress.pct = 100;
+              updateBatchProgressDom();
+            }
+            ST.todoFilter.checked = {};
+            setTimeout(function () {
+              stopBatchProgress();
+              render();
+              toast('离线规则已在商品范围内优选生成 ' + pickedPairs.length + '/' + totalCount + ' 套搭配至「待审核搭配」', {
+                actionText: '立即去审核 →',
+                onAction: goPendingAudit
+              });
+            }, 220);
+          }, 260);
+        }, 240);
         break;
       case 'open-create':
         ST.nav = 'bundles';
@@ -5815,6 +6026,26 @@
       };
       reader.readAsDataURL(file);
     }
+  });
+
+  var sideResizeTimer = null;
+  window.addEventListener('resize', function () {
+    if (ST.sidebarManual) return;
+    if (sideResizeTimer) clearTimeout(sideResizeTimer);
+    sideResizeTimer = setTimeout(function () {
+      var wantCollapsed = window.innerWidth <= 1080 && window.innerWidth > 820;
+      if (wantCollapsed !== ST.sidebarCollapsed) {
+        ST.sidebarCollapsed = wantCollapsed;
+        var sh = root.querySelector('.adm-shell');
+        var btn = root.querySelector('.adm-side-toggle');
+        if (sh) sh.classList.toggle('is-side-collapsed', wantCollapsed);
+        if (btn) {
+          btn.textContent = wantCollapsed ? '»' : '«';
+          btn.title = wantCollapsed ? '展开侧边栏' : '折叠为图标栏（腾出更多表格空间）';
+          btn.setAttribute('aria-expanded', String(!wantCollapsed));
+        }
+      }
+    }, 150);
   });
 
   render();
