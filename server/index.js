@@ -490,21 +490,10 @@ async function handleApi(req, res, urlObj) {
       const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs || 30000);
       try {
         if (scene.type === 'image') {
-          const resp = await fetch(`${cfg.baseUrl}/images/generations`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: scene.model, prompt, n: 1, size: '1024x1024' }),
-            signal: ctrl.signal
-          });
+          const refImgs = Array.isArray(body.referenceImages) ? body.referenceImages : [];
+          const imgRes = await ai.callImageScene(cfg, sceneKey, prompt, `test_${sceneKey}`, { referenceImages: refImgs });
           clearTimeout(timer);
-          const latencyMs = Date.now() - t0;
-          const json = await resp.json().catch(() => ({}));
-          if (!resp.ok) {
-            const msg = (json && json.error && (json.error.message || json.error)) || `HTTP ${resp.status}`;
-            return sendJson(res, 200, { ok: false, mode: 'live', scene: sceneKey, model: scene.model, latencyMs, error: String(msg) });
-          }
-          const first = json.data && json.data[0];
-          return sendJson(res, 200, { ok: true, mode: 'live', scene: sceneKey, model: scene.model, latencyMs, imageUrl: first && (first.url || (first.b64_json ? 'data:image/png;base64,' + first.b64_json : '')) });
+          return sendJson(res, 200, imgRes);
         }
         const resp = await fetch(`${cfg.baseUrl}/chat/completions`, {
           method: 'POST',
@@ -606,6 +595,102 @@ async function handleApi(req, res, urlObj) {
       );
       return sendJson(res, 200, {
         ...result,
+        pairedSets: db.listPairedSets()
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/ai/generate-outfit-images') {
+      const body = await readBody(req);
+      const allProducts = db.listAllProducts();
+      const byId = new Map(allProducts.map((p) => [p.id, p]));
+      const pairedSets = db.listPairedSets();
+      const existingRec = body.pairId ? pairedSets.find((r) => r.id === String(body.pairId)) : null;
+
+      const mainPid = Number(body.mainPid || (existingRec && existingRec.mainPid));
+      const mainProduct = byId.get(mainPid);
+      if (!mainProduct) return sendJson(res, 404, { ok: false, error: '未找到主商品，无法加载商品参考图' });
+
+      const matchPids = Array.isArray(body.matchPids)
+        ? body.matchPids.map(Number).filter((id) => id !== mainPid && byId.has(id))
+        : (existingRec && Array.isArray(existingRec.matchPids) ? existingRec.matchPids.map(Number).filter((id) => byId.has(id)) : []);
+      const matchProducts = matchPids.map((id) => byId.get(id)).filter(Boolean);
+      const mainColor = body.mainColor || (existingRec && existingRec.mainColor) || ai.defaultColorOf(mainProduct);
+      const matchColors = body.matchColors || (existingRec && existingRec.matchColors) || {};
+
+      const models = db.listModels();
+      const outfitGender = ai.resolveOutfitGender(mainProduct, matchProducts);
+      const isModelGenderMatch = (m) => {
+        if (!m) return false;
+        if (outfitGender === 'female') return m.gender === '女';
+        if (outfitGender === 'male') return m.gender === '男';
+        return true;
+      };
+      let modelProfile = null;
+      if (body.modelId) modelProfile = models.find((m) => m.id === String(body.modelId)) || null;
+      if (!modelProfile && existingRec && existingRec.matchedModel && existingRec.matchedModel.code) {
+        const prevMod = models.find((m) => m.code === existingRec.matchedModel.code) || null;
+        if (prevMod && isModelGenderMatch(prevMod)) modelProfile = prevMod;
+      }
+      if (!modelProfile) modelProfile = ai.pickModelForProduct(models, mainProduct, matchProducts);
+
+      const imageMode = body.imageMode === 'flatlay' || body.imageMode === 'model'
+        ? body.imageMode
+        : (existingRec && Array.isArray(existingRec.genImages) && existingRec.genImages.length === 1 ? existingRec.genImages[0] : 'both');
+
+      const aiConfig = db.getAiRelayConfig(true);
+      const genRes = await ai.generateOutfitImages({
+        aiConfig,
+        mainProduct,
+        mainColor,
+        matchProducts,
+        matchColors,
+        modelProfile,
+        imageMode,
+        imgSuffix: existingRec ? `_${existingRec.code || existingRec.id.slice(-4)}` : '_edit',
+        labelPrefix: existingRec ? `${existingRec.code || existingRec.name} ` : `#${mainPid} `
+      });
+
+      let updatedRec = existingRec;
+      if (existingRec && genRes.ok) {
+        const nextGenImages = Array.isArray(existingRec.genImages) ? existingRec.genImages.slice() : [];
+        if (genRes.generatedFlatlay && !nextGenImages.includes('flatlay')) nextGenImages.push('flatlay');
+        if (genRes.generatedModelLook && !nextGenImages.includes('model')) nextGenImages.push('model');
+        const nextMatchedModel = modelProfile
+          ? { code: modelProfile.code || '', name: modelProfile.name, region: modelProfile.region || '台湾', gender: modelProfile.gender, ageGroup: modelProfile.ageGroup }
+          : existingRec.matchedModel;
+        updatedRec = {
+          ...existingRec,
+          genImages: nextGenImages.length ? nextGenImages : ['model'],
+          flatlayUrl: genRes.generatedFlatlay ? genRes.flatlayUrl : existingRec.flatlayUrl,
+          modelLookUrl: genRes.generatedModelLook ? genRes.modelLookUrl : existingRec.modelLookUrl,
+          matchedModel: nextMatchedModel,
+          aiMode: 'live',
+          isMock: false,
+          aiNote: [existingRec.aiNote || '', genRes.notes.join(' / ')].filter(Boolean).join(' · ').slice(0, 260)
+        };
+        db.upsertPairedSet(updatedRec);
+        if (updatedRec.isLive && genRes.generatedModelLook && genRes.modelLookUrl) {
+          const bCfg = db.getBundleCfg();
+          const lookKey = [mainPid].concat(matchPids).sort((a, b) => a - b).join('_');
+          bCfg.outfitLooks = Object.assign({}, bCfg.outfitLooks || {}, { [lookKey]: genRes.modelLookUrl });
+          db.saveBundleCfg(bCfg);
+        }
+      }
+
+      db.addSyncLog(
+        '参考原图生图',
+        genRes.mode,
+        existingRec ? `${existingRec.code} (#${mainPid})` : `#${mainPid}`,
+        genRes.refCount || 0,
+        genRes.ok ? (genRes.warnings.length ? 'partial' : 'ok') : 'error',
+        genRes.ok
+          ? (genRes.notes.join('；') || `已上传 ${genRes.refCount} 张参考图生成搭配图`)
+          : (genRes.warnings.join('；') || '参考原图生图失败')
+      );
+
+      return sendJson(res, 200, {
+        ...genRes,
+        record: updatedRec,
         pairedSets: db.listPairedSets()
       });
     }

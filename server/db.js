@@ -1037,10 +1037,16 @@ const DEFAULT_AI_SCENES = {
   batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '为列表商品生成单品组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
   create_plan: { label: '新建套装 · AI 推荐方案', desc: '根据主商品与风格偏好生成多套搭配建议', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
   model_persona: { label: '模特管理 · AI 生成模特档案', desc: '按受众地区/年龄/职业/兴趣生成模特人设文案', type: 'chat', model: 'gpt-4o-mini', temperature: 0.8, enabled: true },
-  img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '将套装内单品合成为干净平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
-  img_model_look: { label: 'AI 图像 · 生成模特上身图', desc: '结合选定模特与套装单品生成全身试穿效果图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+  img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '上传商品真实主图/色图作为参考图，合成为高一致性的平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+  img_model_look: { label: 'AI 图像 · 生成模特上身图', desc: '上传商品真实主图/色图作为参考图，结合选定模特生成高一致性全身试穿图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
   img_model_photo: { label: '模特管理 · AI 生成模特头像', desc: '按人口统计与身材条件生成模特形象照片', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true }
 };
+
+const ALLOWED_REF_IMAGE_MODES = new Set(['auto', 'edits', 'chat', 'generations']);
+function normalizeRefImageMode(mode) {
+  const m = String(mode || 'auto').trim().toLowerCase();
+  return ALLOWED_REF_IMAGE_MODES.has(m) ? m : 'auto';
+}
 
 function normalizeAiBaseUrl(url) {
   let u = String(url || '').trim().replace(/\/+$/, '');
@@ -1056,6 +1062,7 @@ function getAiRelayConfig(includeKey = false) {
   const baseUrl = normalizeAiBaseUrl(saved.baseUrl || process.env.AI_RELAY_BASE_URL || 'https://api.openai.com/v1');
   const defaultModel = String(saved.defaultModel || 'gpt-4o-mini').trim();
   const defaultImageModel = String(saved.defaultImageModel || 'gpt-image-1').trim();
+  const refImageMode = normalizeRefImageMode(saved.refImageMode || process.env.AI_REF_IMAGE_MODE || 'auto');
   const timeoutMs = Math.max(5000, Math.min(180000, Number(saved.timeoutMs) || 30000));
   const enabled = Boolean(saved.enabled);
   const scenes = {};
@@ -1085,6 +1092,7 @@ function getAiRelayConfig(includeKey = false) {
     apiKeyPreview: apiKey ? (apiKey.length > 8 ? apiKey.slice(0, 4) + '••••' + apiKey.slice(-4) : '••••') : '',
     defaultModel,
     defaultImageModel,
+    refImageMode,
     timeoutMs,
     scenes,
     availableModels: modelCatalog.length ? modelCatalog.map((m) => m.id) : availableModels,
@@ -1105,6 +1113,7 @@ function updateAiRelayConfig(payload) {
     baseUrl: payload.baseUrl != null ? normalizeAiBaseUrl(payload.baseUrl) : normalizeAiBaseUrl(cur.baseUrl),
     defaultModel: payload.defaultModel != null ? (String(payload.defaultModel).trim() || 'gpt-4o-mini') : (cur.defaultModel || 'gpt-4o-mini'),
     defaultImageModel: payload.defaultImageModel != null ? (String(payload.defaultImageModel).trim() || 'gpt-image-1') : (cur.defaultImageModel || 'gpt-image-1'),
+    refImageMode: payload.refImageMode != null ? normalizeRefImageMode(payload.refImageMode) : normalizeRefImageMode(cur.refImageMode),
     timeoutMs: payload.timeoutMs != null ? Math.max(5000, Math.min(180000, Number(payload.timeoutMs) || 30000)) : (cur.timeoutMs || 30000),
     availableModels: Array.isArray(payload.availableModels) ? payload.availableModels : (cur.availableModels || []),
     availableModelMeta: Array.isArray(payload.availableModelMeta) ? payload.availableModelMeta : (cur.availableModelMeta || []),

@@ -382,11 +382,12 @@
     getAiConfig: function () { return req('GET', '/api/ai-config'); },
     saveAiConfig: function (payload) { return req('PUT', '/api/ai-config', payload); },
     testAiConfig: function (payload) { return req('POST', '/api/ai-config/test', payload || {}); },
-    runAiScene: function (scene, prompt, context) {
-      return req('POST', '/api/ai/run', { scene: scene, prompt: prompt, context: context });
+    runAiScene: function (scene, prompt, context, referenceImages) {
+      return req('POST', '/api/ai/run', { scene: scene, prompt: prompt, context: context, referenceImages: referenceImages || [] });
     },
     recommendPlans: function (payload) { return req('POST', '/api/ai/recommend-plans', payload); },
     batchPair: function (payload) { return req('POST', '/api/ai/batch-pair', payload); },
+    generateOutfitImages: function (payload) { return req('POST', '/api/ai/generate-outfit-images', payload); },
     generateModel: function (payload) { return req('POST', '/api/ai/generate-model', payload); },
     // Woniugou
     getDictionaries: function () { return req('GET', '/api/woniugou/dictionaries'); },

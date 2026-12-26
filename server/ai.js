@@ -5,21 +5,232 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
+const IMAGE_DIR = path.join(ROOT_DIR, 'image');
 const GENERATED_DIR = path.join(ROOT_DIR, 'data', 'generated');
+const MAX_REF_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_GENERATED_IMAGE_BYTES = 20 * 1024 * 1024;
 
 function ensureGeneratedDir() {
   fs.mkdirSync(GENERATED_DIR, { recursive: true });
 }
 
-function saveBase64Image(b64Data, prefix = 'img') {
+function detectImageMime(buf, hintPath = '') {
+  if (Buffer.isBuffer(buf) && buf.length >= 12) {
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      return { mime: 'image/png', ext: 'png' };
+    }
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+      return { mime: 'image/jpeg', ext: 'jpg' };
+    }
+    if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+      return { mime: 'image/webp', ext: 'webp' };
+    }
+    const gifHdr = buf.subarray(0, 6).toString('ascii');
+    if (gifHdr === 'GIF87a' || gifHdr === 'GIF89a') {
+      return { mime: 'image/gif', ext: 'gif' };
+    }
+  }
+  const low = String(hintPath || '').toLowerCase();
+  if (/\.jpe?g(\?|$)/.test(low) || low.includes('image/jpeg') || low.includes('image/jpg')) return { mime: 'image/jpeg', ext: 'jpg' };
+  if (/\.webp(\?|$)/.test(low) || low.includes('image/webp')) return { mime: 'image/webp', ext: 'webp' };
+  if (/\.gif(\?|$)/.test(low) || low.includes('image/gif')) return { mime: 'image/gif', ext: 'gif' };
+  return { mime: 'image/png', ext: 'png' };
+}
+
+function saveImageBuffer(buf, prefix = 'img', hintMime = '') {
   ensureGeneratedDir();
-  const clean = String(b64Data || '').replace(/^data:image\/\w+;base64,/, '');
-  const buf = Buffer.from(clean, 'base64');
+  const info = detectImageMime(buf, hintMime);
   const hash = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12);
-  const filename = `${prefix}_${Date.now()}_${hash}.png`;
+  const filename = `${prefix}_${Date.now()}_${hash}.${info.ext}`;
   const fullPath = path.join(GENERATED_DIR, filename);
   fs.writeFileSync(fullPath, buf);
   return `/generated/${filename}`;
+}
+
+function saveBase64Image(b64Data, prefix = 'img') {
+  const raw = String(b64Data || '').trim();
+  const m = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s);
+  const hintMime = m ? m[1] : '';
+  const clean = m ? m[2] : raw.replace(/^data:image\/[^;]+;base64,/, '');
+  const buf = Buffer.from(clean, 'base64');
+  return saveImageBuffer(buf, prefix, hintMime);
+}
+
+async function persistGeneratedImageUrl(urlOrData, prefix = 'img') {
+  const raw = String(urlOrData || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('/generated/')) return raw;
+  if (/^data:image\//i.test(raw)) {
+    return saveBase64Image(raw, prefix);
+  }
+  if (/^https?:\/\//i.test(raw)) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 18000);
+    try {
+      const resp = await fetch(raw, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; gg-tj/1.0)' },
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const arrBuf = await resp.arrayBuffer();
+        const buf = Buffer.from(arrBuf);
+        if (buf.length > 64 && buf.length <= MAX_GENERATED_IMAGE_BYTES) {
+          const ct = resp.headers.get('content-type') || raw;
+          return saveImageBuffer(buf, prefix, ct);
+        }
+      }
+    } catch (e) {
+      clearTimeout(timer);
+    }
+    return raw;
+  }
+  return raw;
+}
+
+function isPresetOutfitLookPath(urlOrPath) {
+  const s = String(urlOrPath || '').trim().toLowerCase();
+  return /(?:^|\/)image\/outfits\//.test(s);
+}
+
+function resolveProductRefImageUrl(p, colorObj) {
+  if (colorObj && colorObj.image) return String(colorObj.image).trim();
+  if (!p) return '';
+  const skus = Array.isArray(p.productSkus) ? p.productSkus : [];
+  if (p.source === 'woniugou' && skus.length) {
+    const inStockSku = skus.find((s) => s && s.productImageUrl && Number(s.inventory) > 0);
+    if (inStockSku && inStockSku.productImageUrl) return String(inStockSku.productImageUrl).trim();
+    const anySku = skus.find((s) => s && s.productImageUrl);
+    if (anySku && anySku.productImageUrl) return String(anySku.productImageUrl).trim();
+  }
+  if (p.productImageUrl) return String(p.productImageUrl).trim();
+  if (Array.isArray(p.carouselImages) && p.carouselImages[0]) return String(p.carouselImages[0]).trim();
+  const anySku = skus.find((s) => s && s.productImageUrl);
+  return anySku ? String(anySku.productImageUrl).trim() : '';
+}
+
+async function loadReferenceImage(urlOrPath, label = '', index = 1) {
+  const raw = String(urlOrPath || '').trim();
+  if (!raw) return { ok: false, sourceUrl: '', label, error: '图片地址为空' };
+
+  try {
+    let buf = null;
+    let hint = raw;
+
+    if (/^data:(image\/[a-zA-Z0-9.+-]+);base64,/i.test(raw)) {
+      const m = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s);
+      hint = m ? m[1] : 'image/png';
+      buf = Buffer.from(m ? m[2] : '', 'base64');
+    } else if (/^(?:https?:)?\/\//i.test(raw)) {
+      const fetchUrl = raw.startsWith('//') ? `https:${raw}` : raw;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      try {
+        const resp = await fetch(fetchUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+          },
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        if (!resp.ok) {
+          return { ok: false, sourceUrl: raw, label, error: `下载参考图失败（HTTP ${resp.status}）` };
+        }
+        const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+        if (ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) {
+          return { ok: false, sourceUrl: raw, label, error: `参考图响应非图片类型（${ct.split(';')[0]}）` };
+        }
+        hint = ct || fetchUrl;
+        buf = Buffer.from(await resp.arrayBuffer());
+      } catch (err) {
+        clearTimeout(timer);
+        return { ok: false, sourceUrl: raw, label, error: err.name === 'AbortError' ? '下载参考图超时' : `下载参考图失败：${err.message}` };
+      }
+    } else {
+      let localPath = '';
+      if (raw.startsWith('/generated/')) {
+        const rel = decodeURIComponent(raw.slice('/generated/'.length));
+        const resolved = path.resolve(GENERATED_DIR, rel);
+        if (resolved.startsWith(GENERATED_DIR + path.sep) && fs.existsSync(resolved)) {
+          localPath = resolved;
+        }
+      } else {
+        const cleaned = decodeURIComponent(raw.split('?')[0].replace(/^(?:\.\.\/)+/, '').replace(/^\/+/, ''));
+        if (cleaned.startsWith('image/')) {
+          const resolved = path.resolve(IMAGE_DIR, cleaned.slice('image/'.length));
+          if (resolved.startsWith(IMAGE_DIR + path.sep) && fs.existsSync(resolved)) {
+            localPath = resolved;
+          }
+        }
+      }
+      if (!localPath) {
+        return { ok: false, sourceUrl: raw, label, error: `本地参考图不存在：${raw}` };
+      }
+      buf = fs.readFileSync(localPath);
+      hint = localPath;
+    }
+
+    if (!buf || buf.length < 32) {
+      return { ok: false, sourceUrl: raw, label, error: '参考图文件为空或已损坏' };
+    }
+    if (buf.length > MAX_REF_IMAGE_BYTES) {
+      return { ok: false, sourceUrl: raw, label, error: `参考图超过 ${Math.round(MAX_REF_IMAGE_BYTES / 1024 / 1024)}MB 上限` };
+    }
+    const info = detectImageMime(buf, hint);
+    const sha1 = crypto.createHash('sha1').update(buf).digest('hex');
+    const dataUrl = `data:${info.mime};base64,${buf.toString('base64')}`;
+    return {
+      ok: true,
+      buffer: buf,
+      mime: info.mime,
+      ext: info.ext,
+      filename: `ref_${index}.${info.ext}`,
+      dataUrl,
+      sha1,
+      sourceUrl: raw,
+      label: String(label || `商品参考图 ${index}`)
+    };
+  } catch (err) {
+    return { ok: false, sourceUrl: raw, label, error: err.message || '读取参考图失败' };
+  }
+}
+
+async function loadReferenceImages(refSpecs, maxCount = 6) {
+  const arr = (Array.isArray(refSpecs) ? refSpecs : [])
+    .map((item, idx) => {
+      if (typeof item === 'string') return { url: item.trim(), label: `参考图 ${idx + 1}` };
+      if (item && typeof item === 'object' && item.url) {
+        return { url: String(item.url).trim(), label: String(item.label || `参考图 ${idx + 1}`) };
+      }
+      return null;
+    })
+    .filter((x) => x && x.url);
+
+  const uniqueSpecs = [];
+  const seenUrl = new Set();
+  for (const s of arr) {
+    if (seenUrl.has(s.url)) continue;
+    seenUrl.add(s.url);
+    uniqueSpecs.push(s);
+    if (uniqueSpecs.length >= maxCount) break;
+  }
+
+  const results = await Promise.all(uniqueSpecs.map((s, idx) => loadReferenceImage(s.url, s.label, idx + 1)));
+  const loaded = [];
+  const failed = [];
+  const seenSha = new Set();
+  for (const r of results) {
+    if (r.ok) {
+      if (seenSha.has(r.sha1)) continue;
+      seenSha.add(r.sha1);
+      r.filename = `ref_${loaded.length + 1}.${r.ext}`;
+      loaded.push(r);
+    } else {
+      failed.push(r);
+    }
+  }
+  return { loaded, failed };
 }
 
 function shortColorLabel(val) {
@@ -134,6 +345,95 @@ function catOf(p) {
   return (p && p.catPath && p.catPath[0]) || '其他';
 }
 
+const UNISEX_RE = /情侶|情侣|男女同款|男女通用|男女款|男女皆宜|男女适用|男女適用|中性款?|通用款|unisex/i;
+const FEMALE_CAT_RE = /女裝|女装|女鞋|女包|女士|女款|女童|連衣裙|连衣裙|半身裙|短裙|長裙|长裙|高跟|淑女|women|ladies|female/i;
+const MALE_CAT_RE = /男裝|男装|男鞋|男包|男士|男款|男童|men'?s|male/i;
+const FEMALE_TITLE_RE = /女士|女款|女裝|女装|女鞋|女包|女生|少女|淑女|連衣裙|连衣裙|半身裙|百褶裙|A字裙|短裙|長裙|长裙|小香風|小香风|露臍|露脐|吊帶|吊带|女(?!友|伴|神节|神節)/i;
+const MALE_TITLE_RE = /男士|男款|男裝|男装|男鞋|男包|男生|紳士|绅士|型男|男(?!友|女)/i;
+
+function detectProductGender(p) {
+  if (!p) return 'unisex';
+  // 1. Structured Woniugou gender field (1 = male, 2 = female, 0 = unspecified/unisex)
+  if (p.gender === 1 || p.gender === '1' || p.gender === '男' || p.gender === 'male') return 'male';
+  if (p.gender === 2 || p.gender === '2' || p.gender === '女' || p.gender === 'female') return 'female';
+
+  // 2. Category path & organize
+  const catText = [
+    ...(Array.isArray(p.catPath) ? p.catPath : []),
+    p.organize || '',
+    p.categoryName || ''
+  ].join(' ');
+  if (UNISEX_RE.test(catText)) return 'unisex';
+  const catF = FEMALE_CAT_RE.test(catText);
+  const catM = MALE_CAT_RE.test(catText);
+  if (catF && !catM) return 'female';
+  if (catM && !catF) return 'male';
+
+  // 3. Title, originalTitle & keywords
+  const text = `${p.title || ''} ${p.originalTitle || ''} ${p.keywords || ''}`;
+  if (UNISEX_RE.test(text)) return 'unisex';
+  const titleF = FEMALE_TITLE_RE.test(text);
+  const titleM = MALE_TITLE_RE.test(text);
+  if (titleF && !titleM) return 'female';
+  if (titleM && !titleF) return 'male';
+  return 'unisex';
+}
+
+function genderLabelZh(g) {
+  if (g === 'female') return '女款';
+  if (g === 'male') return '男款';
+  return '中性通用';
+}
+
+function genderOutfitLabelZh(g) {
+  if (g === 'female') return '女装搭配';
+  if (g === 'male') return '男装搭配';
+  return '中性百搭';
+}
+
+function genderChar(g) {
+  if (g === 'female') return '女';
+  if (g === 'male') return '男';
+  return '中性';
+}
+
+function isGenderCompatible(g1, g2) {
+  if (!g1 || !g2 || g1 === 'unisex' || g2 === 'unisex') return true;
+  return g1 === g2;
+}
+
+function isOutfitGenderConsistent(items) {
+  let seen = null;
+  for (const p of (Array.isArray(items) ? items : [])) {
+    if (!p) continue;
+    const g = detectProductGender(p);
+    if (g === 'unisex') continue;
+    if (seen && seen !== g) return false;
+    seen = g;
+  }
+  return true;
+}
+
+function resolveOutfitGender(mainProduct, matchProducts) {
+  let maleCnt = 0;
+  let femaleCnt = 0;
+  const mainG = detectProductGender(mainProduct);
+  if (mainG === 'male') maleCnt++;
+  else if (mainG === 'female') femaleCnt++;
+  for (const p of (Array.isArray(matchProducts) ? matchProducts : [])) {
+    const g = detectProductGender(p);
+    if (g === 'male') maleCnt++;
+    else if (g === 'female') femaleCnt++;
+  }
+  if (femaleCnt > 0 && maleCnt === 0) return 'female';
+  if (maleCnt > 0 && femaleCnt === 0) return 'male';
+  if (femaleCnt > 0 && maleCnt > 0) {
+    if (mainG === 'female' || mainG === 'male') return mainG;
+    return femaleCnt >= maleCnt ? 'female' : 'male';
+  }
+  return 'unisex';
+}
+
 function extractJsonFromText(text) {
   const raw = String(text || '').trim();
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -198,7 +498,207 @@ async function callChatScene(cfg, sceneKey, prompt, systemPrompt) {
   }
 }
 
-async function callImageScene(cfg, sceneKey, prompt, prefix = 'ai') {
+function isChatImageModel(modelId) {
+  return /(?:gemini.*image|nano-banana|gpt-4o-image|chatgpt-4o-image|sora[_-]?image)/i.test(String(modelId || ''));
+}
+
+function isJsonRefImageModel(modelId) {
+  return /(?:seedream|jimeng|wanx|kolors|doubao.*image)/i.test(String(modelId || ''));
+}
+
+async function extractImageFromStandardJson(json, prefix) {
+  const candidates = [];
+  if (Array.isArray(json && json.data)) candidates.push(...json.data);
+  if (Array.isArray(json && json.images)) candidates.push(...json.images);
+  if (json && (json.b64_json || json.url || json.image)) candidates.push(json);
+  for (const item of candidates) {
+    if (!item) continue;
+    if (typeof item === 'string' && (/^data:image\//i.test(item) || /^https?:\/\//i.test(item))) {
+      return persistGeneratedImageUrl(item, prefix);
+    }
+    if (item.b64_json) return saveBase64Image(item.b64_json, prefix);
+    if (item.url) return persistGeneratedImageUrl(item.url, prefix);
+    if (typeof item.image === 'string' && item.image) return persistGeneratedImageUrl(item.image, prefix);
+  }
+  return '';
+}
+
+async function extractImageFromChatJson(json, prefix) {
+  const msg = json && json.choices && json.choices[0] && json.choices[0].message;
+  if (!msg) return '';
+
+  // 1. OpenRouter / NewAPI Gemini message.images array
+  if (Array.isArray(msg.images)) {
+    for (const im of msg.images) {
+      const u = (im && im.image_url && im.image_url.url) || (im && im.url) || (im && im.b64_json ? `data:image/png;base64,${im.b64_json}` : '') || (typeof im === 'string' ? im : '');
+      if (u) {
+        const saved = await persistGeneratedImageUrl(u, prefix);
+        if (saved) return saved;
+      }
+    }
+  }
+
+  // 2. Multimodal content parts array
+  const textParts = [];
+  if (Array.isArray(msg.content)) {
+    for (const part of msg.content) {
+      if (!part) continue;
+      if (part.type === 'image_url' && part.image_url && part.image_url.url) {
+        const saved = await persistGeneratedImageUrl(part.image_url.url, prefix);
+        if (saved) return saved;
+      }
+      if (part.inline_data && part.inline_data.data) {
+        const mime = part.inline_data.mime_type || 'image/png';
+        return saveBase64Image(`data:${mime};base64,${part.inline_data.data}`, prefix);
+      }
+      if (part.b64_json) return saveBase64Image(part.b64_json, prefix);
+      if (typeof part.text === 'string') textParts.push(part.text);
+    }
+  } else if (typeof msg.content === 'string') {
+    textParts.push(msg.content);
+  }
+
+  const fullText = textParts.join('\n');
+  if (!fullText) return '';
+
+  // 3. Inline base64 data URI in markdown or plain text
+  const dataUriMatch = fullText.match(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+/);
+  if (dataUriMatch) {
+    return saveBase64Image(dataUriMatch[0].replace(/\s+/g, ''), prefix);
+  }
+
+  // 4. Markdown image URL ![alt](https://...)
+  const mdUrlMatch = fullText.match(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/i);
+  if (mdUrlMatch && mdUrlMatch[1]) {
+    return persistGeneratedImageUrl(mdUrlMatch[1], prefix);
+  }
+
+  // 5. Bare image URL
+  const bareUrlMatch = fullText.match(/https?:\/\/[^\s"'<>)]+?\.(?:png|jpe?g|webp|gif)(?:\?[^\s"'<>)]*)?/i);
+  if (bareUrlMatch && bareUrlMatch[0]) {
+    return persistGeneratedImageUrl(bareUrlMatch[0], prefix);
+  }
+
+  return '';
+}
+
+async function fetchWithTimeout(url, opts, timeoutMs) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { ...opts, signal: ctrl.signal });
+    clearTimeout(timer);
+    return resp;
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
+  }
+}
+
+async function sendViaImagesEdits(cfg, model, prompt, loadedRefs, size, prefix, timeoutMs) {
+  const attempt = async (fieldName) => {
+    const form = new FormData();
+    form.append('model', model);
+    form.append('prompt', prompt);
+    form.append('n', '1');
+    if (size) form.append('size', size);
+    for (const ref of loadedRefs) {
+      form.append(fieldName, new Blob([ref.buffer], { type: ref.mime }), ref.filename);
+    }
+    const resp = await fetchWithTimeout(`${cfg.baseUrl}/images/edits`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cfg.apiKey}` },
+      body: form
+    }, timeoutMs);
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const msg = (json && json.error && (json.error.message || json.error)) || `HTTP ${resp.status}`;
+      return { ok: false, status: resp.status, error: String(msg) };
+    }
+    const imageUrl = await extractImageFromStandardJson(json, prefix);
+    if (!imageUrl) return { ok: false, status: resp.status, error: 'images/edits 未返回图片数据' };
+    return { ok: true, imageUrl, protocol: 'images/edits' };
+  };
+
+  const primaryField = loadedRefs.length > 1 ? 'image[]' : 'image';
+  const first = await attempt(primaryField);
+  if (first.ok) return first;
+  // Retry with repeated 'image' field for OneAPI/legacy proxies that reject 'image[]'
+  if (primaryField === 'image[]' && (first.status === 400 || first.status === 422)) {
+    const retry = await attempt('image');
+    if (retry.ok) return retry;
+    return retry;
+  }
+  return first;
+}
+
+async function sendViaChatMultimodal(cfg, model, prompt, loadedRefs, prefix, timeoutMs) {
+  const content = [{ type: 'text', text: prompt }];
+  for (const ref of loadedRefs) {
+    content.push({
+      type: 'image_url',
+      image_url: { url: ref.dataUrl }
+    });
+  }
+
+  const attempt = async (withModalities) => {
+    const body = {
+      model,
+      messages: [{ role: 'user', content }]
+    };
+    if (withModalities) body.modalities = ['image', 'text'];
+    const resp = await fetchWithTimeout(`${cfg.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }, timeoutMs);
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const msg = (json && json.error && (json.error.message || json.error)) || `HTTP ${resp.status}`;
+      return { ok: false, status: resp.status, error: String(msg) };
+    }
+    const imageUrl = await extractImageFromChatJson(json, prefix);
+    if (!imageUrl) {
+      return { ok: false, status: resp.status, error: 'chat/completions 返回内容不含图片' };
+    }
+    return { ok: true, imageUrl, protocol: 'chat/completions' };
+  };
+
+  const first = await attempt(true);
+  if (first.ok) return first;
+  if (first.status === 400 || first.status === 422) {
+    const retry = await attempt(false);
+    if (retry.ok) return retry;
+  }
+  return first;
+}
+
+async function sendViaGenerationsJson(cfg, model, prompt, loadedRefs, size, prefix, timeoutMs) {
+  const payload = { model, prompt, n: 1 };
+  if (size) payload.size = size;
+  if (loadedRefs && loadedRefs.length === 1) {
+    payload.image = loadedRefs[0].dataUrl;
+  } else if (loadedRefs && loadedRefs.length > 1) {
+    payload.image = loadedRefs.map((r) => r.dataUrl);
+  }
+  const resp = await fetchWithTimeout(`${cfg.baseUrl}/images/generations`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }, timeoutMs);
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const msg = (json && json.error && (json.error.message || json.error)) || `HTTP ${resp.status}`;
+    return { ok: false, status: resp.status, error: String(msg) };
+  }
+  const imageUrl = await extractImageFromStandardJson(json, prefix);
+  if (!imageUrl) {
+    return { ok: false, status: resp.status, error: 'images/generations 未返回图片数据' };
+  }
+  return { ok: true, imageUrl, protocol: loadedRefs && loadedRefs.length ? 'images/generations(ref)' : 'images/generations' };
+}
+
+async function callImageScene(cfg, sceneKey, prompt, prefix = 'ai', options = {}) {
   const scene = cfg && cfg.scenes && cfg.scenes[sceneKey];
   if (!cfg || !cfg.enabled || !cfg.apiKey || !scene || !scene.enabled) {
     return {
@@ -212,35 +712,119 @@ async function callImageScene(cfg, sceneKey, prompt, prefix = 'ai') {
     };
   }
   const t0 = Date.now();
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), Math.max(45000, cfg.timeoutMs || 45000));
+  const timeoutMs = Math.max(60000, Number(cfg.timeoutMs) || 60000);
+  const size = options.size || '1024x1024';
+  const rawRefSpecs = Array.isArray(options.referenceImages) ? options.referenceImages : [];
+  const wantsRefs = rawRefSpecs.length > 0;
+  const refMode = String(options.refMode || cfg.refImageMode || 'auto').toLowerCase();
+
   try {
-    const resp = await fetch(`${cfg.baseUrl}/images/generations`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: scene.model, prompt, n: 1, size: '1024x1024' }),
-      signal: ctrl.signal
-    });
-    clearTimeout(timer);
-    const latencyMs = Date.now() - t0;
-    const json = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const msg = (json && json.error && (json.error.message || json.error)) || `HTTP ${resp.status}`;
-      return { ok: false, mode: 'live', scene: sceneKey, model: scene.model, latencyMs, error: String(msg) };
+    let loadedRefs = [];
+    let failedRefs = [];
+    if (wantsRefs) {
+      const refRes = await loadReferenceImages(rawRefSpecs, 6);
+      loadedRefs = refRes.loaded;
+      failedRefs = refRes.failed;
+      if (!loadedRefs.length) {
+        const failMsg = failedRefs.map((f) => `${f.label || f.sourceUrl}: ${f.error}`).slice(0, 2).join('；');
+        return {
+          ok: false,
+          mode: 'live',
+          scene: sceneKey,
+          model: scene.model,
+          latencyMs: Date.now() - t0,
+          refCount: 0,
+          error: `未能加载任何商品参考图，已中止生图以避免与实拍商品不一致（${failMsg || '商品主图地址无效'}）`
+        };
+      }
     }
-    const first = json.data && json.data[0];
-    let imageUrl = '';
-    if (first && first.b64_json) {
-      imageUrl = saveBase64Image(first.b64_json, prefix);
-    } else if (first && first.url) {
-      imageUrl = first.url;
+
+    if (loadedRefs.length > 0) {
+      let order;
+      if (refMode === 'edits') order = ['edits'];
+      else if (refMode === 'chat') order = ['chat'];
+      else if (refMode === 'generations') order = ['generations'];
+      else if (isChatImageModel(scene.model)) order = ['chat', 'edits', 'generations'];
+      else if (isJsonRefImageModel(scene.model)) order = ['generations', 'edits', 'chat'];
+      else order = ['edits', 'generations', 'chat'];
+
+      const tried = [];
+      let lastError = '';
+      for (const proto of order) {
+        tried.push(proto === 'edits' ? 'images/edits' : (proto === 'chat' ? 'chat/completions' : 'images/generations(ref)'));
+        try {
+          const res = proto === 'edits'
+            ? await sendViaImagesEdits(cfg, scene.model, prompt, loadedRefs, size, prefix, timeoutMs)
+            : (proto === 'chat'
+              ? await sendViaChatMultimodal(cfg, scene.model, prompt, loadedRefs, prefix, timeoutMs)
+              : await sendViaGenerationsJson(cfg, scene.model, prompt, loadedRefs, size, prefix, timeoutMs));
+          if (res.ok && res.imageUrl) {
+            return {
+              ok: true,
+              mode: 'live',
+              scene: sceneKey,
+              model: scene.model,
+              latencyMs: Date.now() - t0,
+              imageUrl: res.imageUrl,
+              protocol: res.protocol,
+              refCount: loadedRefs.length,
+              failedRefCount: failedRefs.length,
+              refLabels: loadedRefs.map((r) => r.label)
+            };
+          }
+          lastError = res.error || '未返回图片';
+        } catch (err) {
+          lastError = err.name === 'AbortError' ? '生图请求超时' : (err.message || '网络异常');
+        }
+      }
+
+      return {
+        ok: false,
+        mode: 'live',
+        scene: sceneKey,
+        model: scene.model,
+        latencyMs: Date.now() - t0,
+        refCount: loadedRefs.length,
+        triedProtocols: tried,
+        error: `携带 ${loadedRefs.length} 张商品参考图生图失败（已尝试 ${tried.join(' → ')}）：${lastError}。请在 AI 中转站配置中选择支持参考图编辑/多模态生图的模型（如 gpt-image-1 / gemini-2.5-flash-image / doubao-seedream-4）`
+      };
     }
-    if (!imageUrl) {
-      return { ok: false, mode: 'live', scene: sceneKey, model: scene.model, latencyMs, error: '接口未返回图片数据' };
+
+    // Text-only image generation (used for scenes without product reference images, e.g. img_model_photo or scene test)
+    const textOrder = isChatImageModel(scene.model) ? ['chat', 'generations'] : ['generations', 'chat'];
+    let lastErr = '';
+    for (const proto of textOrder) {
+      try {
+        const res = proto === 'chat'
+          ? await sendViaChatMultimodal(cfg, scene.model, prompt, [], prefix, timeoutMs)
+          : await sendViaGenerationsJson(cfg, scene.model, prompt, [], size, prefix, timeoutMs);
+        if (res.ok && res.imageUrl) {
+          return {
+            ok: true,
+            mode: 'live',
+            scene: sceneKey,
+            model: scene.model,
+            latencyMs: Date.now() - t0,
+            imageUrl: res.imageUrl,
+            protocol: res.protocol,
+            refCount: 0
+          };
+        }
+        lastErr = res.error || '未返回图片';
+      } catch (err) {
+        lastErr = err.name === 'AbortError' ? '生图请求超时' : (err.message || '网络异常');
+      }
     }
-    return { ok: true, mode: 'live', scene: sceneKey, model: scene.model, latencyMs, imageUrl };
+    return {
+      ok: false,
+      mode: 'live',
+      scene: sceneKey,
+      model: scene.model,
+      latencyMs: Date.now() - t0,
+      refCount: 0,
+      error: lastErr || '生图失败'
+    };
   } catch (err) {
-    clearTimeout(timer);
     return {
       ok: false,
       mode: 'live',
@@ -268,17 +852,19 @@ function resolveLookUrl(outfitLooks, pids) {
 
 function computeRulePlans({ mainProduct, mainColor, candidates, style, rate, skipSoldOut, matchPrefSize, justSoldOut, sizePref, outfitLooks }) {
   const mainCat = catOf(mainProduct);
+  const mainGender = detectProductGender(mainProduct);
   const mc = mainColor || defaultColorOf(mainProduct);
   const mcName = mc ? mc.name : '';
 
-  const eligible = candidates.filter((p) => {
-    if (p.id === mainProduct.id) return false;
+  const genderMatched = candidates.filter((p) => p.id !== mainProduct.id && isGenderCompatible(mainGender, detectProductGender(p)));
+  const basePool = genderMatched.length >= 2 ? genderMatched : (genderMatched.length ? genderMatched : candidates.filter((p) => p.id !== mainProduct.id));
+  const eligible = basePool.filter((p) => {
     if (skipSoldOut && (justSoldOut.has(Number(p.id)) || totalStockOf(p) <= 0)) return false;
     if (matchPrefSize && !hasPrefSizeStock(p, sizePref)) return false;
     return true;
   });
 
-  const pool = eligible.length >= 2 ? eligible : candidates.filter((p) => p.id !== mainProduct.id);
+  const pool = eligible.length >= 2 ? eligible : basePool;
   const byCat = { '服裝': [], '運動鞋': [], '包袋': [], '其他': [] };
   for (const p of pool) {
     const c = catOf(p);
@@ -287,11 +873,11 @@ function computeRulePlans({ mainProduct, mainColor, candidates, style, rate, ski
 
   // Pick complementary combinations using real SQLite products, pricing, cost, and stock
   const slot1Pool = mainCat === '服裝'
-    ? (byCat['服裝'].length ? byCat['服裝'] : byCat['包袋'].concat(byCat['運動鞋']))
-    : (byCat['服裝'].length ? byCat['服裝'] : pool);
+    ? (byCat['服裝'].length >= 2 ? byCat['服裝'] : byCat['服裝'].concat(byCat['包袋'], byCat['運動鞋']))
+    : (byCat['服裝'].length ? byCat['服裝'].concat(pool) : pool);
   const slot2Pool = mainCat === '運動鞋'
-    ? (byCat['包袋'].concat(byCat['服裝']))
-    : (byCat['運動鞋'].length ? byCat['運動鞋'] : byCat['包袋'].concat(pool));
+    ? byCat['包袋'].concat(byCat['服裝'], pool)
+    : byCat['運動鞋'].concat(byCat['包袋'], pool);
 
   const styleLabels = {
     commute: { label: '百搭通勤', kw: /夹克|夾克|T恤|馬甲|马甲|西裝|西装|小白鞋|休閒|休闲|百搭/i },
@@ -306,6 +892,7 @@ function computeRulePlans({ mainProduct, mainColor, candidates, style, rate, ski
   for (const p1 of slot1Pool) {
     for (const p2 of slot2Pool) {
       if (p1.id === p2.id) continue;
+      if (!isOutfitGenderConsistent([mainProduct, p1, p2])) continue;
       const key = [mainProduct.id, p1.id, p2.id].sort((a, b) => a - b).join('_');
       if (seenKey.has(key)) continue;
       seenKey.add(key);
@@ -319,9 +906,16 @@ function computeRulePlans({ mainProduct, mainColor, candidates, style, rate, ski
       const marginPct = bundlePrice > 0 ? ((bundlePrice - costTotal) / bundlePrice) * 100 : 0;
 
       const textAll = `${mainProduct.title} ${p1.title} ${p2.title} ${p1.catPath.join(' ')} ${p2.catPath.join(' ')}`;
-      let score = 76;
-      if (catOf(p1) !== catOf(p2)) score += 6;
-      if (catOf(p1) !== mainCat || catOf(p2) !== mainCat) score += 4;
+      let score = 74;
+      const cat1 = catOf(p1);
+      const cat2 = catOf(p2);
+      if (cat1 !== cat2) score += 6;
+      if (cat1 !== mainCat || cat2 !== mainCat) score += 4;
+      if (cat1 === '服裝' && (cat2 === '運動鞋' || cat2 === '包袋')) score += 4;
+      if (mainGender !== 'unisex') {
+        if (detectProductGender(p1) === mainGender) score += 3;
+        if (detectProductGender(p2) === mainGender) score += 3;
+      }
       if (activeStyle.kw.test(textAll)) score += 8;
       if (totalStockOf(p1) > 20 && totalStockOf(p2) > 20) score += 3;
       if (style === 'margin') {
@@ -330,14 +924,16 @@ function computeRulePlans({ mainProduct, mainColor, candidates, style, rate, ski
         score = Math.min(98, Math.round(score + Math.min(5, Math.max(0, marginPct - 25) * 0.15)));
       }
 
+      const outfitGender = resolveOutfitGender(mainProduct, [p1, p2]);
       const look = resolveLookUrl(outfitLooks, [mainProduct.id, p1.id, p2.id]);
       const colorPair = [mc && mc.name, c1 && c1.name, c2 && c2.name].filter(Boolean).join(' + ');
       combos.push({
         id: `${mainProduct.id}_${mc ? mc.id + '_' : ''}${p1.id}_${p2.id}`,
         name: `${mcName ? mcName + ' · ' : ''}${p1.title.slice(0, 6)}×${p2.title.slice(0, 6)}套装`,
         score,
-        tags: [activeStyle.label, catOf(p1) !== catOf(p2) ? '跨品类互补' : '同系叠穿'],
-        reason: `后端按真实库存与成本计算：配色「${colorPair || '默认'}」，毛利率 ${marginPct.toFixed(1)}%，套装省 NT$${saving}。`,
+        tags: [genderOutfitLabelZh(outfitGender), activeStyle.label, catOf(p1) !== catOf(p2) ? '跨品类互补' : '同系叠穿'].slice(0, 3),
+        reason: `后端按${genderOutfitLabelZh(outfitGender)}、真实库存与成本计算：配色「${colorPair || '默认'}」，毛利率 ${marginPct.toFixed(1)}%，套装省 NT$${saving}。`,
+        outfitGender,
         mainPid: mainProduct.id,
         mainColor: mc,
         outerPid: p1.id,
@@ -367,19 +963,24 @@ async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, b
   const outfitLooks = (bundleCfg && bundleCfg.outfitLooks) || {};
   const effectiveRate = Number(rate) || (bundleCfg && bundleCfg.bundle && Number(bundleCfg.bundle.rate)) || 0.8;
   const mc = mainColor || defaultColorOf(mainProduct);
+  const mainGender = detectProductGender(mainProduct);
 
-  const candidates = allProducts.filter((p) => {
-    if (p.id === mainProduct.id) return false;
+  const genderCompatibleAll = allProducts.filter((p) => p.id !== mainProduct.id && isGenderCompatible(mainGender, detectProductGender(p)));
+  const candidates = genderCompatibleAll.filter((p) => {
     if (p.status != null && Number(p.status) !== 10 && Number(p.status) !== 1) return false;
     if (skipSoldOut && (justSoldOut.has(Number(p.id)) || totalStockOf(p) <= 0)) return false;
     if (matchPrefSize && !hasPrefSizeStock(p, sizePref)) return false;
     return true;
   });
 
+  const effectiveCandidates = candidates.length >= 2
+    ? candidates
+    : (genderCompatibleAll.length >= 2 ? genderCompatibleAll : allProducts.filter((p) => p.id !== mainProduct.id));
+
   const rulePlans = computeRulePlans({
     mainProduct,
     mainColor: mc,
-    candidates: candidates.length >= 2 ? candidates : allProducts.filter((p) => p.id !== mainProduct.id),
+    candidates: effectiveCandidates,
     style,
     rate: effectiveRate,
     skipSoldOut,
@@ -394,28 +995,29 @@ async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, b
       ok: true,
       mode: 'rule',
       notice: !aiConfig || !aiConfig.enabled
-        ? 'AI 中转站未启用，当前由后端规则引擎基于真实商品库存、SKU 颜色与成本计算生成'
+        ? 'AI 中转站未启用，当前由后端规则引擎基于男女装匹配、真实库存、SKU 颜色与成本计算生成'
         : (!aiConfig.scenes.create_plan.enabled ? '新建套装 AI 场景已关闭，当前由后端规则引擎计算生成' : '未配置 API Key，当前由后端规则引擎计算生成'),
       plans: rulePlans
     };
   }
 
-  const catalogLines = (candidates.length >= 2 ? candidates : allProducts.filter((p) => p.id !== mainProduct.id))
+  const catalogLines = effectiveCandidates
     .slice(0, 40)
     .map((p) => {
       const colors = colorOptionsOf(p).slice(0, 6).map((c) => `${c.name}(库存${c.stock})`).join('/');
-      return `- ID:${p.id} | 品类:${catOf(p)}/${(p.catPath || [])[2] || ''} | 标题:${p.title} | 售价:${sellPriceOf(p)} | 成本:${p.costTwd || 0} | 颜色:[${colors}]`;
+      return `- ID:${p.id} | 性别:${genderLabelZh(detectProductGender(p))} | 品类:${catOf(p)}/${(p.catPath || [])[2] || ''} | 标题:${p.title} | 售价:${sellPriceOf(p)} | 成本:${p.costTwd || 0} | 颜色:[${colors}]`;
     }).join('\n');
 
   const prompt = [
-    `主商品：ID:${mainProduct.id}，标题:${mainProduct.title}，主选颜色:${mc ? mc.name : '默认'}，品类:${catOf(mainProduct)}`,
+    `主商品：ID:${mainProduct.id}，性别:${genderLabelZh(mainGender)}，标题:${mainProduct.title}，主选颜色:${mc ? mc.name : '默认'}，品类:${catOf(mainProduct)}`,
     `风格目标：${style}，折扣率：${effectiveRate}，跳过售完：${skipSoldOut ? '是' : '否'}，匹配老客尺码：${matchPrefSize ? JSON.stringify(sizePref || {}) : '否'}`,
+    '性别约束（必须严格遵守）：严禁混搭男装/男款与女装/女款！男款主商品只能搭配男款或中性通用单品，女款主商品只能搭配女款或中性通用单品；中性通用主商品所选搭配单品之间也不得同时包含男款与女款。',
     `可选商品池：\n${catalogLines}`,
     '请从可选商品池中选择 2 件不同的互补商品，组成 3 套推荐套装方案。严格只输出 JSON 数组，不要输出任何额外解释：',
     '[{"name":"方案名","matchPids":[商品ID1,商品ID2],"matchColors":["颜色1","颜色2"],"tags":["标签1","标签2"],"score":95,"reason":"简短搭配理由"}]'
   ].join('\n\n');
 
-  const res = await callChatScene(aiConfig, 'create_plan', prompt, '你是电商服装穿搭顾问，只返回合法 JSON 数组，只能使用给定商品池中的真实 ID。');
+  const res = await callChatScene(aiConfig, 'create_plan', prompt, '你是电商服装穿搭顾问，只返回合法 JSON 数组，只能使用给定商品池中的真实 ID，严禁男装女装混搭。');
   if (!res.ok || res.mode !== 'live') {
     return {
       ok: true,
@@ -430,11 +1032,14 @@ async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, b
   const plans = [];
   if (Array.isArray(parsed)) {
     for (const item of parsed) {
-      const mIds = Array.isArray(item.matchPids) ? item.matchPids.map(Number).filter((id) => id !== mainProduct.id && byId.has(id)) : [];
+      const mIds = Array.isArray(item.matchPids)
+        ? item.matchPids.map(Number).filter((id) => id !== mainProduct.id && byId.has(id) && isGenderCompatible(mainGender, detectProductGender(byId.get(id))))
+        : [];
       const uniq = [...new Set(mIds)].slice(0, 2);
       if (uniq.length < 2) continue;
       const p1 = byId.get(uniq[0]);
       const p2 = byId.get(uniq[1]);
+      if (!isOutfitGenderConsistent([mainProduct, p1, p2])) continue;
       const cNames = Array.isArray(item.matchColors) ? item.matchColors : [];
       const c1 = (cNames[0] && colorOptionsOf(p1).find((o) => o.name.includes(cNames[0]))) || pickHarmoniousColor(p1, mc && mc.name) || defaultColorOf(p1);
       const c2 = (cNames[1] && colorOptionsOf(p2).find((o) => o.name.includes(cNames[1]))) || pickHarmoniousColor(p2, mc && mc.name) || defaultColorOf(p2);
@@ -444,13 +1049,15 @@ async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, b
       const bundlePrice = Math.round((listTotal * effectiveRate) / 10) * 10;
       const saving = Math.max(0, listTotal - bundlePrice);
       const marginPct = bundlePrice > 0 ? ((bundlePrice - costTotal) / bundlePrice) * 100 : 0;
+      const outfitGender = resolveOutfitGender(mainProduct, [p1, p2]);
       const look = resolveLookUrl(outfitLooks, [mainProduct.id, p1.id, p2.id]);
       plans.push({
         id: `${mainProduct.id}_${mc ? mc.id + '_' : ''}${p1.id}_${p2.id}`,
         name: String(item.name || `${mc ? mc.name + ' · ' : ''}${p1.title.slice(0, 6)}套装`).slice(0, 40),
         score: Math.max(60, Math.min(99, Number(item.score) || 90)),
-        tags: Array.isArray(item.tags) && item.tags.length ? item.tags.slice(0, 3).map(String) : ['AI 推荐'],
-        reason: String(item.reason || 'AI 根据品类与配色协调度推荐'),
+        tags: Array.isArray(item.tags) && item.tags.length ? item.tags.slice(0, 3).map(String) : [genderOutfitLabelZh(outfitGender), 'AI 推荐'],
+        reason: String(item.reason || 'AI 根据性别、品类与配色协调度推荐'),
+        outfitGender,
         mainPid: mainProduct.id,
         mainColor: mc,
         outerPid: p1.id,
@@ -475,7 +1082,7 @@ async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, b
     return {
       ok: true,
       mode: 'rule',
-      notice: `AI 返回内容无法匹配真实商品 ID（${res.model}），已降级为后端规则引擎计算`,
+      notice: `AI 返回内容无法匹配性别一致的真实商品 ID（${res.model}），已降级为后端规则引擎计算`,
       plans: rulePlans
     };
   }
@@ -489,19 +1096,34 @@ async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, b
   };
 }
 
-function pickModelForProduct(models, mainProduct) {
-  let active = (models || []).filter((m) => m.enabled);
-  if (!active.length) active = models || [];
-  if (!active.length) return null;
-  const title = (mainProduct && mainProduct.title) || '';
-  const wantFemale = /女|裙|淑女/.test(title);
-  const wantMale = /男/.test(title);
-  const matched = active.filter((m) => {
-    if (wantFemale) return m.gender === '女';
-    if (wantMale) return m.gender === '男';
-    return true;
-  });
-  return matched[0] || active[0];
+function pickModelForProduct(models, mainProduct, matchProducts = []) {
+  const allModels = Array.isArray(models) ? models : [];
+  const enabledModels = allModels.filter((m) => m && m.enabled);
+  const outfitGender = resolveOutfitGender(mainProduct, matchProducts);
+
+  if (outfitGender === 'female') {
+    const hitEnabled = enabledModels.find((m) => m.gender === '女');
+    if (hitEnabled) return hitEnabled;
+    const hitAny = allModels.find((m) => m && m.gender === '女');
+    if (hitAny) return hitAny;
+    const neutral = enabledModels.find((m) => m.gender === '中性') || allModels.find((m) => m && m.gender === '中性');
+    if (neutral) return { ...neutral, gender: '女' };
+    return { code: '', name: '女装默认模特', region: '台湾', gender: '女', ageGroup: '25-34岁', bodyType: '标准修身', photo: '' };
+  }
+  if (outfitGender === 'male') {
+    const hitEnabled = enabledModels.find((m) => m.gender === '男');
+    if (hitEnabled) return hitEnabled;
+    const hitAny = allModels.find((m) => m && m.gender === '男');
+    if (hitAny) return hitAny;
+    const neutral = enabledModels.find((m) => m.gender === '中性') || allModels.find((m) => m && m.gender === '中性');
+    if (neutral) return { ...neutral, gender: '男' };
+    return { code: '', name: '男装默认模特', region: '台湾', gender: '男', ageGroup: '25-34岁', bodyType: '标准修身', photo: '' };
+  }
+
+  // Unisex outfit: prefer unisex model if available, otherwise first enabled model
+  const neutralHit = enabledModels.find((m) => m.gender === '中性');
+  if (neutralHit) return neutralHit;
+  return enabledModels[0] || allModels[0] || null;
 }
 
 async function generateModelProfile({ aiConfig, input, existingModels }) {
@@ -615,12 +1237,22 @@ function colorHarmonyScore(mainColorName, matchColorName) {
 
 function scoreOutfitCandidate(mp, mainColor, matchPids, matchColors, byId, targetHasApparel) {
   const items = [mp].concat(matchPids.map((id) => byId.get(id)).filter(Boolean));
+  if (!isOutfitGenderConsistent(items)) return -999;
   const cats = new Set(items.map((p) => catOf(p)));
   let score = 0;
 
   // Cross-category coordination carries the highest weight
   if (cats.size >= 3) score += 60;
   else if (cats.size === 2) score += 32;
+
+  // Reward coherent gendered styling (e.g. menswear + men's shoes, womenswear + women's bag)
+  const mainG = detectProductGender(mp);
+  if (mainG !== 'unisex') {
+    for (const mpid of matchPids) {
+      const pObj = byId.get(mpid);
+      if (pObj && detectProductGender(pObj) === mainG) score += 6;
+    }
+  }
 
   // Prefer apparel as the hero piece when present in the target scope
   const mainCat = catOf(mp);
@@ -654,14 +1286,18 @@ function scoreOutfitCandidate(mp, mainColor, matchPids, matchColors, byId, targe
   return score;
 }
 
-function buildCandidateMatchCombos(candidateIds, mainCat, byId, limit = 24) {
-  const diffCat = candidateIds.filter((id) => catOf(byId.get(id)) !== mainCat);
-  const sameCat = candidateIds.filter((id) => catOf(byId.get(id)) === mainCat);
+function buildCandidateMatchCombos(candidateIds, mainCat, byId, limit = 24, mainProduct = null) {
+  const mainGender = mainProduct ? detectProductGender(mainProduct) : 'unisex';
+  const genderPool = candidateIds.filter((id) => isGenderCompatible(mainGender, detectProductGender(byId.get(id))));
+  const diffCat = genderPool.filter((id) => catOf(byId.get(id)) !== mainCat);
+  const sameCat = genderPool.filter((id) => catOf(byId.get(id)) === mainCat);
   const ordered = diffCat.concat(sameCat);
   const combos = [];
   const seen = new Set();
   const pushCombo = (arr) => {
     if (!arr.length || combos.length >= limit) return;
+    const outfitItems = (mainProduct ? [mainProduct] : []).concat(arr.map((id) => byId.get(id)).filter(Boolean));
+    if (!isOutfitGenderConsistent(outfitItems)) return;
     const key = arr.slice().sort((a, b) => a - b).join('_');
     if (seen.has(key)) return;
     seen.add(key);
@@ -685,6 +1321,12 @@ function buildCandidateMatchCombos(candidateIds, mainCat, byId, limit = 24) {
   for (let i = 0; i < sameCat.length && combos.length < limit; i++) {
     for (let j = i + 1; j < sameCat.length && combos.length < limit; j++) {
       pushCombo([sameCat[i], sameCat[j]]);
+    }
+  }
+  // If 2-item gender-consistent combos couldn't be formed, allow 1-item gender-consistent pairings
+  if (!combos.length && ordered.length) {
+    for (let i = 0; i < ordered.length && combos.length < limit; i++) {
+      pushCombo([ordered[i]]);
     }
   }
   return combos;
@@ -726,7 +1368,7 @@ function buildBestScoredCandidates({ targets, candidateIdsFor, byId }) {
     const allMainColors = colorOptionsOf(mp);
     const inStockMainColors = allMainColors.filter((o) => o.stock > 0);
     const mainColorPool = inStockMainColors.length ? inStockMainColors : (allMainColors.length ? allMainColors : [null]);
-    const combos = buildCandidateMatchCombos(candidateIds, cat, byId, 24);
+    const combos = buildCandidateMatchCombos(candidateIds, cat, byId, 24, mp);
     const primaryColor = mainColorPool[0];
 
     for (const combo of combos) {
@@ -802,6 +1444,193 @@ function selectBestOutfits(baseCandidates, colorVariantCandidates, neededCount, 
   return picked;
 }
 
+function collectOutfitReferenceImages(mainProduct, mainColor, matchProducts, matchColors) {
+  const entries = [];
+  const list = [
+    { role: 'Main Product', roleZh: '主商品', product: mainProduct, color: mainColor }
+  ];
+  (Array.isArray(matchProducts) ? matchProducts : []).forEach((p, idx) => {
+    if (!p) return;
+    list.push({
+      role: `Matching Item ${idx + 1}`,
+      roleZh: `搭配单品 ${idx + 1}`,
+      product: p,
+      color: (matchColors && matchColors[p.id]) || defaultColorOf(p)
+    });
+  });
+
+  for (const item of list) {
+    if (!item.product) continue;
+    const url = resolveProductRefImageUrl(item.product, item.color);
+    const colorName = item.color && item.color.name ? item.color.name : '';
+    const cat = catOf(item.product);
+    const label = `${item.roleZh} #${item.product.id} (${cat}${colorName ? ' · ' + colorName : ''}) ${item.product.title}`;
+    const enLabel = `${item.role} [${cat}${colorName ? ', ' + colorName : ''}]: ${item.product.title}`;
+    if (url) {
+      entries.push({ url, label, enLabel, pid: item.product.id });
+    }
+  }
+  return entries;
+}
+
+function buildFlatlayReferencePrompt(productRefs) {
+  const refLines = productRefs
+    .map((r, i) => `- Reference Image ${i + 1}: ${r.enLabel}`)
+    .join('\n');
+  return [
+    'Create a clean, photorealistic e-commerce flatlay outfit photograph on a pure white studio background using ONLY the exact products shown in the uploaded reference images:',
+    refLines,
+    'STRICT PRODUCT FIDELITY RULES:',
+    '1. Reproduce every single item from Reference Images 1..' + productRefs.length + ' with 100% visual consistency — preserve each item\'s exact silhouette, garment cut, color tone, print/pattern, logos, zippers, buttons, pockets, shoe upper/sole structure, and bag hardware.',
+    '2. Do NOT substitute, redesign, recolor, or hallucinate different garments, shoes, or accessories.',
+    '3. Arrange all reference items neatly together as a cohesive styled flatlay outfit set with balanced composition, soft natural studio lighting, crisp shadows, no human body, no text, no watermark.'
+  ].join('\n');
+}
+
+function buildModelLookReferencePrompt(productRefs, modelProfile, hasModelPortraitRef, outfitGender = 'unisex') {
+  const refLines = productRefs
+    .map((r, i) => `- Reference Image ${i + 1}: ${r.enLabel}`)
+    .join('\n');
+  const effectiveGender = outfitGender === 'female'
+    ? 'female'
+    : (outfitGender === 'male'
+      ? 'male'
+      : (modelProfile && modelProfile.gender === '女'
+        ? 'female'
+        : (modelProfile && modelProfile.gender === '男' ? 'male' : 'stylish East Asian')));
+  const genderWord = effectiveGender === 'female' ? 'female' : (effectiveGender === 'male' ? 'male' : 'East Asian');
+  const genderRule = effectiveGender === 'female'
+    ? 'GENDER & FIT REQUIREMENT: This is a WOMENSWEAR outfit. The model MUST be a female fashion model (woman) with natural feminine proportions and womenswear styling.'
+    : (effectiveGender === 'male'
+      ? 'GENDER & FIT REQUIREMENT: This is a MENSWEAR outfit. The model MUST be a male fashion model (man) with natural masculine proportions and menswear styling.'
+      : 'GENDER & FIT REQUIREMENT: Style naturally as a coordinated unisex athletic-casual outfit.');
+  const modelDesc = modelProfile
+    ? `${modelProfile.region || 'East Asian'} ${genderWord} fashion model, age ${modelProfile.ageGroup || '25-34'}, ${modelProfile.bodyType || 'well-proportioned build'}`
+    : `East Asian ${genderWord} fashion model`;
+  const modelRefNote = hasModelPortraitRef
+    ? `- Reference Image ${productRefs.length + 1}: Model identity reference ONLY (preserve face, hairstyle, and build; completely replace whatever clothes are in this image with the exact items from Reference Images 1..${productRefs.length}).`
+    : '';
+  return [
+    `Create a full-body studio fashion lookbook photograph of ${modelDesc} wearing the complete coordinated outfit composed of the EXACT products shown in the uploaded reference images:`,
+    refLines,
+    modelRefNote,
+    genderRule,
+    'STRICT PRODUCT FIDELITY RULES:',
+    '1. The model MUST wear the exact garments, shoes, and bag from Reference Images 1..' + productRefs.length + ' — faithfully preserve every item\'s exact design, cut, color, material texture, logos, patterns, seams, collars, cuffs, and shoe soles.',
+    '2. Do NOT replace any reference product with generic lookalikes or alter its color/details.',
+    '3. Full-body standing shot head-to-toe showing every paired item clearly (including shoes/bag if included), clean light neutral studio background, natural editorial daylight, sharp focus, no text, no watermark.'
+  ].filter(Boolean).join('\n');
+}
+
+async function generateOutfitImages({ aiConfig, mainProduct, mainColor, matchProducts, matchColors, modelProfile, imageMode, imgSuffix = '', labelPrefix = '' }) {
+  const imgMode = (imageMode === 'flatlay' || imageMode === 'model') ? imageMode : 'both';
+  const genImages = imgMode === 'both' ? ['flatlay', 'model'] : [imgMode];
+  const hasRelayAuth = Boolean(aiConfig && aiConfig.enabled && aiConfig.apiKey);
+  const wantFlatlay = genImages.includes('flatlay') && aiConfig && aiConfig.scenes && aiConfig.scenes.img_flatlay && aiConfig.scenes.img_flatlay.enabled;
+  const wantModelLook = genImages.includes('model') && aiConfig && aiConfig.scenes && aiConfig.scenes.img_model_look && aiConfig.scenes.img_model_look.enabled;
+
+  const outfitGender = resolveOutfitGender(mainProduct, matchProducts);
+  const outfitGenderLabel = genderOutfitLabelZh(outfitGender);
+  const modelGenderChar = outfitGender === 'female' ? '女' : (outfitGender === 'male' ? '男' : ((modelProfile && modelProfile.gender) || '中性'));
+  const productRefs = collectOutfitReferenceImages(mainProduct, mainColor, matchProducts, matchColors);
+  const notes = [];
+  const warnings = [];
+  const protocols = [];
+  let flatlayUrl = '';
+  let modelLookUrl = '';
+  let generatedFlatlay = false;
+  let generatedModelLook = false;
+  let maxRefCount = 0;
+
+  if (!hasRelayAuth) {
+    return {
+      ok: false,
+      mode: 'rule',
+      outfitGender,
+      outfitGenderLabel,
+      flatlayUrl,
+      modelLookUrl,
+      generatedFlatlay,
+      generatedModelLook,
+      refCount: productRefs.length,
+      protocols,
+      notes,
+      warnings: ['AI 中转站未启用或未配置 API Key，无法调用参考图生图']
+    };
+  }
+
+  if (wantFlatlay) {
+    const prompt = buildFlatlayReferencePrompt(productRefs);
+    const imgRes = await callImageScene(
+      aiConfig,
+      'img_flatlay',
+      prompt,
+      `flatlay_${mainProduct.id}${imgSuffix}`,
+      { referenceImages: productRefs }
+    );
+    if (imgRes.ok && imgRes.imageUrl) {
+      flatlayUrl = imgRes.imageUrl;
+      generatedFlatlay = true;
+      maxRefCount = Math.max(maxRefCount, imgRes.refCount || 0);
+      if (imgRes.protocol) protocols.push(`摆拍:${imgRes.protocol}`);
+      notes.push(`已上传 ${imgRes.refCount || productRefs.length} 张商品参考图生成AI摆拍图${imgRes.protocol ? '（' + imgRes.protocol + '）' : ''}`);
+    } else {
+      warnings.push(`${labelPrefix}摆拍图生成失败：${imgRes.error || '未知错误'}`);
+    }
+  }
+
+  if (wantModelLook) {
+    // Only pass model photo as identity reference if it is a dedicated portrait (not an old preset outfit look) AND its gender does not conflict with the outfit's gender
+    const modelGenderConflict =
+      (outfitGender === 'female' && modelProfile && modelProfile.gender === '男') ||
+      (outfitGender === 'male' && modelProfile && modelProfile.gender === '女');
+    const modelPhotoUrl = (!modelGenderConflict && modelProfile && modelProfile.photo && !isPresetOutfitLookPath(modelProfile.photo))
+      ? String(modelProfile.photo).trim()
+      : '';
+    const lookRefs = productRefs.slice();
+    let hasModelRef = false;
+    if (modelPhotoUrl && !lookRefs.some((r) => r.url === modelPhotoUrl)) {
+      lookRefs.push({ url: modelPhotoUrl, label: `模特形象参考 · ${modelProfile.name || modelProfile.code || '模特'}` });
+      hasModelRef = true;
+    }
+    const effectiveModelProfile = modelGenderConflict ? null : modelProfile;
+    const prompt = buildModelLookReferencePrompt(productRefs, effectiveModelProfile, hasModelRef, outfitGender);
+    const imgRes = await callImageScene(
+      aiConfig,
+      'img_model_look',
+      prompt,
+      `look_${mainProduct.id}${imgSuffix}`,
+      { referenceImages: lookRefs }
+    );
+    if (imgRes.ok && imgRes.imageUrl) {
+      modelLookUrl = imgRes.imageUrl;
+      generatedModelLook = true;
+      maxRefCount = Math.max(maxRefCount, imgRes.refCount || 0);
+      if (imgRes.protocol) protocols.push(`模特(${modelGenderChar}):${imgRes.protocol}`);
+      notes.push(`已上传 ${imgRes.refCount || lookRefs.length} 张参考图生成${outfitGenderLabel}${modelGenderChar}模上身图${imgRes.protocol ? '（' + imgRes.protocol + '）' : ''}`);
+    } else {
+      warnings.push(`${labelPrefix}模特图生成失败：${imgRes.error || '未知错误'}`);
+    }
+  }
+
+  const anyLiveImage = generatedFlatlay || generatedModelLook;
+  return {
+    ok: anyLiveImage,
+    mode: anyLiveImage ? 'live' : 'rule',
+    outfitGender,
+    outfitGenderLabel,
+    flatlayUrl,
+    modelLookUrl,
+    generatedFlatlay,
+    generatedModelLook,
+    refCount: maxRefCount || productRefs.length,
+    refLabels: productRefs.map((r) => r.label),
+    protocols,
+    notes,
+    warnings
+  };
+}
+
 async function batchPairProducts({ aiConfig, targets, scope, listPids, allProducts, extLibPids, models, bundleCfg, imageMode, totalCount, countPerProduct, nextCodeFn }) {
   const byId = new Map(allProducts.map((p) => [Number(p.id), p]));
   const outfitLooks = (bundleCfg && bundleCfg.outfitLooks) || {};
@@ -812,17 +1641,23 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
   const rawTotal = totalCount != null ? Number(totalCount) : (countPerProduct != null ? targets.length * Math.max(1, Number(countPerProduct)) : 3);
   const targetTotal = Math.max(1, Math.min(MAX_TOTAL_BATCH_PAIRS, Math.floor(rawTotal || 3)));
 
-  const useLiveChat = Boolean(aiConfig && aiConfig.enabled && aiConfig.apiKey && aiConfig.scenes.batch_pair && aiConfig.scenes.batch_pair.enabled);
-  const useLiveFlatlay = useLiveChat && genImages.includes('flatlay') && aiConfig.scenes.img_flatlay && aiConfig.scenes.img_flatlay.enabled;
-  const useLiveModelLook = useLiveChat && genImages.includes('model') && aiConfig.scenes.img_model_look && aiConfig.scenes.img_model_look.enabled;
+  const hasRelayAuth = Boolean(aiConfig && aiConfig.enabled && aiConfig.apiKey);
+  const useLiveChat = hasRelayAuth && Boolean(aiConfig.scenes.batch_pair && aiConfig.scenes.batch_pair.enabled);
+  const useLiveFlatlay = hasRelayAuth && genImages.includes('flatlay') && Boolean(aiConfig.scenes.img_flatlay && aiConfig.scenes.img_flatlay.enabled);
+  const useLiveModelLook = hasRelayAuth && genImages.includes('model') && Boolean(aiConfig.scenes.img_model_look && aiConfig.scenes.img_model_look.enabled);
 
   const targetById = new Map(targets.map((p) => [Number(p.id), p]));
   const candidateIdsFor = (mainPid) => {
+    const mainProd = byId.get(mainPid);
+    const mainGender = detectProductGender(mainProd);
+    let rawIds;
     if (scope === 'list') {
-      return (listPids || []).map(Number).filter((id) => id !== mainPid && byId.has(id));
+      rawIds = (listPids || []).map(Number).filter((id) => id !== mainPid && byId.has(id));
+    } else {
+      const extPool = (extLibPids || []).map(Number).filter((id) => id !== mainPid && byId.has(id));
+      rawIds = extPool.length ? extPool : allProducts.map((p) => Number(p.id)).filter((id) => id !== mainPid);
     }
-    const extPool = (extLibPids || []).map(Number).filter((id) => id !== mainPid && byId.has(id));
-    return extPool.length ? extPool : allProducts.map((p) => Number(p.id)).filter((id) => id !== mainPid);
+    return rawIds.filter((id) => isGenderCompatible(mainGender, detectProductGender(byId.get(id))));
   };
 
   const warnings = [];
@@ -832,27 +1667,29 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
   const itemUsed = {};
   const selectedPlans = [];
   let anyLiveChat = false;
+  let anyLiveImage = false;
 
   if (useLiveChat) {
     const mainPoolDesc = targets.slice(0, 30).map((pObj) => {
       const colors = colorOptionsOf(pObj).slice(0, 6).map((c) => `${c.name}(库存${c.stock})`).join('/');
-      return `- ID:${pObj.id} | 品类:${catOf(pObj)} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 颜色:[${colors}]`;
+      return `- ID:${pObj.id} | 性别:${genderLabelZh(detectProductGender(pObj))} | 品类:${catOf(pObj)} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 颜色:[${colors}]`;
     }).join('\n');
     const matchPoolSet = new Set();
     targets.forEach((mp) => candidateIdsFor(Number(mp.id)).forEach((id) => matchPoolSet.add(id)));
     const matchPoolDesc = Array.from(matchPoolSet).slice(0, 30).map((id) => {
       const pObj = byId.get(id);
       const colors = colorOptionsOf(pObj).slice(0, 6).map((c) => `${c.name}(库存${c.stock})`).join('/');
-      return `- ID:${id} | 品类:${catOf(pObj)} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 颜色:[${colors}]`;
+      return `- ID:${id} | 性别:${genderLabelZh(detectProductGender(pObj))} | 品类:${catOf(pObj)} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 颜色:[${colors}]`;
     }).join('\n');
     const prompt = [
-      `请你从以下商品范围中，按搭配效果最优（跨品类协调、色彩和谐、库存充足、尽量分散不重复）原则，精选并排序出恰好 ${targetTotal} 套搭配方案。`,
+      `请你从以下商品范围中，按搭配效果最优（性别严格一致、跨品类协调、色彩和谐、库存充足、尽量分散不重复）原则，精选并排序出恰好 ${targetTotal} 套搭配方案。`,
+      '性别硬性约束：严格区分男装/男款与女装/女款，严禁在同一套中混搭男款与女款！男款主商品只能搭配男款或中性通用单品，女款主商品只能搭配女款或中性通用单品；中性通用主商品所选的搭配单品之间也不得同时出现男款和女款。',
       `可选主商品池（共 ${targets.length} 款）：\n${mainPoolDesc}`,
       `候选搭配单品池（${scope === 'extended' ? '扩展搭配库' : '当前列表'}）：\n${matchPoolDesc}`,
       '严格只返回 JSON 对象（每套包含 1 个主商品与 1~2 件不同的搭配品）：',
       '{"plans":[{"mainPid":主ID,"mainColor":"主色","matchPids":[ID1,ID2],"matchColors":["色1","色2"],"name":"套装名(12字内)","styleLabel":"风格标签","reason":"简短理由"}]}'
     ].join('\n\n');
-    const chatRes = await callChatScene(aiConfig, 'batch_pair', prompt, '你是电商服装搭配专家，只能选择给定商品池中的真实 ID，只输出合法 JSON 对象。');
+    const chatRes = await callChatScene(aiConfig, 'batch_pair', prompt, '你是电商服装搭配专家，只能选择给定商品池中的真实 ID，严禁男装女装混搭，只输出合法 JSON 对象。');
     if (chatRes.ok && chatRes.mode === 'live') {
       const parsed = extractJsonFromText(chatRes.content);
       const rawPlans = parsed && Array.isArray(parsed.plans) ? parsed.plans : [];
@@ -866,6 +1703,7 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
           ? [...new Set(pl.matchPids.map(Number).filter((id) => id !== mpid && allowedMatch.has(id) && byId.has(id)))].slice(0, 2)
           : [];
         if (!validMatchIds.length) continue;
+        if (!isOutfitGenderConsistent([mp].concat(validMatchIds.map((id) => byId.get(id))))) continue;
         const mOpts = colorOptionsOf(mp);
         const mainColor = (pl.mainColor ? mOpts.find((o) => o.name.includes(pl.mainColor)) : null) || defaultColorOf(mp);
         const matchColors = {};
@@ -896,7 +1734,7 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
         });
       }
       if (selectedPlans.length < targetTotal) {
-        warnings.push(`AI 实时返回 ${selectedPlans.length} 套有效不重复方案，其余 ${targetTotal - selectedPlans.length} 套已由规则引擎优选补齐`);
+        warnings.push(`AI 实时返回 ${selectedPlans.length} 套性别一致的有效不重复方案，其余 ${targetTotal - selectedPlans.length} 套已由规则引擎优选补齐`);
       }
     } else {
       warnings.push(`AI 对话失败（${chatRes.error || chatRes.message}），已降级为规则引擎全局优选`);
@@ -924,66 +1762,56 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
         aiMode: 'rule',
         pairName: '',
         styleLabel: '',
-        aiNote: '后端规则引擎按跨品类、色彩和谐与库存优选搭配'
+        aiNote: '后端规则引擎按男女装匹配、跨品类、色彩和谐与库存优选搭配'
       });
     }
     if (selectedPlans.length < targetTotal) {
-      warnings.push(`当前商品范围可用不重复组合已达上限，实际生成 ${selectedPlans.length}/${targetTotal} 套`);
+      warnings.push(`当前商品范围性别一致且不重复的组合已达上限，实际生成 ${selectedPlans.length}/${targetTotal} 套`);
     }
   }
 
   const created = [];
   for (let idx = 0; idx < selectedPlans.length; idx++) {
     const plan = selectedPlans[idx];
-    const { mainPid, mp, mainColor, matchPids, matchColors, aiMode, pairName, styleLabel } = plan;
+    const { mainPid, mp, mainColor, matchPids, matchColors, pairName, styleLabel } = plan;
+    let aiMode = plan.aiMode;
     let aiNote = plan.aiNote;
-    const mod = pickModelForProduct(models, mp);
+    const matchProducts = matchPids.map((id) => byId.get(id)).filter(Boolean);
+    const outfitGender = resolveOutfitGender(mp, matchProducts);
+    const outfitGenderLbl = genderOutfitLabelZh(outfitGender);
+    const mod = pickModelForProduct(models, mp, matchProducts);
     const look = resolveLookUrl(outfitLooks, [mainPid].concat(matchPids));
-    let flatlayUrl = (mainColor && mainColor.image) || mp.productImageUrl || '';
+    let flatlayUrl = resolveProductRefImageUrl(mp, mainColor);
     let modelLookUrl = (mod && mod.photo) ? mod.photo : look.url;
-    const imgNotes = [];
     const imgSuffix = selectedPlans.length > 1 ? `_s${idx + 1}` : '';
 
-    if (useLiveFlatlay) {
-      const itemsText = [mp].concat(matchPids.map((id) => byId.get(id))).map((pObj, k) => {
-        const cObj = k === 0 ? mainColor : matchColors[pObj.id];
-        return `${cObj ? cObj.name + ' ' : ''}${pObj.title}`;
-      }).join(', ');
-      const imgRes = await callImageScene(
+    if (useLiveFlatlay || useLiveModelLook) {
+      const genRes = await generateOutfitImages({
         aiConfig,
-        'img_flatlay',
-        `Clean minimalist e-commerce flatlay photography of an athletic casual outfit set on pure white studio background: ${itemsText}. Crisp lighting, no text, no watermark.`,
-        `flatlay_${mainPid}${imgSuffix}`
-      );
-      if (imgRes.ok && imgRes.imageUrl) {
-        flatlayUrl = imgRes.imageUrl;
-        imgNotes.push('已生成AI摆拍图');
-      } else {
-        warnings.push(`第 ${idx + 1} 套（#${mainPid}）摆拍图生成失败：${imgRes.error || '未知错误'}`);
+        mainProduct: mp,
+        mainColor,
+        matchProducts,
+        matchColors,
+        modelProfile: mod,
+        imageMode: imgMode,
+        imgSuffix,
+        labelPrefix: `第 ${idx + 1} 套（#${mainPid}）`
+      });
+      if (genRes.generatedFlatlay && genRes.flatlayUrl) {
+        flatlayUrl = genRes.flatlayUrl;
+        anyLiveImage = true;
       }
+      if (genRes.generatedModelLook && genRes.modelLookUrl) {
+        modelLookUrl = genRes.modelLookUrl;
+        anyLiveImage = true;
+      }
+      if (genRes.generatedFlatlay || genRes.generatedModelLook) {
+        aiMode = 'live';
+      }
+      if (genRes.notes.length) aiNote += ` · ${genRes.notes.join(' / ')}`;
+      if (genRes.warnings.length) warnings.push(...genRes.warnings);
     }
 
-    if (useLiveModelLook) {
-      const itemsText = [mp].concat(matchPids.map((id) => byId.get(id))).map((pObj, k) => {
-        const cObj = k === 0 ? mainColor : matchColors[pObj.id];
-        return `${cObj ? cObj.name + ' ' : ''}${pObj.title}`;
-      }).join(', ');
-      const modelDesc = mod ? `${mod.region} ${mod.gender === '女' ? 'female' : 'male'} model, ${mod.ageGroup}, ${mod.bodyType}` : 'East Asian fashion model';
-      const imgRes = await callImageScene(
-        aiConfig,
-        'img_model_look',
-        `Full-body studio lookbook photo of ${modelDesc}, wearing complete coordinated outfit: ${itemsText}. Clean neutral background, natural daylight, editorial e-commerce style.`,
-        `look_${mainPid}${imgSuffix}`
-      );
-      if (imgRes.ok && imgRes.imageUrl) {
-        modelLookUrl = imgRes.imageUrl;
-        imgNotes.push('已生成AI模特图');
-      } else {
-        warnings.push(`第 ${idx + 1} 套（#${mainPid}）模特图生成失败：${imgRes.error || '未知错误'}`);
-      }
-    }
-
-    if (imgNotes.length) aiNote += ` · ${imgNotes.join(' / ')}`;
     const colorLabel = (mainColor ? mainColor.name : '') + (matchPids.length ? ' × ' + matchPids.map((id) => (matchColors[id] ? matchColors[id].name : '')).filter(Boolean).join('/') : '');
     const defaultName = `${mp.title.slice(0, 8)}${mainColor ? '·' + mainColor.name : ''} ${aiMode === 'live' ? 'AI优选' : '优选搭配'}`;
     created.push({
@@ -1001,8 +1829,8 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
       genImages,
       flatlayUrl,
       modelLookUrl,
-      matchedModel: mod ? { code: mod.code, name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
-      styleLabel: styleLabel || ((scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色')),
+      matchedModel: mod ? { code: mod.code || '', name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
+      styleLabel: styleLabel || (`${outfitGenderLbl} · ` + (scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色')),
       enabled: true,
       isLive: false,
       isMock: mp.isMock !== false && aiMode !== 'live',
@@ -1011,17 +1839,18 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
     });
   }
 
+  const anyLive = anyLiveChat || anyLiveImage;
   return {
     ok: true,
-    mode: anyLiveChat ? 'live' : 'rule',
+    mode: anyLive ? 'live' : 'rule',
     totalCount: targetTotal,
     created,
     warnings,
-    notice: anyLiveChat
+    notice: anyLive
       ? ''
-      : (!useLiveChat
+      : (!hasRelayAuth
         ? 'AI 中转站未启用或未填写 API Key，已使用后端规则引擎按跨品类、色彩和谐与库存优选搭配（未调用外部生图模型）'
-        : 'AI 实时调用未产生有效方案，已降级为后端规则引擎优选完成搭配')
+        : 'AI 实时调用未产生有效方案或搭配图，已降级为后端规则引擎优选完成搭配')
   };
 }
 
@@ -1148,9 +1977,20 @@ module.exports = {
   listPriceOf,
   totalStockOf,
   catOf,
+  detectProductGender,
+  genderLabelZh,
+  genderOutfitLabelZh,
+  isGenderCompatible,
+  isOutfitGenderConsistent,
+  resolveOutfitGender,
   extractJsonFromText,
+  resolveProductRefImageUrl,
+  loadReferenceImage,
+  loadReferenceImages,
+  collectOutfitReferenceImages,
   callChatScene,
   callImageScene,
+  generateOutfitImages,
   resolveLookUrl,
   pickModelForProduct,
   recommendPlans,
