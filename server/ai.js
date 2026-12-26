@@ -3,11 +3,20 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const {
+  compressImageForRelay,
+  probeImageInfo,
+  formatBytes,
+  DEFAULT_MAX_DIMENSION
+} = require('./image-compress');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const IMAGE_DIR = path.join(ROOT_DIR, 'image');
 const GENERATED_DIR = path.join(ROOT_DIR, 'data', 'generated');
-const MAX_REF_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_REF_IMAGE_BYTES = 25 * 1024 * 1024; // raw download cap before compression
+const MAX_UPLOAD_REF_IMAGE_BYTES = 4 * 1024 * 1024; // hard cap after compression per uploaded image
+const REF_IMAGE_MAX_DIMENSION = Number(process.env.AI_REF_IMAGE_MAX_DIM) || DEFAULT_MAX_DIMENSION;
+const REF_IMAGE_TOTAL_BUDGET_BYTES = Number(process.env.AI_REF_IMAGE_TOTAL_BUDGET_BYTES) || (1400 * 1024);
 const MAX_GENERATED_IMAGE_BYTES = 20 * 1024 * 1024;
 
 function ensureGeneratedDir() {
@@ -109,7 +118,7 @@ function resolveProductRefImageUrl(p, colorObj) {
   return anySku ? String(anySku.productImageUrl).trim() : '';
 }
 
-async function loadReferenceImage(urlOrPath, label = '', index = 1) {
+async function loadReferenceImage(urlOrPath, label = '', index = 1, compressOpts = {}) {
   const raw = String(urlOrPath || '').trim();
   if (!raw) return { ok: false, sourceUrl: '', label, error: '图片地址为空' };
 
@@ -175,19 +184,78 @@ async function loadReferenceImage(urlOrPath, label = '', index = 1) {
       return { ok: false, sourceUrl: raw, label, error: '参考图文件为空或已损坏' };
     }
     if (buf.length > MAX_REF_IMAGE_BYTES) {
-      return { ok: false, sourceUrl: raw, label, error: `参考图超过 ${Math.round(MAX_REF_IMAGE_BYTES / 1024 / 1024)}MB 上限` };
+      return { ok: false, sourceUrl: raw, label, error: `参考图原图超过 ${Math.round(MAX_REF_IMAGE_BYTES / 1024 / 1024)}MB 读取上限` };
     }
-    const info = detectImageMime(buf, hint);
-    const sha1 = crypto.createHash('sha1').update(buf).digest('hex');
-    const dataUrl = `data:${info.mime};base64,${buf.toString('base64')}`;
+
+    const rawInfo = probeImageInfo(buf, hint);
+    if (!rawInfo.validMagic) {
+      return { ok: false, sourceUrl: raw, label, error: '参考图内容不是有效图片（可能为失效链接或网页）' };
+    }
+    const origSha1 = crypto.createHash('sha1').update(buf).digest('hex');
+
+    let finalBuf = buf;
+    let finalMime = rawInfo.mime;
+    let finalExt = rawInfo.ext;
+    let origBytes = buf.length;
+    let origWidth = rawInfo.width;
+    let origHeight = rawInfo.height;
+    let width = rawInfo.width;
+    let height = rawInfo.height;
+    let compressed = false;
+    let compressor = 'none';
+    let quality = 0;
+
+    if (!compressOpts || !compressOpts.skipCompress) {
+      const cmpRes = await compressImageForRelay(buf, {
+        hint,
+        maxDimension: (compressOpts && compressOpts.maxDimension) || REF_IMAGE_MAX_DIMENSION,
+        targetMaxBytes: compressOpts && compressOpts.targetMaxBytes,
+        hardMaxBytes: MAX_UPLOAD_REF_IMAGE_BYTES,
+        skipBytes: compressOpts && compressOpts.skipBytes,
+        force: Boolean(compressOpts && compressOpts.force)
+      });
+      finalBuf = cmpRes.buffer;
+      finalMime = cmpRes.mime;
+      finalExt = cmpRes.ext;
+      origBytes = cmpRes.origBytes;
+      origWidth = cmpRes.origWidth;
+      origHeight = cmpRes.origHeight;
+      width = cmpRes.width;
+      height = cmpRes.height;
+      compressed = cmpRes.compressed;
+      compressor = cmpRes.compressor;
+      quality = cmpRes.quality;
+    }
+
+    if (finalBuf.length > MAX_UPLOAD_REF_IMAGE_BYTES) {
+      return {
+        ok: false,
+        sourceUrl: raw,
+        label,
+        error: `参考图压缩后仍超过 ${Math.round(MAX_UPLOAD_REF_IMAGE_BYTES / 1024 / 1024)}MB 上传上限（${formatBytes(finalBuf.length)}）`
+      };
+    }
+
+    const sha1 = crypto.createHash('sha1').update(finalBuf).digest('hex');
+    const dataUrl = `data:${finalMime};base64,${finalBuf.toString('base64')}`;
     return {
       ok: true,
-      buffer: buf,
-      mime: info.mime,
-      ext: info.ext,
-      filename: `ref_${index}.${info.ext}`,
+      buffer: finalBuf,
+      mime: finalMime,
+      ext: finalExt,
+      filename: `ref_${index}.${finalExt}`,
       dataUrl,
       sha1,
+      origSha1,
+      origBytes,
+      bytes: finalBuf.length,
+      origWidth,
+      origHeight,
+      width,
+      height,
+      compressed,
+      compressor,
+      quality,
       sourceUrl: raw,
       label: String(label || `商品参考图 ${index}`)
     };
@@ -196,7 +264,7 @@ async function loadReferenceImage(urlOrPath, label = '', index = 1) {
   }
 }
 
-async function loadReferenceImages(refSpecs, maxCount = 6) {
+async function loadReferenceImages(refSpecs, maxCount = 6, compressOpts = {}) {
   const arr = (Array.isArray(refSpecs) ? refSpecs : [])
     .map((item, idx) => {
       if (typeof item === 'string') return { url: item.trim(), label: `参考图 ${idx + 1}` };
@@ -216,21 +284,54 @@ async function loadReferenceImages(refSpecs, maxCount = 6) {
     if (uniqueSpecs.length >= maxCount) break;
   }
 
-  const results = await Promise.all(uniqueSpecs.map((s, idx) => loadReferenceImage(s.url, s.label, idx + 1)));
+  // Scale per-image compression target dynamically so multi-image uploads stay fast and under relay limits
+  const count = Math.max(1, uniqueSpecs.length);
+  const autoTargetBytes = count === 1
+    ? 500 * 1024
+    : (count === 2
+      ? 420 * 1024
+      : (count === 3
+        ? 360 * 1024
+        : Math.max(220 * 1024, Math.floor(REF_IMAGE_TOTAL_BUDGET_BYTES / count))));
+  const effectiveOpts = Object.assign({
+    maxDimension: REF_IMAGE_MAX_DIMENSION,
+    targetMaxBytes: autoTargetBytes
+  }, compressOpts || {});
+
+  const results = await Promise.all(uniqueSpecs.map((s, idx) => loadReferenceImage(s.url, s.label, idx + 1, effectiveOpts)));
   const loaded = [];
   const failed = [];
   const seenSha = new Set();
+  let totalOrigBytes = 0;
+  let totalBytes = 0;
+  let compressedCount = 0;
+  const compressors = new Set();
+
   for (const r of results) {
     if (r.ok) {
-      if (seenSha.has(r.sha1)) continue;
-      seenSha.add(r.sha1);
+      const dedupKey = r.origSha1 || r.sha1;
+      if (seenSha.has(dedupKey)) continue;
+      seenSha.add(dedupKey);
       r.filename = `ref_${loaded.length + 1}.${r.ext}`;
       loaded.push(r);
+      totalOrigBytes += r.origBytes || r.bytes || 0;
+      totalBytes += r.bytes || 0;
+      if (r.compressed) {
+        compressedCount++;
+        if (r.compressor && r.compressor !== 'none') compressors.add(r.compressor);
+      }
     } else {
       failed.push(r);
     }
   }
-  return { loaded, failed };
+  const stats = {
+    totalOrigBytes,
+    totalBytes,
+    savedBytes: Math.max(0, totalOrigBytes - totalBytes),
+    compressedCount,
+    compressor: Array.from(compressors).join(',') || 'none'
+  };
+  return { loaded, failed, stats };
 }
 
 function shortColorLabel(val) {
@@ -721,10 +822,12 @@ async function callImageScene(cfg, sceneKey, prompt, prefix = 'ai', options = {}
   try {
     let loadedRefs = [];
     let failedRefs = [];
+    let refStats = null;
     if (wantsRefs) {
-      const refRes = await loadReferenceImages(rawRefSpecs, 6);
+      const refRes = await loadReferenceImages(rawRefSpecs, 6, options.compressOpts);
       loadedRefs = refRes.loaded;
       failedRefs = refRes.failed;
+      refStats = refRes.stats || null;
       if (!loadedRefs.length) {
         const failMsg = failedRefs.map((f) => `${f.label || f.sourceUrl}: ${f.error}`).slice(0, 2).join('；');
         return {
@@ -769,7 +872,8 @@ async function callImageScene(cfg, sceneKey, prompt, prefix = 'ai', options = {}
               protocol: res.protocol,
               refCount: loadedRefs.length,
               failedRefCount: failedRefs.length,
-              refLabels: loadedRefs.map((r) => r.label)
+              refLabels: loadedRefs.map((r) => r.label),
+              refStats
             };
           }
           lastError = res.error || '未返回图片';
@@ -1559,6 +1663,12 @@ async function generateOutfitImages({ aiConfig, mainProduct, mainColor, matchPro
     };
   }
 
+  const fmtCompressNote = (st) => {
+    if (!st || !st.compressedCount || !st.totalOrigBytes || st.totalBytes >= st.totalOrigBytes) return '';
+    return `，已压缩 ${formatBytes(st.totalOrigBytes)}→${formatBytes(st.totalBytes)}`;
+  };
+  let lastRefStats = null;
+
   if (wantFlatlay) {
     const prompt = buildFlatlayReferencePrompt(productRefs);
     const imgRes = await callImageScene(
@@ -1572,8 +1682,9 @@ async function generateOutfitImages({ aiConfig, mainProduct, mainColor, matchPro
       flatlayUrl = imgRes.imageUrl;
       generatedFlatlay = true;
       maxRefCount = Math.max(maxRefCount, imgRes.refCount || 0);
+      if (imgRes.refStats) lastRefStats = imgRes.refStats;
       if (imgRes.protocol) protocols.push(`摆拍:${imgRes.protocol}`);
-      notes.push(`已上传 ${imgRes.refCount || productRefs.length} 张商品参考图生成AI摆拍图${imgRes.protocol ? '（' + imgRes.protocol + '）' : ''}`);
+      notes.push(`已上传 ${imgRes.refCount || productRefs.length} 张商品参考图${fmtCompressNote(imgRes.refStats)}生成AI摆拍图${imgRes.protocol ? '（' + imgRes.protocol + '）' : ''}`);
     } else {
       warnings.push(`${labelPrefix}摆拍图生成失败：${imgRes.error || '未知错误'}`);
     }
@@ -1606,8 +1717,9 @@ async function generateOutfitImages({ aiConfig, mainProduct, mainColor, matchPro
       modelLookUrl = imgRes.imageUrl;
       generatedModelLook = true;
       maxRefCount = Math.max(maxRefCount, imgRes.refCount || 0);
+      if (imgRes.refStats) lastRefStats = imgRes.refStats;
       if (imgRes.protocol) protocols.push(`模特(${modelGenderChar}):${imgRes.protocol}`);
-      notes.push(`已上传 ${imgRes.refCount || lookRefs.length} 张参考图生成${outfitGenderLabel}${modelGenderChar}模上身图${imgRes.protocol ? '（' + imgRes.protocol + '）' : ''}`);
+      notes.push(`已上传 ${imgRes.refCount || lookRefs.length} 张参考图${fmtCompressNote(imgRes.refStats)}生成${outfitGenderLabel}${modelGenderChar}模上身图${imgRes.protocol ? '（' + imgRes.protocol + '）' : ''}`);
     } else {
       warnings.push(`${labelPrefix}模特图生成失败：${imgRes.error || '未知错误'}`);
     }
@@ -1625,6 +1737,7 @@ async function generateOutfitImages({ aiConfig, mainProduct, mainColor, matchPro
     generatedModelLook,
     refCount: maxRefCount || productRefs.length,
     refLabels: productRefs.map((r) => r.label),
+    refStats: lastRefStats,
     protocols,
     notes,
     warnings
