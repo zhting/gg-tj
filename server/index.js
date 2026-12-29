@@ -85,22 +85,281 @@ function getAdminSessionFromReq(req) {
   return db.getAdminSession(rawToken);
 }
 
+/* ---------- 蜗牛购后台异步全量 / 按分类同步任务管理 ---------- */
+const wnSyncState = {
+  job: null,
+  cancelRequested: false
+};
+
+function getSyncJobSnapshot() {
+  return wnSyncState.job ? Object.assign({}, wnSyncState.job) : null;
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function startWoniugouSyncJob({ cfg, categoryTree, query = {}, scopeLabel = '', addToExt = false, maxPages = 0, actor = 'admin' }) {
+  if (wnSyncState.job && wnSyncState.job.status === 'running') {
+    const err = new Error('当前已有蜗牛购全量同步任务正在执行，请等待完成或先停止当前任务');
+    err.status = 409;
+    throw err;
+  }
+  const effectiveMode = woniugou.getEffectiveMode(cfg);
+  const pageSize = 100;
+  const capPages = Math.max(0, Math.floor(Number(maxPages) || 0));
+  const cleanQuery = {};
+  if (query.categoryId && query.categoryId !== 'all') cleanQuery.categoryId = String(query.categoryId).trim();
+  if (query.title) cleanQuery.title = String(query.title).trim();
+  if (query.outerProductId) cleanQuery.outerProductId = String(query.outerProductId).trim();
+  if (query.productId) cleanQuery.productId = String(query.productId).trim();
+
+  wnSyncState.cancelRequested = false;
+  const job = {
+    id: `wnsync_${Date.now().toString(36)}`,
+    status: 'running',
+    mode: effectiveMode,
+    scopeLabel: String(scopeLabel || (cleanQuery.categoryId ? `分类 #${cleanQuery.categoryId}` : '全部线上商品')).slice(0, 80),
+    query: cleanQuery,
+    addToExt: Boolean(addToExt),
+    pageSize,
+    maxPages: capPages,
+    currentPage: 0,
+    totalPages: 0,
+    totalRemote: 0,
+    fetchedCount: 0,
+    savedCount: 0,
+    failedCount: 0,
+    failedPages: 0,
+    lastError: '',
+    actor: String(actor || 'admin'),
+    startedAt: db.nowIso(),
+    updatedAt: db.nowIso(),
+    finishedAt: ''
+  };
+  wnSyncState.job = job;
+
+  (async () => {
+    let consecutiveFails = 0;
+    try {
+      let page = 1;
+      let targetPages = 1;
+      while (page <= targetPages) {
+        if (wnSyncState.cancelRequested) {
+          job.status = 'cancelled';
+          job.updatedAt = db.nowIso();
+          job.finishedAt = job.updatedAt;
+          break;
+        }
+        job.currentPage = page;
+        job.updatedAt = db.nowIso();
+
+        let res = null;
+        let lastErr = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (wnSyncState.cancelRequested) break;
+          try {
+            res = await woniugou.listProducts(cfg, Object.assign({}, cleanQuery, { page, pageSize }), categoryTree);
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (attempt < 2) await sleepMs(600 * (attempt + 1));
+          }
+        }
+        if (wnSyncState.cancelRequested) {
+          job.status = 'cancelled';
+          job.updatedAt = db.nowIso();
+          job.finishedAt = job.updatedAt;
+          break;
+        }
+        if (lastErr || !res) {
+          job.failedPages += 1;
+          consecutiveFails += 1;
+          job.lastError = (lastErr && lastErr.message) || '分页拉取失败';
+          job.updatedAt = db.nowIso();
+          if (page === 1 || consecutiveFails >= 5) {
+            job.status = 'error';
+            job.finishedAt = job.updatedAt;
+            break;
+          }
+          page += 1;
+          continue;
+        }
+
+        consecutiveFails = 0;
+        const items = Array.isArray(res.content) ? res.content : [];
+        if (page === 1) {
+          const total = Number(res.total != null ? res.total : (res.totalElements != null ? res.totalElements : items.length)) || 0;
+          job.totalRemote = total;
+          const allPages = Math.max(1, Math.ceil(total / pageSize));
+          targetPages = capPages > 0 ? Math.min(allPages, capPages) : allPages;
+          job.totalPages = targetPages;
+        }
+        job.fetchedCount += items.length;
+        if (items.length) {
+          const batch = db.upsertProductsBatch(items, {
+            inExtLib: job.addToExt ? true : undefined,
+            isMock: res.mode !== 'live'
+          });
+          job.savedCount += batch.savedIds.length;
+          job.failedCount += batch.failed.length;
+          if (batch.failed.length) job.lastError = batch.failed[0].error || job.lastError;
+        }
+        job.updatedAt = db.nowIso();
+        if (!items.length || items.length < pageSize) {
+          if (page < targetPages) job.totalPages = page;
+          break;
+        }
+        page += 1;
+        if (page <= targetPages && res.mode === 'live') {
+          await sleepMs(120);
+        }
+      }
+
+      if (job.status === 'running') {
+        job.status = wnSyncState.cancelRequested ? 'cancelled' : 'completed';
+        job.finishedAt = db.nowIso();
+        job.updatedAt = job.finishedAt;
+      }
+      const logStatus = job.status === 'error' ? 'error' : (job.failedPages > 0 || job.failedCount > 0 ? 'partial' : 'ok');
+      const statusLabel = job.status === 'completed' ? '完成' : (job.status === 'cancelled' ? '手动停止' : '异常中止');
+      db.addSyncLog(
+        '全量同步商品',
+        job.mode,
+        job.scopeLabel,
+        job.savedCount,
+        logStatus,
+        `${statusLabel}：写入 SQLite ${job.savedCount}/${job.totalRemote || job.fetchedCount} 款（${job.currentPage}/${job.totalPages || job.currentPage} 页${job.failedPages ? ` · 失败页 ${job.failedPages}` : ''}）${job.addToExt ? '，并加入扩展库' : ''}${job.lastError ? ` · ${job.lastError}` : ''}`
+      );
+    } catch (err) {
+      job.status = 'error';
+      job.lastError = (err && err.message) || String(err);
+      job.finishedAt = db.nowIso();
+      job.updatedAt = job.finishedAt;
+      db.addSyncLog('全量同步商品', job.mode, job.scopeLabel, job.savedCount, 'error', job.lastError);
+    }
+  })();
+
+  return getSyncJobSnapshot();
+}
+
+function cancelWoniugouSyncJob() {
+  if (!wnSyncState.job) return null;
+  if (wnSyncState.job.status === 'running') {
+    wnSyncState.cancelRequested = true;
+    wnSyncState.job.updatedAt = db.nowIso();
+  }
+  return getSyncJobSnapshot();
+}
+
+function toPublicShopProduct(p) {
+  if (!p) return null;
+  const publicSkus = (p.productSkus || []).map((s) => ({
+    id: s.id,
+    productId: s.productId,
+    name: s.name,
+    productAttributeValueId1: s.productAttributeValueId1,
+    productAttributeValueId2: s.productAttributeValueId2,
+    productAttributeValueId3: s.productAttributeValueId3 || null,
+    attrVal1: s.attrVal1,
+    attrVal2: s.attrVal2,
+    attrVal3: s.attrVal3 || '',
+    price: s.price,
+    appPrice: s.appPrice,
+    depletionPrice: s.depletionPrice,
+    inventory: s.inventory,
+    shopDelivery: s.shopDelivery,
+    productImageUrl: s.productImageUrl
+  }));
+  const isWoniugou = p.source === 'woniugou';
+  const hasRealMain = Boolean(p.productImageUrl && !/placeholder\.png$/i.test(p.productImageUrl));
+  const mainImg = isWoniugou
+    ? ((hasRealMain ? p.productImageUrl : '') || woniugou.pickBestSkuImage(publicSkus) || (Array.isArray(p.carouselImages) && p.carouselImages[0]) || '')
+    : (p.productImageUrl || (Array.isArray(p.carouselImages) && p.carouselImages[0]) || '');
+  const carouselImages = [];
+  const pushCar = (u) => { if (u && !carouselImages.includes(u) && carouselImages.length < 12) carouselImages.push(u); };
+  if (isWoniugou) {
+    pushCar(mainImg);
+    (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
+    if (p._fullLoaded !== false) publicSkus.forEach((s) => pushCar(s.productImageUrl));
+    pushCar(p.productImageUrl);
+  } else {
+    (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
+    if (!carouselImages.length && mainImg) pushCar(mainImg);
+  }
+  return {
+    id: p.id,
+    source: p.source,
+    outerProductId: p.outerProductId || '',
+    title: p.title,
+    description: p.description || '',
+    currency: p.currency,
+    originalPrice: p.originalPrice,
+    minPrice: p.minPrice,
+    maxPrice: p.maxPrice,
+    status: p.status,
+    isNew: Boolean(p.isNew),
+    gender: p.gender != null ? Number(p.gender) : 0,
+    tags: p.tags || '',
+    organize: p.organize || '',
+    catPath: p.catPath,
+    brand: p.brand,
+    paramRows: Array.isArray(p.paramRows) ? p.paramRows : [],
+    productImageUrl: mainImg,
+    carouselImages,
+    detailImages: Array.isArray(p.detailImages) ? p.detailImages : [],
+    productDetailsHtml: p.productDetailsHtml || '',
+    productAttributes: Array.isArray(p.productAttributes) ? p.productAttributes : [],
+    productSkus: publicSkus,
+    _fullLoaded: p._fullLoaded !== false
+  };
+}
+
 function buildBootstrapPayload(adminSession) {
-  const products = db.listAllProducts();
+  const productStats = db.getProductStats();
+  const productCategories = db.listProductCategories();
+  const pairedSets = db.listPairedSets();
+  const bundleCfg = db.getBundleCfg();
+
+  // 收集套装搭配与模板槽位引用的全部商品 ID，确保搭配页零缺图，同时首屏仅下发前 50 款商品（支持 17k+ 全量不卡顿）
+  const mustHaveIds = [];
+  const mustSeen = new Set();
+  const addMust = (id) => {
+    const n = Number(id);
+    if (Number.isInteger(n) && n > 0 && !mustSeen.has(n)) {
+      mustSeen.add(n);
+      mustHaveIds.push(n);
+    }
+  };
+  for (const ps of pairedSets) {
+    addMust(ps.mainPid);
+    (Array.isArray(ps.matchPids) ? ps.matchPids : []).forEach(addMust);
+  }
+  if (bundleCfg && bundleCfg.bundle && Array.isArray(bundleCfg.bundle.slots)) {
+    for (const s of bundleCfg.bundle.slots) {
+      (Array.isArray(s.pool) ? s.pool : []).forEach(addMust);
+    }
+  }
+
+  const useLight = productStats.total > 60;
+  const firstPage = db.queryProducts({ page: 1, pageSize: 50, light: useLight });
+  const missingMust = mustHaveIds.filter((id) => !firstPage.items.some((p) => Number(p.id) === id));
+  const extraMust = missingMust.length ? db.getProductsByIds(missingMust, { light: useLight }) : [];
+  const products = firstPage.items.concat(extraMust);
+
   const categories = {};
   const brands = {};
   const catTreeMap = {};
   const costMap = {};
-  const extLibPids = [];
-
   for (const p of products) {
-    categories[p.id] = p.catPath[0] || '其他';
+    categories[p.id] = (p.catPath && p.catPath[0]) || '其他';
     brands[p.id] = p.brand || '逛逛自營';
     catTreeMap[p.id] = p.catPath;
     costMap[p.id] = p.costTwd || 0;
-    if (p.inExtLib) extLibPids.push(p.id);
   }
 
+  const extLibPids = db.listExtLibPids(500);
   const dictWrap = db.getDictionaries();
   const wnCfg = db.getWoniugouConfig(false);
   const sampleCatalog = wnCfg.mode === 'sample'
@@ -109,22 +368,39 @@ function buildBootstrapPayload(adminSession) {
   const analytics = db.getShopAnalytics();
   return {
     serverTime: db.nowIso(),
-    user: adminSession ? { username: adminSession.username } : null,
+    user: adminSession
+      ? {
+          id: adminSession.userId,
+          username: adminSession.username,
+          displayName: adminSession.displayName || adminSession.username,
+          role: adminSession.role || 'admin'
+        }
+      : null,
+    adminUsers: adminSession
+      ? (adminSession.role === 'admin'
+          ? db.listAdminUsers()
+          : [db.getAdminUserById(adminSession.userId)].filter(Boolean))
+      : [],
     dbPath: path.relative(ROOT_DIR, db.dbPath),
     settings: wnCfg,
     aiConfig: db.getAiRelayConfig(false),
     woniugouSamples: sampleCatalog,
+    woniugouSyncJob: getSyncJobSnapshot(),
     dictionaries: dictWrap.dictionaries,
     dictSyncedAt: dictWrap.syncedAt,
     products,
+    productsTotal: productStats.total,
+    productsPaginated: true,
+    productStats,
+    productCategories,
     categories,
     brands,
     catTreeMap,
     costMap,
     extLibPids,
-    pairedSets: db.listPairedSets(),
+    pairedSets,
     models: db.listModels(),
-    bundleCfg: db.getBundleCfg(),
+    bundleCfg,
     publishedAt: db.getPublishedAt(),
     syncLogs: db.getSyncLogs(25),
     orderSummary: {
@@ -136,88 +412,71 @@ function buildBootstrapPayload(adminSession) {
 }
 
 function buildShopBootstrapPayload(visitorId) {
-  const products = db.listAllProducts();
-  const categories = {};
-  const brands = {};
-  const catTreeMap = {};
-  const publicProducts = products.map((p) => {
-    categories[p.id] = p.catPath[0] || '其他';
-    brands[p.id] = p.brand || '逛逛自營';
-    catTreeMap[p.id] = p.catPath;
-    // Strip supplier/cost fields from public storefront response
-    const publicSkus = (p.productSkus || []).map((s) => ({
-      id: s.id,
-      productId: s.productId,
-      name: s.name,
-      productAttributeValueId1: s.productAttributeValueId1,
-      productAttributeValueId2: s.productAttributeValueId2,
-      productAttributeValueId3: s.productAttributeValueId3 || null,
-      attrVal1: s.attrVal1,
-      attrVal2: s.attrVal2,
-      attrVal3: s.attrVal3 || '',
-      price: s.price,
-      appPrice: s.appPrice,
-      depletionPrice: s.depletionPrice,
-      inventory: s.inventory,
-      shopDelivery: s.shopDelivery,
-      productImageUrl: s.productImageUrl
-    }));
-    const isWoniugou = p.source === 'woniugou';
-    const hasRealMain = Boolean(p.productImageUrl && !/placeholder\.png$/i.test(p.productImageUrl));
-    const mainImg = isWoniugou
-      ? ((hasRealMain ? p.productImageUrl : '') || woniugou.pickBestSkuImage(publicSkus) || (Array.isArray(p.carouselImages) && p.carouselImages[0]) || '')
-      : (p.productImageUrl || (Array.isArray(p.carouselImages) && p.carouselImages[0]) || '');
-    const carouselImages = [];
-    const pushCar = (u) => { if (u && !carouselImages.includes(u) && carouselImages.length < 12) carouselImages.push(u); };
-    if (isWoniugou) {
-      pushCar(mainImg);
-      (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
-      publicSkus.forEach((s) => pushCar(s.productImageUrl));
-      pushCar(p.productImageUrl);
-    } else {
-      (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
-      if (!carouselImages.length && mainImg) pushCar(mainImg);
-    }
-    return {
-      id: p.id,
-      source: p.source,
-      outerProductId: p.outerProductId || '',
-      title: p.title,
-      description: p.description,
-      currency: p.currency,
-      originalPrice: p.originalPrice,
-      minPrice: p.minPrice,
-      maxPrice: p.maxPrice,
-      status: p.status,
-      isNew: Boolean(p.isNew),
-      gender: p.gender != null ? Number(p.gender) : 0,
-      tags: p.tags || '',
-      organize: p.organize || '',
-      catPath: p.catPath,
-      brand: p.brand,
-      paramRows: p.paramRows,
-      productImageUrl: mainImg,
-      carouselImages,
-      detailImages: Array.isArray(p.detailImages) ? p.detailImages : [],
-      productDetailsHtml: p.productDetailsHtml || '',
-      productAttributes: p.productAttributes,
-      productSkus: publicSkus
-    };
-  });
+  const productStats = db.getProductStats();
   const pairedSets = db.listPairedSets()
     .filter((r) => r.auditStatus === 'approved' && r.enabled)
     .sort((a, b) => (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0));
+  const bundleCfg = db.getBundleCfg();
+  const shopState = visitorId ? db.getShopState(visitorId) : null;
+
+  const mustIds = [];
+  const mustSeen = new Set();
+  const addMust = (id) => {
+    const n = Number(id);
+    if (Number.isInteger(n) && n > 0 && !mustSeen.has(n)) {
+      mustSeen.add(n);
+      mustIds.push(n);
+    }
+  };
+  for (const ps of pairedSets) {
+    addMust(ps.mainPid);
+    (Array.isArray(ps.matchPids) ? ps.matchPids : []).forEach(addMust);
+  }
+  if (bundleCfg && bundleCfg.bundle && Array.isArray(bundleCfg.bundle.slots)) {
+    for (const s of bundleCfg.bundle.slots) {
+      (Array.isArray(s.pool) ? s.pool : []).forEach(addMust);
+    }
+  }
+  if (shopState) {
+    (Array.isArray(shopState.cart) ? shopState.cart : []).forEach((c) => c && addMust(c.pid));
+    (Array.isArray(shopState.bundles) ? shopState.bundles : []).forEach((b) => {
+      if (b && Array.isArray(b.items)) b.items.forEach((it) => it && addMust(it.pid));
+    });
+    (Array.isArray(shopState.favs) ? shopState.favs : []).forEach(addMust);
+    (Array.isArray(shopState.footprints) ? shopState.footprints : []).forEach(addMust);
+  }
+
+  const useLight = productStats.total > 40;
+  const pageSize = 24;
+  const firstPage = db.queryProducts({ page: 1, pageSize, light: useLight });
+  const missingMust = mustIds.filter((id) => !firstPage.items.some((p) => Number(p.id) === id));
+  const extraMust = missingMust.length ? db.getProductsByIds(missingMust, { light: useLight }) : [];
+  const mergedRaw = firstPage.items.concat(extraMust);
+
+  const categories = {};
+  const brands = {};
+  const catTreeMap = {};
+  const publicProducts = mergedRaw.map((p) => {
+    categories[p.id] = (p.catPath && p.catPath[0]) || '其他';
+    brands[p.id] = p.brand || '逛逛自營';
+    catTreeMap[p.id] = p.catPath;
+    return toPublicShopProduct(p);
+  });
+
   return {
     serverTime: db.nowIso(),
     products: publicProducts,
+    productsTotal: productStats.total,
+    productsPageSize: pageSize,
+    productsPaginated: productStats.total > pageSize,
     categories,
     brands,
     catTreeMap,
     pairedSets,
-    bundleCfg: db.getBundleCfg(),
+    bundleCfg,
     freightRules: db.getFreightRules(),
     publishedAt: db.getPublishedAt(),
-    shopState: visitorId ? db.getShopState(visitorId) : null
+    shopState
   };
 }
 
@@ -313,7 +572,15 @@ async function handleApi(req, res, urlObj) {
     if (method === 'GET' && pathname === '/api/auth/me') {
       const session = getAdminSessionFromReq(req);
       if (!session) return sendJson(res, 200, { authenticated: false });
-      return sendJson(res, 200, { authenticated: true, user: { username: session.username } });
+      return sendJson(res, 200, {
+        authenticated: true,
+        user: {
+          id: session.userId,
+          username: session.username,
+          displayName: session.displayName || session.username,
+          role: session.role || 'admin'
+        }
+      });
     }
 
     if (method === 'POST' && pathname === '/api/auth/login') {
@@ -340,13 +607,24 @@ async function handleApi(req, res, urlObj) {
         auth.recordLoginFailure(req);
         return sendJson(res, 401, { ok: false, error: '账号或密码错误', code: 'INVALID_CREDENTIALS' });
       }
+      if (user.disabled) {
+        return sendJson(res, 403, { ok: false, error: '该账号已被禁用，请联系超级管理员', code: 'ACCOUNT_DISABLED' });
+      }
       auth.clearLoginFailures(req);
       const sess = db.createAdminSession(user);
       db.addSyncLog('管理员登录', 'auth', user.username, 1, 'ok', '登录管理后台成功');
       return sendJson(
         res,
         200,
-        { ok: true, user: { username: user.username } },
+        {
+          ok: true,
+          user: {
+            id: user.id,
+            username: user.username,
+            displayName: user.displayName || user.username,
+            role: user.role || 'admin'
+          }
+        },
         { 'Set-Cookie': auth.buildSessionCookie(req, sess.token, sess.maxAgeSec) }
       );
     }
@@ -362,6 +640,35 @@ async function handleApi(req, res, urlObj) {
     /* ---------- 公开前台商城接口 ---------- */
     if (method === 'GET' && pathname === '/api/shop/bootstrap') {
       return sendJson(res, 200, buildShopBootstrapPayload(getVisitorId(req, query)));
+    }
+
+    if (method === 'GET' && pathname === '/api/shop/products') {
+      const page = Math.max(1, Math.floor(Number(query.page) || 1));
+      const pageSize = Math.max(1, Math.min(60, Math.floor(Number(query.pageSize) || 24)));
+      const resPage = db.queryProducts({
+        page,
+        pageSize,
+        shopNavId: query.navId || 0,
+        shopSubName: query.subName || '',
+        kw: query.q || query.kw || '',
+        light: true
+      });
+      const items = resPage.items.map(toPublicShopProduct);
+      return sendJson(res, 200, {
+        ok: true,
+        items,
+        total: resPage.total,
+        page: resPage.page,
+        pageSize: resPage.pageSize,
+        totalPages: resPage.totalPages
+      });
+    }
+
+    const shopProdMatch = pathname.match(/^\/api\/shop\/products\/(\d+)$/);
+    if (method === 'GET' && shopProdMatch) {
+      const prod = db.getProductById(shopProdMatch[1]);
+      if (!prod) return sendJson(res, 404, { ok: false, error: '商品不存在或已下架' });
+      return sendJson(res, 200, { ok: true, product: toPublicShopProduct(prod) });
     }
 
     if (method === 'GET' && pathname === '/api/shop/state') {
@@ -535,9 +842,19 @@ async function handleApi(req, res, urlObj) {
     if (method === 'POST' && pathname === '/api/ai/recommend-plans') {
       const body = await readBody(req);
       const mainPid = Number(body.mainPid);
-      const allProducts = db.listAllProducts();
-      const mainProduct = allProducts.find((p) => p.id === mainPid) || allProducts[0];
+      let mainProduct = mainPid ? db.getProductById(mainPid) : null;
+      const recentPool = db.queryProducts({ page: 1, pageSize: 120, light: true }).items;
+      if (!mainProduct) mainProduct = recentPool[0] || null;
       if (!mainProduct) return sendJson(res, 404, { ok: false, error: '未找到主商品' });
+      const extIds = db.listExtLibPids(120);
+      const poolMap = new Map();
+      poolMap.set(Number(mainProduct.id), mainProduct);
+      for (const p of recentPool) if (!poolMap.has(Number(p.id))) poolMap.set(Number(p.id), p);
+      const extraExtIds = extIds.filter((id) => !poolMap.has(id));
+      if (extraExtIds.length) {
+        for (const p of db.getProductsByIds(extraExtIds, { light: true })) poolMap.set(Number(p.id), p);
+      }
+      const allProducts = Array.from(poolMap.values());
       const aiConfig = db.getAiRelayConfig(true);
       const bundleCfg = db.getBundleCfg();
       const result = await ai.recommendPlans({
@@ -557,23 +874,46 @@ async function handleApi(req, res, urlObj) {
 
     if (method === 'POST' && pathname === '/api/ai/batch-pair') {
       const body = await readBody(req);
-      const allProducts = db.listAllProducts();
-      const byId = new Map(allProducts.map((p) => [p.id, p]));
-      const targetIds = Array.isArray(body.productIds) ? body.productIds.map(Number).filter((id) => byId.has(id)) : [];
+      const scope = body.scope === 'extended' ? 'extended' : 'list';
+      const setSize = Math.max(2, Math.min(5, Math.floor(Number(body.setSize) || 3)));
+      const rawTargetIds = Array.isArray(body.productIds)
+        ? body.productIds.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 40)
+        : [];
+      const rawListPids = Array.isArray(body.listPids)
+        ? body.listPids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 160)
+        : [];
+      const extLibPids = db.listExtLibPids(160);
+
+      const loadIdSet = new Set(rawTargetIds);
+      if (scope === 'list') {
+        rawListPids.forEach((id) => loadIdSet.add(id));
+      } else {
+        extLibPids.forEach((id) => loadIdSet.add(id));
+      }
+      let allProducts = db.getProductsByIds(Array.from(loadIdSet), { light: true });
+      if (allProducts.length < setSize) {
+        const fallbackPool = db.queryProducts({ page: 1, pageSize: 80, light: true }).items;
+        const seenIds = new Set(allProducts.map((p) => Number(p.id)));
+        for (const fp of fallbackPool) {
+          if (!seenIds.has(Number(fp.id))) {
+            seenIds.add(Number(fp.id));
+            allProducts.push(fp);
+          }
+        }
+      }
+      const byId = new Map(allProducts.map((p) => [Number(p.id), p]));
+      const targetIds = rawTargetIds.filter((id) => byId.has(id));
       const targets = targetIds.map((id) => byId.get(id)).slice(0, 40);
       if (!targets.length) return sendJson(res, 400, { ok: false, error: '请选择至少 1 款待搭配商品' });
 
-      const scope = body.scope === 'extended' ? 'extended' : 'list';
-      const setSize = Math.max(2, Math.min(5, Math.floor(Number(body.setSize) || 3)));
       const rawTotal = body.totalCount != null
         ? Number(body.totalCount)
         : (body.countPerProduct != null ? targets.length * Math.max(1, Number(body.countPerProduct)) : 3);
       const totalCount = Math.max(1, Math.min(30, Math.floor(rawTotal || 3)));
-      const listPids = Array.isArray(body.listPids) ? body.listPids.map(Number).filter((id) => byId.has(id)) : allProducts.map((p) => p.id);
+      const listPids = rawListPids.length ? rawListPids.filter((id) => byId.has(id)) : allProducts.map((p) => Number(p.id));
       if (scope === 'list' && listPids.length < setSize) {
         return sendJson(res, 400, { ok: false, error: `「当前列表商品」仅 ${listPids.length} 款，不足以组成 ${setSize} 件套，请放宽筛选、调小件数或切换为「扩展搭配库」` });
       }
-      const extLibPids = allProducts.filter((p) => p.inExtLib).map((p) => p.id);
       const models = db.listModels();
       const bundleCfg = db.getBundleCfg();
       const aiConfig = db.getAiRelayConfig(true);
@@ -800,6 +1140,13 @@ async function handleApi(req, res, urlObj) {
       const cfg = db.getWoniugouConfig(true);
       const dict = db.getDictionaries().dictionaries;
       const result = await woniugou.listProducts(cfg, query, dict.category_tree);
+      const content = Array.isArray(result && result.content) ? result.content : [];
+      const pulledMap = db.getPulledIdMap(content.map((x) => x && x.id));
+      result.content = content.map((item) => Object.assign({}, item, {
+        isPulled: Boolean(pulledMap[Number(item.id)]),
+        pulledAt: pulledMap[Number(item.id)] || ''
+      }));
+      result.pulledMap = pulledMap;
       return sendJson(res, 200, result);
     }
 
@@ -822,19 +1169,14 @@ async function handleApi(req, res, urlObj) {
 
       const cfg = db.getWoniugouConfig(true);
       const dict = db.getDictionaries().dictionaries;
-      const pulled = [];
-      const failed = [];
       const batchRes = await woniugou.getProductsByIds(cfg, ids, dict.category_tree);
       const effectiveMode = batchRes.mode;
-
-      for (const prod of (batchRes.products || [])) {
-        try {
-          db.upsertProduct(prod, { inExtLib: addToExt ? true : undefined, isMock: effectiveMode !== 'live' });
-          pulled.push(prod.id);
-        } catch (err) {
-          failed.push({ id: prod.id, error: err.message });
-        }
-      }
+      const writeRes = db.upsertProductsBatch(batchRes.products || [], {
+        inExtLib: addToExt ? true : undefined,
+        isMock: effectiveMode !== 'live'
+      });
+      const pulled = writeRes.savedIds;
+      const failed = writeRes.failed.slice();
       for (const missId of (batchRes.missingIds || [])) {
         failed.push({
           id: missId,
@@ -859,8 +1201,47 @@ async function handleApi(req, res, urlObj) {
         mode: effectiveMode,
         pulled,
         failed,
+        productStats: db.getProductStats(),
+        productCategories: db.listProductCategories(),
         bootstrap: buildBootstrapPayload(adminSession)
       });
+    }
+
+    if (method === 'POST' && pathname === '/api/woniugou/sync/start') {
+      const body = await readBody(req);
+      const cfg = db.getWoniugouConfig(true);
+      const dict = db.getDictionaries().dictionaries;
+      const job = startWoniugouSyncJob({
+        cfg,
+        categoryTree: dict.category_tree,
+        query: {
+          categoryId: body && body.categoryId,
+          title: body && body.title,
+          outerProductId: body && body.outerProductId,
+          productId: body && body.productId
+        },
+        scopeLabel: body && body.scopeLabel,
+        addToExt: Boolean(body && body.addToExt),
+        maxPages: body && body.maxPages ? Number(body.maxPages) : 0,
+        actor: adminSession.username
+      });
+      return sendJson(res, 200, { ok: true, job, productStats: db.getProductStats() });
+    }
+
+    if (method === 'GET' && pathname === '/api/woniugou/sync/status') {
+      const job = getSyncJobSnapshot();
+      const finished = job && job.status !== 'running';
+      return sendJson(res, 200, {
+        ok: true,
+        job,
+        productStats: db.getProductStats(),
+        productCategories: finished ? db.listProductCategories() : undefined
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/woniugou/sync/cancel') {
+      const job = cancelWoniugouSyncJob();
+      return sendJson(res, 200, { ok: true, job, productStats: db.getProductStats() });
     }
 
     if (method === 'GET' && pathname === '/api/woniugou/updown-logs') {
@@ -870,20 +1251,50 @@ async function handleApi(req, res, urlObj) {
     }
 
     if (method === 'GET' && pathname === '/api/products') {
-      return sendJson(res, 200, { products: db.listAllProducts() });
+      const page = Math.max(1, Math.floor(Number(query.page) || 1));
+      const pageSize = Math.max(1, Math.min(200, Math.floor(Number(query.pageSize) || 30)));
+      const resPage = db.queryProducts({
+        page,
+        pageSize,
+        source: query.source || 'all',
+        cat1: query.cat1 || 'all',
+        cat2: query.cat2 || 'all',
+        cat3: query.cat3 || 'all',
+        inExtLib: query.inExtLib,
+        kw: query.kw || query.q || '',
+        light: query.light !== '0'
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        items: resPage.items,
+        products: resPage.items,
+        total: resPage.total,
+        page: resPage.page,
+        pageSize: resPage.pageSize,
+        totalPages: resPage.totalPages,
+        stats: db.getProductStats(),
+        categories: db.listProductCategories()
+      });
     }
 
     const extMatch = pathname.match(/^\/api\/products\/(\d+)\/ext$/);
     if (method === 'PATCH' && extMatch) {
       const body = await readBody(req);
       db.setProductExtLib(extMatch[1], Boolean(body.inExtLib));
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true, stats: db.getProductStats() });
     }
 
-    const delProdMatch = pathname.match(/^\/api\/products\/(\d+)$/);
-    if (method === 'DELETE' && delProdMatch) {
-      db.deleteProduct(delProdMatch[1]);
-      return sendJson(res, 200, { ok: true });
+    const singleProdMatch = pathname.match(/^\/api\/products\/(\d+)$/);
+    if (singleProdMatch) {
+      if (method === 'GET') {
+        const prod = db.getProductById(singleProdMatch[1]);
+        if (!prod) return sendJson(res, 404, { ok: false, error: '本地商品库未找到该商品' });
+        return sendJson(res, 200, { ok: true, product: prod });
+      }
+      if (method === 'DELETE') {
+        db.deleteProduct(singleProdMatch[1]);
+        return sendJson(res, 200, { ok: true, stats: db.getProductStats() });
+      }
     }
 
     if (method === 'GET' && pathname === '/api/paired-sets') {
@@ -980,6 +1391,88 @@ async function handleApi(req, res, urlObj) {
 
     if (method === 'GET' && pathname === '/api/admin/analytics') {
       return sendJson(res, 200, { ok: true, ...db.getShopAnalytics() });
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/users') {
+      const canManageUsers = adminSession.role === 'admin';
+      const users = canManageUsers
+        ? db.listAdminUsers()
+        : [db.getAdminUserById(adminSession.userId)].filter(Boolean);
+      return sendJson(res, 200, { ok: true, canManageUsers, users });
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/users') {
+      if (adminSession.role !== 'admin') {
+        return sendJson(res, 403, { error: '仅超级管理员可新增后台用户' });
+      }
+      const body = await readBody(req);
+      const created = db.createAdminUser(body || {});
+      db.addSyncLog('新增用户', 'auth', created.username, 1, 'ok', `角色：${created.role}，操作人：${adminSession.username}`);
+      return sendJson(res, 200, { ok: true, user: created, users: db.listAdminUsers() });
+    }
+
+    const adminUserPwdMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/password$/);
+    if (method === 'POST' && adminUserPwdMatch) {
+      const targetId = Number(adminUserPwdMatch[1]);
+      const isSelf = targetId === Number(adminSession.userId);
+      if (!isSelf && adminSession.role !== 'admin') {
+        return sendJson(res, 403, { error: '仅超级管理员可重置其他用户密码' });
+      }
+      const body = await readBody(req);
+      const result = db.updateAdminPassword(targetId, {
+        newPassword: body && body.newPassword,
+        currentPassword: body && body.currentPassword,
+        requireCurrent: isSelf,
+        keepTokenHash: isSelf ? adminSession.tokenHash : ''
+      });
+      db.addSyncLog(
+        isSelf ? '修改密码' : '重置密码',
+        'auth',
+        result.username,
+        1,
+        'ok',
+        `${isSelf ? '本人修改密码' : `管理员 ${adminSession.username} 重置密码`}（失效旧会话 ${result.revokedSessions} 个）`
+      );
+      const users = adminSession.role === 'admin'
+        ? db.listAdminUsers()
+        : [db.getAdminUserById(adminSession.userId)].filter(Boolean);
+      return sendJson(res, 200, { ok: true, revokedSessions: result.revokedSessions, users });
+    }
+
+    const adminUserKickMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/kick$/);
+    if (method === 'POST' && adminUserKickMatch) {
+      if (adminSession.role !== 'admin') {
+        return sendJson(res, 403, { error: '仅超级管理员可强制下线用户会话' });
+      }
+      const targetId = Number(adminUserKickMatch[1]);
+      const targetUser = db.getAdminUserById(targetId);
+      if (!targetUser) return sendJson(res, 404, { error: '用户不存在' });
+      const isSelf = targetId === Number(adminSession.userId);
+      const revoked = db.revokeAdminUserSessions(targetId, isSelf ? adminSession.tokenHash : '');
+      db.addSyncLog('强制下线', 'auth', targetUser.username, revoked, 'ok', `管理员 ${adminSession.username} 清理会话 ${revoked} 个`);
+      return sendJson(res, 200, { ok: true, revokedSessions: revoked, users: db.listAdminUsers() });
+    }
+
+    const adminUserMatch = pathname.match(/^\/api\/admin\/users\/(\d+)$/);
+    if (adminUserMatch) {
+      const targetId = Number(adminUserMatch[1]);
+      if (method === 'PUT') {
+        if (adminSession.role !== 'admin') {
+          return sendJson(res, 403, { error: '仅超级管理员可编辑后台用户' });
+        }
+        const body = await readBody(req);
+        const updated = db.updateAdminUser(targetId, body || {}, adminSession.userId);
+        db.addSyncLog('更新用户', 'auth', updated.username, 1, 'ok', `角色：${updated.role} · 状态：${updated.status} · 操作人：${adminSession.username}`);
+        return sendJson(res, 200, { ok: true, user: updated, users: db.listAdminUsers() });
+      }
+      if (method === 'DELETE') {
+        if (adminSession.role !== 'admin') {
+          return sendJson(res, 403, { error: '仅超级管理员可删除后台用户' });
+        }
+        const deleted = db.deleteAdminUser(targetId, adminSession.userId);
+        db.addSyncLog('删除用户', 'auth', deleted.username, 1, 'ok', `操作人：${adminSession.username}`);
+        return sendJson(res, 200, { ok: true, deleted, users: db.listAdminUsers() });
+      }
     }
 
     if (method === 'POST' && pathname === '/api/admin/reset') {

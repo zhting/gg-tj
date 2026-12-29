@@ -91,7 +91,10 @@
     plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
     save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>',
     upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
-    puzzle: '<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>'
+    puzzle: '<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>',
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+    key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+    userCheck: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/>'
   };
   function ico(name, cls) {
     return '<svg class="ico-svg' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
@@ -688,7 +691,12 @@
   function setExtLibApi(pid, inExt) {
     saveExtLibPids();
     if (!HAS_API) return;
-    API.setExtLib(pid, inExt).catch(function (err) { apiFailToast('更新扩展库', err); });
+    API.setExtLib(pid, inExt).then(function (res) {
+      if (res && res.stats) ST.productStats = Object.assign({}, ST.productStats, res.stats);
+      ST.extProdPage.loaded = false;
+      if (ST.nav === 'todo' && ST.todoTab === 'extended') fetchExtProductsPage(false, true);
+      else render();
+    }).catch(function (err) { apiFailToast('更新扩展库', err); });
   }
 
   function mockTag(isMock, label) {
@@ -714,11 +722,14 @@
 
   var meta = loadMeta();
   var ST = {
-    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'ai-config'
+    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'system'
     auditTab: 'approved', // 'approved' | 'pending'
     listViewMode: 'grid', // 'grid' | 'table'
     todoTab: 'main', // 'main' | 'extended'
     prodTab: 'snail', // 'snail' | 'local'
+    sysTab: 'users', // 'users' | 'api'
+    sysApiSub: 'ai', // 'ai' | 'woniugou'
+    sysMenuOpen: true,
     view: 'list', // 'list' | 'pick-main' | 'create'
     detailMainPid: null,
     mode: 'ai', // 'ai' | 'manual'
@@ -739,19 +750,26 @@
     quickEditId: null,
     discountModal: null,
     libFilter: { kw: '', cat: 'all' },
-    todoFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', checked: {} },
-    extFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all' },
-    prodFilter: { kw: '', source: 'all', cat1: 'all' },
+    todoFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', page: 1, pageSize: 20, checked: {} },
+    extFilter: { kw: '', cat1: 'all', cat2: 'all', cat3: 'all', page: 1, pageSize: 20 },
+    prodFilter: { kw: '', source: 'all', cat1: 'all', page: 1, pageSize: 20 },
     snailFilter: { kw: '', categoryId: 'all', cat1: 'all', status: 'all', page: 1, pageSize: 20, checked: {} },
     snailAddToExt: false,
     snailLastSync: HAS_API ? '已同步' : '演示模式',
     snailLoading: false,
     snailPulled: loadSnailPulled(),
+    snailPulledMap: {},
     snailCatalogMode: HAS_API ? 'sample' : 'offline',
     snailTotal: HAS_API ? 0 : SNAIL_MALL_CATALOG.length,
     snailPage: 1,
     snailPageSize: 20,
     wnTestResult: null,
+    wnSyncJob: null,
+    productStats: { total: 0, woniugouCount: 0, nativeCount: 0, extLibCount: 0, mockCount: 0 },
+    productCategories: [],
+    localProdPage: { items: [], total: 0, page: 1, pageSize: 20, totalPages: 1, loading: false, loaded: false },
+    todoProdPage: { items: [], total: 0, page: 1, pageSize: 20, totalPages: 1, loading: false, loaded: false },
+    extProdPage: { items: [], total: 0, page: 1, pageSize: 20, totalPages: 1, loading: false, loaded: false },
     settings: {
       mode: 'sample',
       apiBase: 'https://api.woniugg.com',
@@ -798,7 +816,14 @@
     dictionaries: { organizes: [], category_tree: [], scopes: [], dpa_groups: [], purchase_groups: [] },
     dictSyncedAt: '',
     syncLogs: [],
-    currentUser: null,
+    currentUser: HAS_API ? null : { id: 1, username: 'admin', displayName: '超级管理员', role: 'admin' },
+    adminUsers: HAS_API ? [] : [
+      { id: 1, username: 'admin', displayName: '超级管理员', role: 'admin', status: 'active', remark: '系统默认初始化账号（离线演示）', lastLoginAt: '当前会话', createdAt: '2026-12-26 10:00', updatedAt: '2026-12-26 10:00', activeSessions: 1 },
+      { id: 2, username: 'ops_lin', displayName: '林运营', role: 'operator', status: 'active', remark: '女装搭配审核与商品拉取（离线演示）', lastLoginAt: '昨天 18:20', createdAt: '2026-12-27 09:30', updatedAt: '2026-12-27 09:30', activeSessions: 0 }
+    ],
+    adminUsersLoading: false,
+    canManageUsers: true,
+    userFilter: { kw: '', role: 'all', status: 'all' },
     orderSummary: { orderCount: 0, bundleOrderCount: 0, gmv: 0 },
     orders: [],
     ordersLoading: false,
@@ -863,7 +888,11 @@
   function hydrateFromBootstrap(boot) {
     if (!boot) return;
     ST.dbPath = boot.dbPath || ST.dbPath;
-    if (boot.user) ST.currentUser = boot.user;
+    if (boot.user) {
+      ST.currentUser = boot.user;
+      ST.canManageUsers = !boot.user.role || boot.user.role === 'admin';
+    }
+    if (Array.isArray(boot.adminUsers)) ST.adminUsers = boot.adminUsers;
     if (boot.orderSummary) ST.orderSummary = boot.orderSummary;
     if (boot.settings) ST.settings = boot.settings;
     if (boot.aiConfig) {
@@ -875,6 +904,12 @@
     if (boot.dictSyncedAt) ST.dictSyncedAt = boot.dictSyncedAt;
     if (Array.isArray(boot.syncLogs)) ST.syncLogs = boot.syncLogs;
     if (boot.publishedAt != null) ST.publishedAt = boot.publishedAt;
+    if (boot.productStats) ST.productStats = Object.assign({}, ST.productStats, boot.productStats);
+    if (Array.isArray(boot.productCategories)) ST.productCategories = boot.productCategories.slice();
+    if (boot.woniugouSyncJob) {
+      ST.wnSyncJob = boot.woniugouSyncJob;
+      if (ST.wnSyncJob.status === 'running') startWnSyncPolling();
+    }
 
     if (HAS_API && Array.isArray(boot.woniugouSamples)) {
       var sampleArr = boot.woniugouSamples.map(normalizeWoniugouForUi).filter(Boolean);
@@ -887,29 +922,24 @@
     if (Array.isArray(boot.products) && boot.products.length) {
       var list = [];
       var pulled = [];
+      ST.snailPulledMap = {};
       boot.products.forEach(function (bp) {
-        var isWn = bp.source === 'woniugou';
-        var item = isWn ? normalizeWoniugouForUi(bp) : Object.assign({}, bp, {
-          source: bp.source || 'native',
-          sourceMall: '',
-          costTwd: bp.costTwd,
-          inExtLib: !!bp.inExtLib,
-          isMock: bp.isMock !== false
-        });
+        var item = cacheProductItem(bp);
+        if (!item) return;
         list.push(item);
-        if (isWn) {
-          pulled.push({ id: item.id, pulledAt: (bp.pulledAt || '').slice(0, 16).replace('T', ' ') || '已入库' });
+        if (bp.source === 'woniugou') {
+          var pAt = (bp.pulledAt || '').slice(0, 16).replace('T', ' ') || '已入库';
+          pulled.push({ id: item.id, pulledAt: pAt });
+          ST.snailPulledMap[item.id] = pAt;
           if (!SNAIL_MALL_MAP[item.id]) SNAIL_MALL_MAP[item.id] = item;
         }
-        if (B.categories) B.categories[item.id] = (bp.catPath && bp.catPath[0]) || B.categories[item.id] || '其他';
-        if (B.brands) B.brands[item.id] = bp.brand || B.brands[item.id] || '逛逛自營';
-        if (Array.isArray(bp.catPath) && bp.catPath.length) CAT_TREE_MAP[item.id] = bp.catPath.slice();
-        if (bp.costTwd != null) COST_MAP[item.id] = bp.costTwd;
       });
       D.products = list;
-      PM = {};
-      D.products.forEach(function (p) { PM[p.id] = p; });
       ST.snailPulled = pulled;
+      if (!ST.productStats.total) ST.productStats.total = list.length;
+      ST.localProdPage.loaded = false;
+      ST.todoProdPage.loaded = false;
+      ST.extProdPage.loaded = false;
     }
 
     if (Array.isArray(boot.extLibPids)) ST.extLibPids = boot.extLibPids.slice();
@@ -943,11 +973,375 @@
     }
   }
 
+  function cacheProductItem(bp) {
+    if (!bp || bp.id == null) return null;
+    var isWn = bp.source === 'woniugou';
+    var item = isWn ? normalizeWoniugouForUi(bp) : Object.assign({}, bp, {
+      source: bp.source || 'native',
+      sourceMall: '',
+      costTwd: bp.costTwd,
+      inExtLib: !!bp.inExtLib,
+      isMock: bp.isMock !== false
+    });
+    if (!item) return null;
+    item._fullLoaded = bp._fullLoaded !== false;
+    var prev = PM[item.id];
+    if (prev && prev._fullLoaded && !item._fullLoaded) {
+      item = Object.assign({}, prev, {
+        minPrice: item.minPrice,
+        maxPrice: item.maxPrice,
+        originalPrice: item.originalPrice,
+        inExtLib: item.inExtLib,
+        updatedAt: item.updatedAt,
+        _fullLoaded: true
+      });
+    }
+    PM[item.id] = item;
+    if (B.categories) B.categories[item.id] = (item.catPath && item.catPath[0]) || B.categories[item.id] || '其他';
+    if (B.brands) B.brands[item.id] = item.brand || B.brands[item.id] || '逛逛自營';
+    if (Array.isArray(item.catPath) && item.catPath.length) CAT_TREE_MAP[item.id] = item.catPath.slice();
+    if (item.costTwd != null) COST_MAP[item.id] = item.costTwd;
+    if (isWn) {
+      var pAt = (bp.pulledAt || '').slice(0, 16).replace('T', ' ') || '已入库';
+      ST.snailPulledMap[item.id] = pAt;
+    }
+    return item;
+  }
+
+  function localProductTotalCount() {
+    if (HAS_API && ST.productStats && ST.productStats.total > 0) return ST.productStats.total;
+    return D.products.length;
+  }
+  function extLibTotalCount() {
+    if (HAS_API && ST.productStats && ST.productStats.extLibCount != null && ST.productStats.total > 0) {
+      return ST.productStats.extLibCount;
+    }
+    return ST.extLibPids.length;
+  }
+
   function isSnailPulled(pid) {
+    if (ST.snailPulledMap && ST.snailPulledMap[pid]) return true;
+    var sItem = SNAIL_MALL_MAP[pid];
+    if (sItem && sItem.isPulled) return true;
     return ST.snailPulled.some(function (rec) { return rec.id === pid; });
   }
   function snailPulledRec(pid) {
+    if (ST.snailPulledMap && ST.snailPulledMap[pid]) return { id: pid, pulledAt: ST.snailPulledMap[pid] };
+    var sItem = SNAIL_MALL_MAP[pid];
+    if (sItem && sItem.isPulled) return { id: pid, pulledAt: (sItem.pulledAt || '').slice(0, 16).replace('T', ' ') || '已入库' };
     return ST.snailPulled.filter(function (rec) { return rec.id === pid; })[0] || null;
+  }
+
+  function renderPreservingFocus(inputId) {
+    var active = document.activeElement;
+    var keep = active && inputId && active.id === inputId;
+    var sStart = null, sEnd = null;
+    if (keep) {
+      try { sStart = active.selectionStart; sEnd = active.selectionEnd; } catch (e) {}
+    }
+    render();
+    if (keep) {
+      var next = document.getElementById(inputId);
+      if (next) {
+        next.focus();
+        if (sStart != null && sEnd != null) {
+          try { next.setSelectionRange(sStart, sEnd); } catch (e) {}
+        }
+      }
+    }
+  }
+
+  var localProdReqSeq = 0;
+  function fetchLocalProductsPage(resetPage, silent) {
+    if (!HAS_API) return;
+    var f = ST.prodFilter;
+    if (resetPage) f.page = 1;
+    var page = Math.max(1, Number(f.page) || 1);
+    var pageSize = Math.max(10, Math.min(100, Number(f.pageSize) || 20));
+    var seq = ++localProdReqSeq;
+    ST.localProdPage.loading = true;
+    if (!silent) renderPreservingFocus('prod_kw');
+    API.listLocalProducts({
+      page: page,
+      pageSize: pageSize,
+      source: f.source || 'all',
+      cat1: f.cat1 || 'all',
+      kw: (f.kw || '').trim()
+    }).then(function (res) {
+      if (seq !== localProdReqSeq) return;
+      var items = (res && Array.isArray(res.items) ? res.items : []).map(cacheProductItem).filter(Boolean);
+      ST.localProdPage = {
+        items: items,
+        total: Number(res && res.total) || 0,
+        page: Number(res && res.page) || page,
+        pageSize: Number(res && res.pageSize) || pageSize,
+        totalPages: Number(res && res.totalPages) || 1,
+        loading: false,
+        loaded: true
+      };
+      f.page = ST.localProdPage.page;
+      f.pageSize = ST.localProdPage.pageSize;
+      if (res && res.stats) ST.productStats = Object.assign({}, ST.productStats, res.stats);
+      if (res && Array.isArray(res.categories)) ST.productCategories = res.categories;
+      renderPreservingFocus('prod_kw');
+    }).catch(function (err) {
+      if (seq !== localProdReqSeq) return;
+      ST.localProdPage.loading = false;
+      renderPreservingFocus('prod_kw');
+      if (!silent) apiFailToast('加载本地商品库', err);
+    });
+  }
+
+  var todoProdReqSeq = 0;
+  function fetchTodoProductsPage(resetPage, silent) {
+    if (!HAS_API) return;
+    var f = ST.todoFilter;
+    if (resetPage) f.page = 1;
+    var page = Math.max(1, Number(f.page) || 1);
+    var pageSize = Math.max(10, Math.min(100, Number(f.pageSize) || 20));
+    var seq = ++todoProdReqSeq;
+    ST.todoProdPage.loading = true;
+    if (!silent) renderPreservingFocus('todo_kw');
+    API.listLocalProducts({
+      page: page,
+      pageSize: pageSize,
+      cat1: f.cat1 || 'all',
+      cat2: f.cat2 || 'all',
+      cat3: f.cat3 || 'all',
+      kw: (f.kw || '').trim()
+    }).then(function (res) {
+      if (seq !== todoProdReqSeq) return;
+      var items = (res && Array.isArray(res.items) ? res.items : []).map(cacheProductItem).filter(Boolean);
+      ST.todoProdPage = {
+        items: items,
+        total: Number(res && res.total) || 0,
+        page: Number(res && res.page) || page,
+        pageSize: Number(res && res.pageSize) || pageSize,
+        totalPages: Number(res && res.totalPages) || 1,
+        loading: false,
+        loaded: true
+      };
+      f.page = ST.todoProdPage.page;
+      f.pageSize = ST.todoProdPage.pageSize;
+      if (res && res.stats) ST.productStats = Object.assign({}, ST.productStats, res.stats);
+      if (res && Array.isArray(res.categories)) ST.productCategories = res.categories;
+      renderPreservingFocus('todo_kw');
+    }).catch(function (err) {
+      if (seq !== todoProdReqSeq) return;
+      ST.todoProdPage.loading = false;
+      renderPreservingFocus('todo_kw');
+      if (!silent) apiFailToast('加载待搭配商品', err);
+    });
+  }
+
+  var extProdReqSeq = 0;
+  function fetchExtProductsPage(resetPage, silent) {
+    if (!HAS_API) return;
+    var f = ST.extFilter;
+    if (resetPage) f.page = 1;
+    var page = Math.max(1, Number(f.page) || 1);
+    var pageSize = Math.max(10, Math.min(100, Number(f.pageSize) || 20));
+    var seq = ++extProdReqSeq;
+    ST.extProdPage.loading = true;
+    if (!silent) renderPreservingFocus('ext_kw');
+    API.listLocalProducts({
+      page: page,
+      pageSize: pageSize,
+      inExtLib: 1,
+      cat1: f.cat1 || 'all',
+      cat2: f.cat2 || 'all',
+      cat3: f.cat3 || 'all',
+      kw: (f.kw || '').trim()
+    }).then(function (res) {
+      if (seq !== extProdReqSeq) return;
+      var items = (res && Array.isArray(res.items) ? res.items : []).map(cacheProductItem).filter(Boolean);
+      ST.extProdPage = {
+        items: items,
+        total: Number(res && res.total) || 0,
+        page: Number(res && res.page) || page,
+        pageSize: Number(res && res.pageSize) || pageSize,
+        totalPages: Number(res && res.totalPages) || 1,
+        loading: false,
+        loaded: true
+      };
+      f.page = ST.extProdPage.page;
+      f.pageSize = ST.extProdPage.pageSize;
+      if (res && res.stats) ST.productStats = Object.assign({}, ST.productStats, res.stats);
+      if (res && Array.isArray(res.categories)) ST.productCategories = res.categories;
+      renderPreservingFocus('ext_kw');
+    }).catch(function (err) {
+      if (seq !== extProdReqSeq) return;
+      ST.extProdPage.loading = false;
+      renderPreservingFocus('ext_kw');
+      if (!silent) apiFailToast('加载扩展搭配库', err);
+    });
+  }
+
+  /* ---------- 蜗牛购一键全量 / 按分类同步轮询与弹窗 ---------- */
+  var wnSyncPollTimer = null;
+  function stopWnSyncPolling() {
+    if (wnSyncPollTimer) { clearInterval(wnSyncPollTimer); wnSyncPollTimer = null; }
+  }
+  function startWnSyncPolling() {
+    stopWnSyncPolling();
+    if (!HAS_API) return;
+    wnSyncPollTimer = setInterval(function () {
+      API.getWoniugouSyncStatus().then(function (res) {
+        if (!res) return;
+        if (res.productStats) ST.productStats = Object.assign({}, ST.productStats, res.productStats);
+        if (Array.isArray(res.productCategories)) ST.productCategories = res.productCategories;
+        var prevStatus = ST.wnSyncJob && ST.wnSyncJob.status;
+        ST.wnSyncJob = res.job || null;
+        if (!ST.wnSyncJob || ST.wnSyncJob.status !== 'running') {
+          stopWnSyncPolling();
+          ST.localProdPage.loaded = false;
+          ST.todoProdPage.loaded = false;
+          ST.extProdPage.loaded = false;
+          if (ST.nav === 'products' && ST.prodTab === 'snail') refreshWoniugouCatalog(true, false);
+          else if (ST.nav === 'products' && ST.prodTab === 'local') fetchLocalProductsPage(false, true);
+          else if (ST.nav === 'todo') {
+            if (ST.todoTab === 'extended') fetchExtProductsPage(false, true);
+            else fetchTodoProductsPage(false, true);
+          }
+          if (prevStatus === 'running' && ST.wnSyncJob) {
+            var j = ST.wnSyncJob;
+            var msg = j.status === 'completed'
+              ? ('全量同步完成：已写入 SQLite ' + money(j.savedCount) + ' 款商品（本地库共 ' + money(localProductTotalCount()) + ' 款）')
+              : (j.status === 'cancelled'
+                ? ('已停止同步：已保留已写入 SQLite 的 ' + money(j.savedCount) + ' 款商品')
+                : ('同步异常中止：已写入 ' + money(j.savedCount) + ' 款 · ' + (j.lastError || '请查看同步日志')));
+            toast(msg, {
+              actionText: '查看本地库 →',
+              onAction: function () {
+                ST.nav = 'products';
+                ST.prodTab = 'local';
+                render();
+                fetchLocalProductsPage(true, false);
+              }
+            });
+          }
+        }
+        if (ST.nav === 'products') render();
+      }).catch(function () {});
+    }, 1200);
+  }
+
+  function buildCurrentSnailScopeQuery() {
+    var f = ST.snailFilter || {};
+    var query = {};
+    var parts = [];
+    if (f.categoryId && f.categoryId !== 'all') {
+      query.categoryId = f.categoryId;
+      var flat = flattenCategoryOptions((ST.dictionaries && ST.dictionaries.category_tree) || []);
+      var hit = flat.filter(function (c) { return String(c.id) === String(f.categoryId); })[0];
+      parts.push('分类：' + (hit ? hit.name : ('#' + f.categoryId)));
+    }
+    var kw = (f.kw || '').trim();
+    if (kw) {
+      if (/^(?:outer|ext):/i.test(kw)) {
+        query.outerProductId = kw.replace(/^(?:outer|ext):/i, '').trim();
+        parts.push('外部ID：' + query.outerProductId);
+      } else if (/^[\d,\s，;；]+$/.test(kw)) {
+        var idTokens = kw.split(/[\s,，;；]+/).filter(Boolean);
+        if (idTokens.length) {
+          query.productId = idTokens.join(',');
+          parts.push('指定ID (' + idTokens.length + '个)');
+        }
+      } else if (/^[a-zA-Z0-9_-]{12,}$/.test(kw)) {
+        query.outerProductId = kw;
+        parts.push('外部ID：' + kw);
+      } else {
+        query.title = kw;
+        parts.push('标题含「' + kw + '」');
+      }
+    }
+    return {
+      query: query,
+      scopeLabel: parts.length ? parts.join(' · ') : '全部线上商品',
+      hasFilter: parts.length > 0
+    };
+  }
+
+  function renderWnSyncJobPanel() {
+    var j = ST.wnSyncJob;
+    if (!j) return '';
+    var isRun = j.status === 'running';
+    var isOk = j.status === 'completed';
+    var isErr = j.status === 'error';
+    var targetTotal = j.maxPages > 0 && j.totalRemote > 0
+      ? Math.min(j.totalRemote, j.maxPages * (j.pageSize || 100))
+      : (j.totalRemote || j.fetchedCount || 0);
+    var pct = isOk
+      ? 100
+      : (j.totalPages > 0
+        ? Math.min(99, Math.max(4, Math.round((j.currentPage / j.totalPages) * 100)))
+        : (isRun ? 8 : 0));
+    var statusDot = isRun
+      ? '<span class="dot-status is-pink"><i></i>后台同步中</span>'
+      : (isOk
+        ? '<span class="dot-status is-ok"><i></i>同步完成</span>'
+        : (isErr
+          ? '<span class="dot-status is-danger"><i></i>同步中止</span>'
+          : '<span class="dot-status is-warn"><i></i>已手动停止</span>'));
+    var panelCls = isRun ? ' is-running' : (isOk ? ' is-ok' : (isErr ? ' is-err' : ''));
+    return '<div class="wn-sync-panel' + panelCls + '" id="wn_sync_panel">' +
+      '<div class="wn-sync-hd">' +
+        '<div class="wn-sync-hd-l">' +
+          statusDot +
+          '<b>' + esc(j.scopeLabel || '全量同步') + '</b>' +
+          '<span class="pg-m tnum">已入库 <b>' + money(j.savedCount || 0) + '</b>' + (targetTotal ? (' / ' + money(targetTotal)) : '') + ' 款 · 第 ' + (j.currentPage || 0) + '/' + (j.totalPages || '?') + ' 页（' + pct + '%）</span>' +
+        '</div>' +
+        '<div class="wn-sync-hd-r">' +
+          (isRun
+            ? '<button type="button" class="btn btn-danger btn-xs" data-act="wn-sync-cancel">停止同步</button>'
+            : ((ST.nav === 'products' && ST.prodTab === 'local')
+                ? ''
+                : '<button type="button" class="btn btn-primary btn-xs" data-act="switch-prod-tab" data-v="local">查看本地库 (' + money(localProductTotalCount()) + ') →</button>') +
+              '<button type="button" class="btn btn-ghost btn-xs" data-act="wn-sync-dismiss">收起</button>') +
+        '</div>' +
+      '</div>' +
+      '<div class="wn-sync-track"><div class="wn-sync-fill" style="width:' + pct + '%"></div></div>' +
+      '<div class="wn-sync-meta tnum">' +
+        '<span>模式：' + (j.mode === 'live' ? '实时 HMAC 接口（100 条/页 · 事务批量入库）' : '样本调试模式') + (j.addToExt ? ' · 同时加入扩展库' : '') + (j.failedPages ? (' · 失败页 ' + j.failedPages) : '') + '</span>' +
+        '<span>' + (j.lastError ? ('提示：' + esc(j.lastError)) : ('本地库当前共 ' + money(localProductTotalCount()) + ' 款（分页按需加载，不卡顿）')) + '</span>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function openWnSyncAllModal() {
+    if (ST.wnSyncJob && ST.wnSyncJob.status === 'running') {
+      toast('后台全量同步正在执行，可在进度条中查看或停止');
+      return;
+    }
+    var scopeInfo = buildCurrentSnailScopeQuery();
+    var remoteTotal = HAS_API ? Number(ST.snailTotal || 0) : SNAIL_MALL_CATALOG.length;
+    var estPages = Math.max(1, Math.ceil(remoteTotal / 100));
+    var estSec = Math.max(2, Math.round(estPages * 0.35));
+    var estStr = estSec >= 60 ? ('约 ' + Math.ceil(estSec / 60) + ' 分钟') : ('约 ' + estSec + ' 秒');
+
+    openModal(
+      '<div class="modal-hd"><h3>' + ico('download') + ' 一键批量同步蜗牛购商品</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="modal-bd stack" style="gap:12px">' +
+        '<div class="confirm-sub">同步范围：<b>' + esc(scopeInfo.scopeLabel) + '</b> · 线上匹配 <b>' + money(remoteTotal) + '</b> 款（按 100 条/页共 <b>' + estPages + '</b> 页，预计耗时 ' + estStr + '）。</div>' +
+        '<div class="field">' +
+          '<label>本次同步上限</label>' +
+          '<select class="sel" id="wn_sync_max_pages">' +
+            '<option value="0" selected>全部同步（全部 ' + estPages + ' 页 / ' + money(remoteTotal) + ' 款）</option>' +
+            (estPages > 5 ? '<option value="5">仅同步前 500 款（5 页 · 快速试拉）</option>' : '') +
+            (estPages > 20 ? '<option value="20">仅同步前 2,000 款（20 页）</option>' : '') +
+            (estPages > 50 ? '<option value="50">仅同步前 5,000 款（50 页）</option>' : '') +
+          '</select>' +
+          '<div class="hint">服务端已启用 SQLite 事务批量写入、前后台服务端分页与详情按需加载，全量同步后页面仍可流畅打开。</div>' +
+        '</div>' +
+        '<label class="pill-chk" style="width:fit-content"><input type="checkbox" id="wn_sync_add_ext"' + (ST.snailAddToExt ? ' checked' : '') + '><span>同步入库后同时加入「扩展搭配库」</span></label>' +
+        '<div class="pg-m">同步在后台异步运行，期间可随时切换其他后台页面或点击「停止同步」（已写入的数据会自动保留）。</div>' +
+      '</div>' +
+      '<div class="modal-ft">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-act="close-modal">取消</button>' +
+        '<button type="button" class="btn btn-primary btn-sm" data-act="wn-sync-start">' + ico('download', 'sm') + ' 开始后台同步</button>' +
+      '</div>',
+      { wide: false }
+    );
   }
   function syncPulledProductsIntoCatalog() {
     if (HAS_API) return;
@@ -1063,7 +1457,19 @@
     if (!silent) render();
     API.listWoniugouProducts(query).then(function (res) {
       if (seq !== snailReqSeq) return;
-      var arr = (res && Array.isArray(res.content) ? res.content : []).map(normalizeWoniugouForUi).filter(Boolean);
+      var pulledMap = (res && res.pulledMap && typeof res.pulledMap === 'object') ? res.pulledMap : {};
+      var arr = (res && Array.isArray(res.content) ? res.content : []).map(function (raw) {
+        var it = normalizeWoniugouForUi(raw);
+        if (!it) return null;
+        if (raw && (raw.isPulled || pulledMap[it.id])) {
+          it.isPulled = true;
+          ST.snailPulledMap[it.id] = (raw.pulledAt || pulledMap[it.id] || '已入库').slice(0, 16).replace('T', ' ');
+        } else if (res && res.pulledMap && !pulledMap[it.id]) {
+          delete ST.snailPulledMap[it.id];
+          it.isPulled = false;
+        }
+        return it;
+      }).filter(Boolean);
       SNAIL_MALL_CATALOG = arr;
       arr.forEach(function (it) { SNAIL_MALL_MAP[it.id] = it; });
       ST.snailCatalogMode = res.mode || ST.settings.mode;
@@ -1104,9 +1510,22 @@
       toast('正在批量拉取 ' + ids.length + ' 款蜗牛购商品入库...');
       API.pullWoniugouProducts(ids, ST.snailAddToExt).then(function (res) {
         if (res && res.bootstrap) hydrateFromBootstrap(res.bootstrap);
+        var tsNow = nowTimeLabel();
+        if (res && Array.isArray(res.pulled)) {
+          res.pulled.forEach(function (it) {
+            var pidNum = Number((it && it.id) || it);
+            if (pidNum) {
+              ST.snailPulledMap[pidNum] = tsNow;
+              if (SNAIL_MALL_MAP[pidNum]) SNAIL_MALL_MAP[pidNum].isPulled = true;
+            }
+          });
+        }
+        ST.localProdPage.loaded = false;
+        ST.todoProdPage.loaded = false;
+        ST.extProdPage.loaded = false;
         var okCnt = (res && res.pulled ? res.pulled.length : 0);
         var failCnt = (res && res.failed ? res.failed.length : 0);
-        ST.snailLastSync = nowTimeLabel();
+        ST.snailLastSync = tsNow;
         render();
         if (failCnt && !okCnt) {
           toast('拉取失败：' + (res.failed[0].error || '未知错误'));
@@ -2367,7 +2786,46 @@
     '</div>';
   }
 
+  function collectCategoryCascadeOpts(c1, c2) {
+    var cat1Opts = ['all'];
+    var cat2Opts = ['all'];
+    var cat3Opts = ['all'];
+    var src = (HAS_API && Array.isArray(ST.productCategories) && ST.productCategories.length)
+      ? ST.productCategories
+      : D.products.map(function (p) { return catPathOf(p.id); });
+    src.forEach(function (path) {
+      var p1 = (path && path[0]) || '其他';
+      var p2 = (path && path[1]) || '其他';
+      var p3 = (path && path[2]) || '其他';
+      if (cat1Opts.indexOf(p1) < 0) cat1Opts.push(p1);
+      if ((c1 === 'all' || p1 === c1) && cat2Opts.indexOf(p2) < 0) cat2Opts.push(p2);
+      if ((c1 === 'all' || p1 === c1) && (c2 === 'all' || p2 === c2) && cat3Opts.indexOf(p3) < 0) cat3Opts.push(p3);
+    });
+    return { cat1Opts: cat1Opts, cat2Opts: cat2Opts, cat3Opts: cat3Opts };
+  }
+
+  function renderPagerHtml(actName, page, totalPages, total, pageSize, itemCount, loading) {
+    var curPage = Math.max(1, Number(page) || 1);
+    var tp = Math.max(1, Number(totalPages) || 1);
+    var tot = Math.max(0, Number(total) || 0);
+    var sz = Math.max(1, Number(pageSize) || 20);
+    var startRow = tot > 0 && itemCount > 0 ? ((curPage - 1) * sz + 1) : 0;
+    var endRow = startRow ? (startRow + itemCount - 1) : 0;
+    return '<div class="wn-pager">' +
+      '<span class="tnum">当前显示 ' + (startRow ? (startRow + ' - ' + endRow) : '0') + ' 条，共 ' + money(tot) + ' 款 · 第 ' + curPage + ' / ' + tp + ' 页</span>' +
+      '<div class="wn-pager-btns">' +
+        '<button type="button" class="btn btn-ghost btn-xs" data-act="' + esc(actName) + '" data-v="1"' + (curPage <= 1 || loading ? ' disabled' : '') + '>首页</button>' +
+        '<button type="button" class="btn btn-ghost btn-xs" data-act="' + esc(actName) + '" data-v="' + Math.max(1, curPage - 1) + '"' + (curPage <= 1 || loading ? ' disabled' : '') + '>上一页</button>' +
+        '<button type="button" class="btn btn-ghost btn-xs" data-act="' + esc(actName) + '" data-v="' + Math.min(tp, curPage + 1) + '"' + (curPage >= tp || loading ? ' disabled' : '') + '>下一页</button>' +
+        '<button type="button" class="btn btn-ghost btn-xs" data-act="' + esc(actName) + '" data-v="' + tp + '"' + (curPage >= tp || loading ? ' disabled' : '') + '>末页</button>' +
+      '</div>' +
+    '</div>';
+  }
+
   function filteredTodoProducts() {
+    if (HAS_API && ST.todoProdPage && ST.todoProdPage.loaded) {
+      return ST.todoProdPage.items || [];
+    }
     var kw = ST.todoFilter.kw || '';
     var c1 = ST.todoFilter.cat1 || 'all';
     var c2 = ST.todoFilter.cat2 || 'all';
@@ -2383,6 +2841,9 @@
   }
 
   function filteredExtProducts() {
+    if (HAS_API && ST.extProdPage && ST.extProdPage.loaded) {
+      return ST.extProdPage.items || [];
+    }
     var kw = ST.extFilter.kw || '';
     var c1 = ST.extFilter.cat1 || 'all';
     var c2 = ST.extFilter.cat2 || 'all';
@@ -2405,21 +2866,14 @@
     var c1 = ST.extFilter.cat1 || 'all';
     var c2 = ST.extFilter.cat2 || 'all';
     var c3 = ST.extFilter.cat3 || 'all';
-    var extSet = {};
-    ST.extLibPids.forEach(function (id) { extSet[id] = true; });
-
-    var cat1Opts = ['all'];
-    var cat2Opts = ['all'];
-    var cat3Opts = ['all'];
-    D.products.forEach(function (p) {
-      if (!extSet[p.id]) return;
-      var path = catPathOf(p.id);
-      if (cat1Opts.indexOf(path[0]) < 0) cat1Opts.push(path[0]);
-      if ((c1 === 'all' || path[0] === c1) && cat2Opts.indexOf(path[1]) < 0) cat2Opts.push(path[1]);
-      if ((c1 === 'all' || path[0] === c1) && (c2 === 'all' || path[1] === c2) && cat3Opts.indexOf(path[2]) < 0) cat3Opts.push(path[2]);
-    });
+    var curPageSize = Math.max(10, Number(ST.extFilter.pageSize) || 20);
+    var catRes = collectCategoryCascadeOpts(c1, c2);
+    var cat1Opts = catRes.cat1Opts;
+    var cat2Opts = catRes.cat2Opts;
+    var cat3Opts = catRes.cat3Opts;
 
     var list = filteredExtProducts();
+    var totalCount = (HAS_API && ST.extProdPage.loaded) ? ST.extProdPage.total : list.length;
 
     return '<div class="stack">' +
       '<div class="toolbar">' +
@@ -2439,7 +2893,14 @@
               return '<option value="' + esc(c) + '"' + (c3 === c ? ' selected' : '') + '>' + (c === 'all' ? '三级品类' : esc(c)) + '</option>';
             }).join('') +
           '</select>' +
-          '<span class="pg-m tnum">共 ' + list.length + ' 款 · 仅作附属搭配池</span>' +
+          (HAS_API
+            ? '<select class="sel" data-ext-filter="pageSize" style="width:94px">' +
+                [20, 50, 100].map(function (sz) {
+                  return '<option value="' + sz + '"' + (curPageSize === sz ? ' selected' : '') + '>' + sz + ' 条/页</option>';
+                }).join('') +
+              '</select>'
+            : '') +
+          '<span class="pg-m tnum">共 ' + money(totalCount) + ' 款 · 仅作附属搭配池</span>' +
         '</div>' +
         '<div class="toolbar-r">' +
           renderSearchBox('ext_kw', kw, '搜索商品ID / 名称…', 230) +
@@ -2455,30 +2916,36 @@
           '<th>操作</th>' +
         '</tr></thead>' +
         '<tbody>' +
-          (list.length
-            ? list.map(function (p) {
-                var path = catPathOf(p.id);
-                return '<tr>' +
-                  '<td><div class="pg-prod pp-clickable" data-act="preview-product" data-pid="' + p.id + '" title="点击预览商品详情">' +
-                    '<img src="' + esc(prodImg(p)) + '" alt="">' +
-                    '<div style="min-width:0">' +
-                      '<div class="pg-t">' + esc(p.title) + '</div>' +
-                      '<div class="pg-m tnum">#' + p.id + '</div>' +
-                      colorSwatchesInline(p.id) +
-                    '</div>' +
-                  '</div></td>' +
-                  '<td><div class="cat-crumb"><span>' + esc(path[0]) + '</span><span class="cat-sep">/</span><span>' + esc(path[1]) + '</span><span class="cat-sep">/</span><span class="cat-leaf">' + esc(path[2]) + '</span></div>' +
-                    '<div class="pg-m">' + esc(brandOf(p.id)) + '</div></td>' +
-                  '<td class="tnum" style="white-space:nowrap"><b>NT$' + money(p.minPrice || listPrice(p)) + '</b></td>' +
-                  '<td><div class="pg-ops">' +
-                    '<button class="btn btn-subtle btn-xs" data-act="preview-product" data-pid="' + p.id + '">预览</button>' +
-                    '<button class="btn btn-subtle is-danger btn-xs" data-act="ext-remove" data-pid="' + p.id + '">移出</button>' +
-                  '</div></td>' +
-                '</tr>';
-              }).join('')
-            : '<tr><td colspan="4" style="text-align:center;padding:34px;color:var(--ink-3)">扩展库暂无符合条件的商品</td></tr>') +
+          (ST.extProdPage.loading
+            ? renderTableSkeleton(4, 5, false)
+            : (list.length
+              ? list.map(function (p) {
+                  var path = catPathOf(p.id);
+                  return '<tr>' +
+                    '<td><div class="pg-prod pp-clickable" data-act="preview-product" data-pid="' + p.id + '" title="点击预览商品详情">' +
+                      '<img src="' + esc(prodImg(p)) + '" alt="">' +
+                      '<div style="min-width:0">' +
+                        '<div class="pg-t">' + esc(p.title) + '</div>' +
+                        '<div class="pg-m tnum">#' + p.id + '</div>' +
+                        colorSwatchesInline(p.id) +
+                      '</div>' +
+                    '</div></td>' +
+                    '<td><div class="cat-crumb"><span>' + esc(path[0]) + '</span><span class="cat-sep">/</span><span>' + esc(path[1]) + '</span><span class="cat-sep">/</span><span class="cat-leaf">' + esc(path[2]) + '</span></div>' +
+                      '<div class="pg-m">' + esc(brandOf(p.id)) + '</div></td>' +
+                    '<td class="tnum" style="white-space:nowrap"><b>NT$' + money(p.minPrice || listPrice(p)) + '</b></td>' +
+                    '<td><div class="pg-ops">' +
+                      '<button class="btn btn-subtle btn-xs" data-act="preview-product" data-pid="' + p.id + '">预览</button>' +
+                      '<button class="btn btn-subtle is-danger btn-xs" data-act="ext-remove" data-pid="' + p.id + '">移出</button>' +
+                    '</div></td>' +
+                  '</tr>';
+                }).join('')
+              : '<tr><td colspan="4" style="text-align:center;padding:34px;color:var(--ink-3)">扩展库暂无符合条件的商品</td></tr>')) +
         '</tbody>' +
-      '</table></div></div>' +
+      '</table></div>' +
+      (HAS_API
+        ? renderPagerHtml('ext-prod-page', ST.extProdPage.page, ST.extProdPage.totalPages, totalCount, curPageSize, list.length, ST.extProdPage.loading)
+        : '') +
+      '</div>' +
     '</div>';
   }
 
@@ -2489,17 +2956,13 @@
     var c1 = ST.todoFilter.cat1 || 'all';
     var c2 = ST.todoFilter.cat2 || 'all';
     var c3 = ST.todoFilter.cat3 || 'all';
+    var curPageSize = Math.max(10, Number(ST.todoFilter.pageSize) || 20);
     var checkedMap = ST.todoFilter.checked || {};
 
-    var cat1Opts = ['all'];
-    var cat2Opts = ['all'];
-    var cat3Opts = ['all'];
-    D.products.forEach(function (p) {
-      var path = catPathOf(p.id);
-      if (cat1Opts.indexOf(path[0]) < 0) cat1Opts.push(path[0]);
-      if ((c1 === 'all' || path[0] === c1) && cat2Opts.indexOf(path[1]) < 0) cat2Opts.push(path[1]);
-      if ((c1 === 'all' || path[0] === c1) && (c2 === 'all' || path[1] === c2) && cat3Opts.indexOf(path[2]) < 0) cat3Opts.push(path[2]);
-    });
+    var catRes = collectCategoryCascadeOpts(c1, c2);
+    var cat1Opts = catRes.cat1Opts;
+    var cat2Opts = catRes.cat2Opts;
+    var cat3Opts = catRes.cat3Opts;
 
     var countsByProd = {};
     ST.pairedSets.forEach(function (r) {
@@ -2509,6 +2972,7 @@
     });
 
     var list = filteredTodoProducts();
+    var totalCount = (HAS_API && ST.todoProdPage.loaded) ? ST.todoProdPage.total : list.length;
     var checkedIds = list.filter(function (p) { return !!checkedMap[p.id]; }).map(function (p) { return p.id; });
     var allChecked = list.length > 0 && checkedIds.length === list.length;
 
@@ -2516,7 +2980,7 @@
     var imgMode = ST.todoAiImageMode || 'both';
     var setSize = Math.max(2, Math.min(5, Math.floor(Number(ST.todoAiSetSize) || 3)));
     var aiCount = Math.max(1, Math.min(30, Math.floor(Number(ST.todoAiCount) || 3)));
-    var targetDesc = checkedIds.length ? ('已选 ' + checkedIds.length + ' 款') : ('列表 ' + list.length + ' 款');
+    var targetDesc = checkedIds.length ? ('已选 ' + checkedIds.length + ' 款') : ('本页 ' + list.length + ' 款');
     var batchBtnText = ST.todoBatchLoading
       ? '生成中…'
       : ('AI 生成 ' + aiCount + ' 套 · ' + setSize + '件套（' + targetDesc + '）');
@@ -2538,7 +3002,7 @@
           '<span class="strip-lbl">范围</span>' +
           '<div class="seg-group">' +
             '<button type="button" class="seg-btn' + (scope === 'list' ? ' on' : '') + '" data-act="todo-scope" data-v="list">当前列表</button>' +
-            '<button type="button" class="seg-btn' + (scope === 'extended' ? ' on' : '') + '" data-act="todo-scope" data-v="extended">扩展库 (' + ST.extLibPids.length + ')</button>' +
+            '<button type="button" class="seg-btn' + (scope === 'extended' ? ' on' : '') + '" data-act="todo-scope" data-v="extended">扩展库 (' + money(extLibTotalCount()) + ')</button>' +
           '</div>' +
           '<span class="strip-div"></span>' +
           '<span class="strip-lbl">规格</span>' +
@@ -2587,7 +3051,14 @@
               return '<option value="' + esc(c) + '"' + (c3 === c ? ' selected' : '') + '>' + (c === 'all' ? '三级品类' : esc(c)) + '</option>';
             }).join('') +
           '</select>' +
-          '<span class="pg-m tnum">共 ' + list.length + ' 款' + (checkedIds.length ? ' · 已选 ' + checkedIds.length : '') + '</span>' +
+          (HAS_API
+            ? '<select class="sel" data-todo-filter="pageSize" style="width:94px">' +
+                [20, 50, 100].map(function (sz) {
+                  return '<option value="' + sz + '"' + (curPageSize === sz ? ' selected' : '') + '>' + sz + ' 条/页</option>';
+                }).join('') +
+              '</select>'
+            : '') +
+          '<span class="pg-m tnum">共 ' + money(totalCount) + ' 款' + (checkedIds.length ? ' · 已选 ' + checkedIds.length : '') + '</span>' +
         '</div>' +
         '<div class="toolbar-r">' +
           renderSearchBox('todo_kw', kw, '搜索商品ID（多ID空格分隔）/ 名称…', 260) +
@@ -2604,40 +3075,46 @@
           '<th>操作</th>' +
         '</tr></thead>' +
         '<tbody>' +
-          (list.length
-            ? list.map(function (p) {
-                var c = countsByProd[p.id] || { approved: 0, pending: 0 };
-                var isOn = !!checkedMap[p.id];
-                var inExt = ST.extLibPids.indexOf(p.id) > -1;
-                var path = catPathOf(p.id);
-                return '<tr class="' + (isOn ? 'is-selected' : '') + '">' +
-                  '<td><input type="checkbox"' + (isOn ? ' checked' : '') + ' data-todo-chk="' + p.id + '"></td>' +
-                  '<td><div class="pg-prod pp-clickable" data-act="preview-product" data-pid="' + p.id + '" title="点击预览商品详情">' +
-                    '<img src="' + esc(prodImg(p)) + '" alt="">' +
-                    '<div style="min-width:0">' +
-                      '<div class="pg-t">' + esc(p.title) + '</div>' +
-                      '<div class="pg-m tnum">#' + p.id + '</div>' +
-                      colorSwatchesInline(p.id) +
-                    '</div>' +
-                  '</div></td>' +
-                  '<td><div class="cat-crumb"><span>' + esc(path[0]) + '</span><span class="cat-sep">/</span><span>' + esc(path[1]) + '</span><span class="cat-sep">/</span><span class="cat-leaf">' + esc(path[2]) + '</span></div>' +
-                    '<div class="pg-m">' + esc(brandOf(p.id)) + '</div></td>' +
-                  '<td class="tnum" style="white-space:nowrap"><b>NT$' + money(p.minPrice || listPrice(p)) + '</b></td>' +
-                  '<td class="tnum" style="white-space:nowrap">' +
-                    (c.approved ? '<span class="tag tag-ok">已审 ' + c.approved + '</span> ' : '') +
-                    (c.pending ? '<span class="tag tag-warn">待审 ' + c.pending + '</span>' : '') +
-                    (!c.approved && !c.pending ? '<span style="color:var(--ink-3)">—</span>' : '') +
-                  '</td>' +
-                  '<td><div class="pg-ops">' +
-                    '<button class="btn btn-primary btn-xs" data-act="open-pair-lib" data-pid="' + p.id + '">' + ico('plus', 'sm') + ' 搭配</button>' +
-                    '<button class="btn ' + (inExt ? 'btn-ok-soft' : 'btn-ghost') + ' btn-xs" data-act="ext-toggle" data-pid="' + p.id + '">' + (inExt ? '已在扩展库' : '+ 扩展库') + '</button>' +
-                    '<button class="btn btn-subtle btn-icon sm" data-act="preview-product" data-pid="' + p.id + '" title="预览商品">' + ico('eye', 'sm') + '</button>' +
-                  '</div></td>' +
-                '</tr>';
-              }).join('')
-            : '<tr><td colspan="6" style="text-align:center;padding:34px;color:var(--ink-3)">未找到符合条件的商品</td></tr>') +
+          (ST.todoProdPage.loading
+            ? renderTableSkeleton(6, 5, true)
+            : (list.length
+              ? list.map(function (p) {
+                  var c = countsByProd[p.id] || { approved: 0, pending: 0 };
+                  var isOn = !!checkedMap[p.id];
+                  var inExt = Boolean(p.inExtLib) || ST.extLibPids.indexOf(p.id) > -1;
+                  var path = catPathOf(p.id);
+                  return '<tr class="' + (isOn ? 'is-selected' : '') + '">' +
+                    '<td><input type="checkbox"' + (isOn ? ' checked' : '') + ' data-todo-chk="' + p.id + '"></td>' +
+                    '<td><div class="pg-prod pp-clickable" data-act="preview-product" data-pid="' + p.id + '" title="点击预览商品详情">' +
+                      '<img src="' + esc(prodImg(p)) + '" alt="">' +
+                      '<div style="min-width:0">' +
+                        '<div class="pg-t">' + esc(p.title) + '</div>' +
+                        '<div class="pg-m tnum">#' + p.id + '</div>' +
+                        colorSwatchesInline(p.id) +
+                      '</div>' +
+                    '</div></td>' +
+                    '<td><div class="cat-crumb"><span>' + esc(path[0]) + '</span><span class="cat-sep">/</span><span>' + esc(path[1]) + '</span><span class="cat-sep">/</span><span class="cat-leaf">' + esc(path[2]) + '</span></div>' +
+                      '<div class="pg-m">' + esc(brandOf(p.id)) + '</div></td>' +
+                    '<td class="tnum" style="white-space:nowrap"><b>NT$' + money(p.minPrice || listPrice(p)) + '</b></td>' +
+                    '<td class="tnum" style="white-space:nowrap">' +
+                      (c.approved ? '<span class="tag tag-ok">已审 ' + c.approved + '</span> ' : '') +
+                      (c.pending ? '<span class="tag tag-warn">待审 ' + c.pending + '</span>' : '') +
+                      (!c.approved && !c.pending ? '<span style="color:var(--ink-3)">—</span>' : '') +
+                    '</td>' +
+                    '<td><div class="pg-ops">' +
+                      '<button class="btn btn-primary btn-xs" data-act="open-pair-lib" data-pid="' + p.id + '">' + ico('plus', 'sm') + ' 搭配</button>' +
+                      '<button class="btn ' + (inExt ? 'btn-ok-soft' : 'btn-ghost') + ' btn-xs" data-act="ext-toggle" data-pid="' + p.id + '">' + (inExt ? '已在扩展库' : '+ 扩展库') + '</button>' +
+                      '<button class="btn btn-subtle btn-icon sm" data-act="preview-product" data-pid="' + p.id + '" title="预览商品">' + ico('eye', 'sm') + '</button>' +
+                    '</div></td>' +
+                  '</tr>';
+                }).join('')
+              : '<tr><td colspan="6" style="text-align:center;padding:34px;color:var(--ink-3)">未找到符合条件的商品</td></tr>')) +
         '</tbody>' +
-      '</table></div></div>' +
+      '</table></div>' +
+      (HAS_API
+        ? renderPagerHtml('todo-prod-page', ST.todoProdPage.page, ST.todoProdPage.totalPages, totalCount, curPageSize, list.length, ST.todoProdPage.loading)
+        : '') +
+      '</div>' +
       bulkBarHtml +
     '</div>';
   }
@@ -3243,6 +3720,12 @@
         '</div>'
       : '';
 
+    var scopeInfo = buildCurrentSnailScopeQuery();
+    var syncRunning = Boolean(ST.wnSyncJob && ST.wnSyncJob.status === 'running');
+    var syncAllLabel = syncRunning
+      ? ('同步中 ' + (ST.wnSyncJob.currentPage || 0) + '/' + (ST.wnSyncJob.totalPages || '?') + ' 页')
+      : ((scopeInfo.hasFilter ? '同步当前筛选' : '一键同步全部') + ' (' + money(remoteTotal) + ')');
+
     return '<div class="stack">' +
       '<div class="compact-strip">' +
         '<div class="compact-strip-l">' +
@@ -3257,14 +3740,16 @@
           '<label class="switch" style="font-size:11.5px"><input type="checkbox"' + (ST.snailAddToExt ? ' checked' : '') + ' data-snail-add-ext="1"><span class="track"></span><span>同步加扩展库</span></label>' +
           '<span class="strip-div"></span>' +
           '<div style="display:inline-flex;align-items:center;gap:4px">' +
-            '<input class="inp tnum" id="wn_pull_id_inp" style="width:190px;height:28px;font-size:12px" placeholder="按 ID 拉取，如 429662,429661">' +
+            '<input class="inp tnum" id="wn_pull_id_inp" style="width:170px;height:28px;font-size:12px" placeholder="按 ID 拉取，如 429662,429661">' +
             '<button class="btn btn-ghost btn-sm" data-act="wn-pull-by-id">拉取</button>' +
           '</div>' +
           '<button class="btn btn-subtle btn-icon" data-act="snail-refresh" title="刷新蜗牛购列表">' + ico('refresh', 'sm') + '</button>' +
+          '<button class="btn btn-brand btn-sm" id="wn_sync_all_btn" data-act="wn-open-sync-all"' + (syncRunning ? ' disabled' : '') + ' title="后台按 100 条/页自动翻页同步当前筛选的全部商品">' + ico('download', 'sm') + ' ' + syncAllLabel + '</button>' +
           (totalUnpulled > 0
             ? '<button class="btn btn-primary btn-sm" data-act="snail-pull-selected">' + ico('download', 'sm') + ' ' + (checkedIds.length ? '拉取已选 (' + checkedIds.length + ')' : '拉取本页 (' + unpulledInList.length + ')') + '</button>'
             : '<button class="btn btn-ghost btn-sm" data-act="switch-prod-tab" data-v="local">查看本地库 →</button>') +
         '</div>' +
+        renderWnSyncJobPanel() +
       '</div>' +
 
       '<div class="toolbar">' +
@@ -3379,17 +3864,23 @@
   function renderLocalProductsView() {
     var f = ST.prodFilter;
     var kw = f.kw || '';
-    var list = D.products.filter(function (p) {
-      var fromSnail = p.sourceMall === '蜗牛购商城' || p.source === 'woniugou';
-      if (f.source === 'snail' && !fromSnail) return false;
-      if (f.source === 'native' && fromSnail) return false;
-      if (f.cat1 !== 'all' && catOf(p.id) !== f.cat1) return false;
-      var hay = [p.id, p.snailCode || '', p.barcode || '', p.title, brandOf(p.id), p.organize || '', p.supplier || '', catPathOf(p.id).join(' '), p.sourceMall || '本地示例'].join(' ');
-      return matchMultiIdsOrText([p.id], hay, kw);
-    });
-    var cats = ['all', '服裝', '運動鞋', '包袋'];
+    var curPageSize = Math.max(10, Number(f.pageSize) || 20);
+    var useServerPage = HAS_API && ST.localProdPage && ST.localProdPage.loaded;
+    var list = useServerPage
+      ? (ST.localProdPage.items || [])
+      : D.products.filter(function (p) {
+          var fromSnail = p.sourceMall === '蜗牛购商城' || p.source === 'woniugou';
+          if (f.source === 'snail' && !fromSnail) return false;
+          if (f.source === 'native' && fromSnail) return false;
+          if (f.cat1 !== 'all' && catOf(p.id) !== f.cat1) return false;
+          var hay = [p.id, p.snailCode || '', p.barcode || '', p.title, brandOf(p.id), p.organize || '', p.supplier || '', catPathOf(p.id).join(' '), p.sourceMall || '本地示例'].join(' ');
+          return matchMultiIdsOrText([p.id], hay, kw);
+        });
+    var totalCount = useServerPage ? ST.localProdPage.total : list.length;
+    var cats = collectCategoryCascadeOpts('all', 'all').cat1Opts;
 
     return '<div class="stack">' +
+      (ST.wnSyncJob ? '<div class="compact-strip">' + renderWnSyncJobPanel() + '</div>' : '') +
       '<div class="toolbar">' +
         '<div class="toolbar-l">' +
           '<div class="seg-group">' +
@@ -3403,10 +3894,17 @@
               return '<option value="' + esc(c) + '"' + (f.cat1 === c ? ' selected' : '') + '>' + (c === 'all' ? '全部品类' : esc(c)) + '</option>';
             }).join('') +
           '</select>' +
-          '<span class="pg-m tnum">共 ' + list.length + ' 款</span>' +
+          (HAS_API
+            ? '<select class="sel" data-prod-filter="pageSize" style="width:94px">' +
+                [20, 50, 100].map(function (sz) {
+                  return '<option value="' + sz + '"' + (curPageSize === sz ? ' selected' : '') + '>' + sz + ' 条/页</option>';
+                }).join('') +
+              '</select>'
+            : '') +
+          '<span class="pg-m tnum">共 ' + money(totalCount) + ' 款</span>' +
         '</div>' +
         '<div class="toolbar-r">' +
-          renderSearchBox('prod_kw', kw, '搜索商品ID / 条码 / 名称…', 240) +
+          renderSearchBox('prod_kw', kw, '搜索商品ID / 货号 / 名称…', 240) +
         '</div>' +
       '</div>' +
 
@@ -3419,44 +3917,50 @@
           '<th>操作</th>' +
         '</tr></thead>' +
         '<tbody>' +
-          (list.length
-            ? list.map(function (p) {
-                var fromSnail = p.sourceMall === '蜗牛购商城' || p.source === 'woniugou';
-                var path = catPathOf(p.id);
-                var inExt = ST.extLibPids.indexOf(p.id) > -1;
-                var cny = Number(p.purchasePriceCny || 0);
-                return '<tr>' +
-                  '<td><div class="pg-prod pp-clickable" data-act="preview-product" data-pid="' + p.id + '" title="点击预览商品详情">' +
-                    '<img src="' + esc(prodImg(p)) + '" alt="">' +
-                    '<div style="min-width:0">' +
-                      '<div class="pg-t">' + esc(p.title) + '</div>' +
-                      '<div class="pg-m tnum">#' + p.id + (p.barcode ? ' · ' + esc(p.barcode) : '') + '</div>' +
-                    '</div>' +
-                  '</div></td>' +
-                  '<td style="white-space:nowrap">' +
-                    (fromSnail
-                      ? '<span class="tag tag-snail">蜗牛购</span>' + (p.shopDelivery ? ' <span class="tag tag-blue">店配</span>' : '')
-                      : '<span class="tag tag-native">内置</span>') +
-                  '</td>' +
-                  '<td><div class="cat-crumb"><span>' + esc(path[0]) + '</span><span class="cat-sep">/</span><span>' + esc(path[1]) + '</span><span class="cat-sep">/</span><span class="cat-leaf">' + esc(path[2]) + '</span></div>' +
-                    '<div class="pg-m">' + esc(brandOf(p.id)) + '</div></td>' +
-                  '<td class="tnum" style="white-space:nowrap">' +
-                    '<div><b>NT$' + money(p.minPrice || listPrice(p)) + '</b></div>' +
-                    '<div class="pg-m">' + (cny > 0 ? '¥' + cny.toFixed(1) + ' · ' : '') + '成本 NT$' + money(costOf(p.id)) + '</div>' +
-                  '</td>' +
-                  '<td><div class="pg-ops">' +
-                    '<button class="btn btn-primary btn-xs" data-act="open-pair-lib" data-pid="' + p.id + '">搭配</button>' +
-                    '<button class="btn ' + (inExt ? 'btn-ok-soft' : 'btn-ghost') + ' btn-xs" data-act="ext-toggle" data-pid="' + p.id + '">' + (inExt ? '已加扩展' : '+ 扩展库') + '</button>' +
-                    '<button class="btn btn-subtle btn-icon sm" data-act="preview-product" data-pid="' + p.id + '" title="预览详情">' + ico('eye', 'sm') + '</button>' +
-                    (fromSnail
-                      ? '<button class="btn btn-subtle is-danger btn-icon sm" data-act="snail-remove-local" data-pid="' + p.id + '" title="移出本地库">' + ico('trash', 'sm') + '</button>'
-                      : '') +
-                  '</div></td>' +
-                '</tr>';
-              }).join('')
-            : '<tr><td colspan="5" style="text-align:center;padding:34px;color:var(--ink-3)">暂无符合条件的商品</td></tr>') +
+          (ST.localProdPage.loading
+            ? renderTableSkeleton(5, 6, false)
+            : (list.length
+              ? list.map(function (p) {
+                  var fromSnail = p.sourceMall === '蜗牛购商城' || p.source === 'woniugou';
+                  var path = catPathOf(p.id);
+                  var inExt = Boolean(p.inExtLib) || ST.extLibPids.indexOf(p.id) > -1;
+                  var cny = Number(p.purchasePriceCny || 0);
+                  return '<tr>' +
+                    '<td><div class="pg-prod pp-clickable" data-act="preview-product" data-pid="' + p.id + '" title="点击预览商品详情">' +
+                      '<img src="' + esc(prodImg(p)) + '" alt="">' +
+                      '<div style="min-width:0">' +
+                        '<div class="pg-t">' + esc(p.title) + '</div>' +
+                        '<div class="pg-m tnum">#' + p.id + (p.barcode ? ' · ' + esc(p.barcode) : '') + '</div>' +
+                      '</div>' +
+                    '</div></td>' +
+                    '<td style="white-space:nowrap">' +
+                      (fromSnail
+                        ? '<span class="tag tag-snail">蜗牛购</span>' + (p.shopDelivery ? ' <span class="tag tag-blue">店配</span>' : '')
+                        : '<span class="tag tag-native">内置</span>') +
+                    '</td>' +
+                    '<td><div class="cat-crumb"><span>' + esc(path[0]) + '</span><span class="cat-sep">/</span><span>' + esc(path[1]) + '</span><span class="cat-sep">/</span><span class="cat-leaf">' + esc(path[2]) + '</span></div>' +
+                      '<div class="pg-m">' + esc(brandOf(p.id)) + '</div></td>' +
+                    '<td class="tnum" style="white-space:nowrap">' +
+                      '<div><b>NT$' + money(p.minPrice || listPrice(p)) + '</b></div>' +
+                      '<div class="pg-m">' + (cny > 0 ? '¥' + cny.toFixed(1) + ' · ' : '') + '成本 NT$' + money(costOf(p.id)) + '</div>' +
+                    '</td>' +
+                    '<td><div class="pg-ops">' +
+                      '<button class="btn btn-primary btn-xs" data-act="open-pair-lib" data-pid="' + p.id + '">搭配</button>' +
+                      '<button class="btn ' + (inExt ? 'btn-ok-soft' : 'btn-ghost') + ' btn-xs" data-act="ext-toggle" data-pid="' + p.id + '">' + (inExt ? '已加扩展' : '+ 扩展库') + '</button>' +
+                      '<button class="btn btn-subtle btn-icon sm" data-act="preview-product" data-pid="' + p.id + '" title="预览详情">' + ico('eye', 'sm') + '</button>' +
+                      (fromSnail
+                        ? '<button class="btn btn-subtle is-danger btn-icon sm" data-act="snail-remove-local" data-pid="' + p.id + '" title="移出本地库">' + ico('trash', 'sm') + '</button>'
+                        : '') +
+                    '</div></td>' +
+                  '</tr>';
+                }).join('')
+              : '<tr><td colspan="5" style="text-align:center;padding:34px;color:var(--ink-3)">暂无符合条件的商品</td></tr>')) +
         '</tbody>' +
-      '</table></div></div>' +
+      '</table></div>' +
+      (HAS_API
+        ? renderPagerHtml('local-prod-page', ST.localProdPage.page, ST.localProdPage.totalPages, totalCount, curPageSize, list.length, ST.localProdPage.loading)
+        : '') +
+      '</div>' +
     '</div>';
   }
 
@@ -3804,6 +4308,367 @@
     '</div>';
   }
 
+  /* ---------- 系统管理：用户管理 & 统一 API 配置 ---------- */
+  function adminRoleLabel(role) {
+    if (role === 'admin') return '超级管理员';
+    if (role === 'viewer') return '只读访客';
+    return '运营人员';
+  }
+  function adminRoleTagHtml(role) {
+    if (role === 'admin') return '<span class="tag tag-pink">' + ico('shield', 'sm') + ' 超级管理员</span>';
+    if (role === 'viewer') return '<span class="tag tag-gray">只读访客</span>';
+    return '<span class="tag tag-blue">运营人员</span>';
+  }
+  function formatShortIso(ts) {
+    var s = String(ts || '').trim();
+    if (!s) return '—';
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)) {
+      var d = new Date(s);
+      if (!isNaN(d.getTime())) {
+        var p = function (n) { return n < 10 ? '0' + n : String(n); };
+        return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+      }
+      return s.slice(0, 16).replace('T', ' ');
+    }
+    return s;
+  }
+
+  function fetchAdminUsers(silent) {
+    if (!HAS_API) return;
+    if (!silent) { ST.adminUsersLoading = true; render(); }
+    API.listAdminUsers().then(function (res) {
+      ST.adminUsersLoading = false;
+      if (res && Array.isArray(res.users)) ST.adminUsers = res.users;
+      if (res && typeof res.canManageUsers === 'boolean') ST.canManageUsers = res.canManageUsers;
+      render();
+    }).catch(function (err) {
+      ST.adminUsersLoading = false;
+      render();
+      if (!silent) apiFailToast('加载用户列表', err);
+    });
+  }
+
+  function isCurrentAdminUser(u) {
+    if (!u || !ST.currentUser) return false;
+    if (ST.currentUser.id != null && Number(ST.currentUser.id) === Number(u.id)) return true;
+    return String(ST.currentUser.username || '') === String(u.username || '');
+  }
+
+  function renderSystemUsersView() {
+    var users = Array.isArray(ST.adminUsers) ? ST.adminUsers : [];
+    var uf = ST.userFilter || { kw: '', role: 'all', status: 'all' };
+    var kw = String(uf.kw || '').trim().toLowerCase();
+    var activeCnt = users.filter(function (u) { return u.status !== 'disabled'; }).length;
+    var disabledCnt = users.length - activeCnt;
+    var adminCnt = users.filter(function (u) { return u.role === 'admin' && u.status !== 'disabled'; }).length;
+    var sessionCnt = users.reduce(function (s, u) { return s + (Number(u.activeSessions) || 0); }, 0);
+    var curUser = ST.currentUser || { username: 'admin', displayName: '超级管理员', role: 'admin' };
+
+    var filtered = users.filter(function (u) {
+      if (uf.role && uf.role !== 'all' && u.role !== uf.role) return false;
+      if (uf.status && uf.status !== 'all') {
+        var st = u.status === 'disabled' ? 'disabled' : 'active';
+        if (st !== uf.status) return false;
+      }
+      if (!kw) return true;
+      var hay = (String(u.username || '') + ' ' + String(u.displayName || '') + ' ' + String(u.remark || '') + ' ' + adminRoleLabel(u.role)).toLowerCase();
+      return hay.indexOf(kw) > -1;
+    });
+
+    return '<div class="stack">' +
+      '<div class="kpi-strip">' +
+        '<div class="kpi-cell"><div class="k-lbl">后台账号总数</div><div class="k-val">' + users.length + '</div><div class="k-sub">启用 ' + activeCnt + ' · 禁用 ' + disabledCnt + '</div></div>' +
+        '<div class="kpi-cell"><div class="k-lbl">超级管理员</div><div class="k-val">' + adminCnt + '</div><div class="k-sub">拥有用户与系统配置权限</div></div>' +
+        '<div class="kpi-cell"><div class="k-lbl">在线会话数</div><div class="k-val">' + sessionCnt + '</div><div class="k-sub">HttpOnly Session 安全校验</div></div>' +
+        '<div class="kpi-cell"><div class="k-lbl">当前登录账号</div><div class="k-val" style="font-size:17px">' + esc(curUser.username || 'admin') + '</div><div class="k-sub">' + esc(adminRoleLabel(curUser.role || 'admin')) + ' · scrypt 加盐存储</div></div>' +
+      '</div>' +
+
+      (!ST.canManageUsers
+        ? '<div class="ai-test-res">当前账号为「' + esc(adminRoleLabel(curUser.role)) + '」，仅可查看本人资料与修改登录密码；新增/编辑/禁用其他用户需使用超级管理员账号。</div>'
+        : '') +
+
+      '<div class="toolbar">' +
+        '<div class="toolbar-l">' +
+          '<div class="seg-group">' +
+            ['all', 'admin', 'operator', 'viewer'].map(function (r) {
+              var lbl = r === 'all' ? '全部角色' : adminRoleLabel(r);
+              return '<button type="button" class="seg-btn' + ((uf.role || 'all') === r ? ' on' : '') + '" data-act="sys-user-role" data-v="' + r + '">' + lbl + '</button>';
+            }).join('') +
+          '</div>' +
+          '<div class="seg-group">' +
+            ['all', 'active', 'disabled'].map(function (st) {
+              var lbl = st === 'all' ? '全部状态' : (st === 'active' ? '已启用' : '已禁用');
+              return '<button type="button" class="seg-btn' + ((uf.status || 'all') === st ? ' on' : '') + '" data-act="sys-user-status" data-v="' + st + '">' + lbl + '</button>';
+            }).join('') +
+          '</div>' +
+          '<span class="pg-m tnum">共 ' + filtered.length + ' 个账号</span>' +
+        '</div>' +
+        '<div class="toolbar-r">' +
+          renderSearchBox('user_kw', uf.kw || '', '搜索用户名 / 姓名 / 备注…', 220) +
+        '</div>' +
+      '</div>' +
+
+      '<div class="pg-card"><div class="pg-tbl-wrap"><table class="pg-tbl pg-tbl-sticky-ops">' +
+        '<thead><tr>' +
+          '<th>账号 / 姓名</th>' +
+          '<th>角色</th>' +
+          '<th>状态</th>' +
+          '<th>在线会话</th>' +
+          '<th>最近登录 / 创建</th>' +
+          '<th>备注</th>' +
+          '<th>操作</th>' +
+        '</tr></thead>' +
+        '<tbody>' +
+          (ST.adminUsersLoading
+            ? renderTableSkeleton(7, 3, false)
+            : (filtered.length
+              ? filtered.map(function (u) {
+                  var isSelf = isCurrentAdminUser(u);
+                  var isDis = u.status === 'disabled';
+                  var av = String(u.displayName || u.username || 'U').slice(0, 1).toUpperCase();
+                  var sessNum = Number(u.activeSessions) || 0;
+                  return '<tr>' +
+                    '<td><div class="sys-user-cell">' +
+                      '<span class="sys-user-av' + (u.role === 'admin' ? ' is-admin' : '') + (isDis ? ' is-disabled' : '') + '">' + esc(av) + '</span>' +
+                      '<div style="min-width:0">' +
+                        '<div class="sys-user-name-row">' +
+                          '<span>' + esc(u.displayName || u.username) + '</span>' +
+                          (isSelf ? '<span class="tag tag-ok">当前账号</span>' : '') +
+                        '</div>' +
+                        '<div class="sys-user-uname">@' + esc(u.username) + ' · #' + esc(u.id) + '</div>' +
+                      '</div>' +
+                    '</div></td>' +
+                    '<td style="white-space:nowrap">' + adminRoleTagHtml(u.role) + '</td>' +
+                    '<td style="white-space:nowrap">' +
+                      (isDis
+                        ? '<span class="dot-status is-danger"><i></i>已禁用</span>'
+                        : '<span class="dot-status is-ok"><i></i>已启用</span>') +
+                    '</td>' +
+                    '<td class="tnum" style="white-space:nowrap">' +
+                      (sessNum > 0
+                        ? '<span class="tag tag-ok tnum">' + sessNum + ' 在线</span>'
+                        : '<span class="pg-m">离线</span>') +
+                    '</td>' +
+                    '<td class="tnum" style="white-space:nowrap">' +
+                      '<div style="font-size:12px;color:var(--ink)">' + esc(formatShortIso(u.lastLoginAt)) + '</div>' +
+                      '<div class="pg-m">建于 ' + esc(formatShortIso(u.createdAt)) + '</div>' +
+                    '</td>' +
+                    '<td style="max-width:220px"><div class="pg-m" style="white-space:normal">' + esc(u.remark || '—') + '</div></td>' +
+                    '<td><div class="pg-ops">' +
+                      (ST.canManageUsers
+                        ? '<button type="button" class="btn btn-subtle btn-xs" data-act="open-user-modal" data-uid="' + u.id + '">' + ico('edit', 'sm') + ' 编辑</button>'
+                        : '') +
+                      (isSelf || ST.canManageUsers
+                        ? '<button type="button" class="btn btn-subtle btn-xs" data-act="open-user-pwd" data-uid="' + u.id + '">' + ico('key', 'sm') + ' ' + (isSelf ? '改密' : '重置密码') + '</button>'
+                        : '') +
+                      (ST.canManageUsers && !isSelf
+                        ? '<button type="button" class="btn btn-subtle btn-xs" data-act="toggle-user-status" data-uid="' + u.id + '">' + (isDis ? '启用' : '禁用') + '</button>'
+                        : '') +
+                      (ST.canManageUsers && sessNum > 0 && !(isSelf && sessNum <= 1)
+                        ? '<button type="button" class="btn btn-subtle btn-xs" data-act="kick-user" data-uid="' + u.id + '" title="强制清理在线会话">下线</button>'
+                        : '') +
+                      (ST.canManageUsers && !isSelf
+                        ? '<button type="button" class="btn btn-subtle btn-icon sm" data-act="delete-user" data-uid="' + u.id + '" title="删除用户">' + ico('trash', 'sm') + '</button>'
+                        : '') +
+                    '</div></td>' +
+                  '</tr>';
+                }).join('')
+              : '<tr><td colspan="7" style="text-align:center;padding:34px;color:var(--ink-3)">暂无匹配的后台用户</td></tr>')) +
+        '</tbody>' +
+      '</table></div></div>' +
+    '</div>';
+  }
+
+  function renderWoniugouApiConfigView() {
+    var s = ST.settings || {};
+    var isLive = HAS_API && s.mode === 'live' && s.hasToken;
+    var catNodeTotal = countCategoryNodes((ST.dictionaries && ST.dictionaries.category_tree) || []);
+    var secretHint = s.hasAppSecret
+      ? ('已保存密钥：' + (s.appSecretPreview || '••••') + '（留空保留原密钥）')
+      : '未配置完整 App Key / App Secret 时默认使用样本模式';
+    var hasAnyCred = Boolean(s.hasAppKey || s.hasAppSecret || s.hasToken);
+
+    return '<div class="stack">' +
+      '<div class="ai-cfg-card">' +
+        '<div class="ai-cfg-hd">' +
+          '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+            '<h3>蜗牛购对外商品接口（HMAC-SHA256）</h3>' +
+            (isLive
+              ? '<span class="dot-status is-ok"><i></i>实时直连 · ' + esc(s.appKey || 'HMAC') + '</span>'
+              : '<span class="dot-status is-warn"><i></i>样本调试模式</span>') +
+            '<span class="tag tag-gray tnum">ERP 分类 ' + catNodeTotal + ' 节点</span>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+            '<button type="button" class="btn btn-subtle btn-xs" data-act="wn-sync-dicts">' + ico('refresh', 'sm') + ' 同步分类树</button>' +
+            '<button type="button" class="btn btn-subtle btn-xs" data-act="wn-open-logs">' + ico('fileText', 'sm') + ' 同步日志</button>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="ai-cfg-grid">' +
+          '<div class="field span-2">' +
+            '<label>API 根地址（apiBase）</label>' +
+            '<input class="inp" id="wn_api_base" value="' + esc(s.apiBase || 'https://api.woniugg.com') + '" placeholder="https://api.woniugg.com">' +
+            '<div class="wn-env-pills">' +
+              '<button type="button" class="btn btn-subtle btn-xs" data-act="wn-fill-env" data-v="prod">线上环境（api.woniugg.com）</button>' +
+              '<button type="button" class="btn btn-subtle btn-xs" data-act="wn-fill-env" data-v="test">测试环境（219.145.93.10:8180）</button>' +
+            '</div>' +
+            '<div class="hint">自动拼接 <code>/api/external/product/categories</code> 与 <code>/api/external/product/list</code>，无需包含路径后缀。</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label>运行模式</label>' +
+            '<select class="sel" id="wn_mode">' +
+              '<option value="live"' + (s.mode === 'live' ? ' selected' : '') + '>实时直连（HMAC 签名）</option>' +
+              '<option value="sample"' + (s.mode !== 'live' ? ' selected' : '') + '>样本调试</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label>CNY → TWD 汇率</label>' +
+            '<input class="inp tnum" type="number" step="0.05" id="wn_rate" value="' + esc(s.cnyToTwdRate || 4.4) + '">' +
+            '<div class="hint">用于按采购价估算新台币成本与搭配毛利率</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label>App Key（请求头 X-App-Key）</label>' +
+            '<input class="inp" id="wn_app_key" value="' + esc(s.appKey || '') + '" placeholder="例如 tw_supplier" autocomplete="off">' +
+          '</div>' +
+          '<div class="field">' +
+            '<label>App Secret（HMAC-SHA256 签名密钥）</label>' +
+            '<input class="inp" type="password" id="wn_app_secret" placeholder="粘贴 App Secret（留空保留已保存密钥）" autocomplete="new-password">' +
+            '<div class="hint">' + esc(secretHint) + '</div>' +
+            (hasAnyCred ? '<label class="pill-chk" style="margin-top:6px;width:fit-content"><input type="checkbox" id="wn_clear_creds"><span>清空凭据并切回样本模式</span></label>' : '') +
+          '</div>' +
+        '</div>' +
+
+        '<div id="wn_test_result" style="margin-top:12px">' + renderWnTestBoxHtml(ST.wnTestResult) + '</div>' +
+        '<div class="confirm-sub" style="margin-top:12px">签名算法：<code>HMAC-SHA256(appSecret, appKey + timestamp + nonce)</code>。凭据仅保存在服务端 SQLite（<code>' + esc(ST.dbPath) + '</code>）或 <code>.env</code>（<code>WONIUGOU_APP_KEY</code> / <code>WONIUGOU_APP_SECRET</code>），接口永不明文回显密钥。</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderSystemApiView() {
+    var apiSub = ST.sysApiSub === 'woniugou' ? 'woniugou' : 'ai';
+    var aiCfg = ST.aiConfig || {};
+    var aiLive = Boolean(aiCfg.enabled && aiCfg.hasApiKey);
+    var aiModelCnt = (Array.isArray(aiCfg.modelCatalog) && aiCfg.modelCatalog.length)
+      ? aiCfg.modelCatalog.length
+      : (Array.isArray(aiCfg.availableModels) ? aiCfg.availableModels.length : 0);
+    var wnCfg = ST.settings || {};
+    var wnLive = HAS_API && wnCfg.mode === 'live' && wnCfg.hasToken;
+    var catNodeTotal = countCategoryNodes((ST.dictionaries && ST.dictionaries.category_tree) || []);
+
+    return '<div class="stack">' +
+      '<div class="sys-api-bar">' +
+        '<button type="button" class="sys-api-card' + (apiSub === 'ai' ? ' on' : '') + '" data-act="switch-sys-api" data-v="ai">' +
+          '<div class="sys-api-card-l">' +
+            '<span class="sys-api-ico">' + ico('cpu') + '</span>' +
+            '<div style="min-width:0">' +
+              '<div class="sys-api-title">AI 中转站配置</div>' +
+              '<div class="sys-api-sub">' + esc(aiCfg.baseUrl || 'OpenAI 兼容 /v1') + (aiModelCnt ? ' · ' + aiModelCnt + ' 模型' : '') + '</div>' +
+            '</div>' +
+          '</div>' +
+          (aiLive
+            ? '<span class="dot-status is-ok"><i></i>实时中转</span>'
+            : '<span class="dot-status is-warn"><i></i>规则模式</span>') +
+        '</button>' +
+        '<button type="button" class="sys-api-card' + (apiSub === 'woniugou' ? ' on' : '') + '" data-act="switch-sys-api" data-v="woniugou">' +
+          '<div class="sys-api-card-l">' +
+            '<span class="sys-api-ico">' + ico('plug') + '</span>' +
+            '<div style="min-width:0">' +
+              '<div class="sys-api-title">蜗牛购商品接口</div>' +
+              '<div class="sys-api-sub">' + esc(wnCfg.apiBase || 'https://api.woniugg.com') + ' · ' + catNodeTotal + ' 分类节点</div>' +
+            '</div>' +
+          '</div>' +
+          (wnLive
+            ? '<span class="dot-status is-ok"><i></i>实时直连</span>'
+            : '<span class="dot-status is-warn"><i></i>样本模式</span>') +
+        '</button>' +
+      '</div>' +
+      (apiSub === 'woniugou' ? renderWoniugouApiConfigView() : renderAiConfigView()) +
+    '</div>';
+  }
+
+  function renderSystemView() {
+    return ST.sysTab === 'api' ? renderSystemApiView() : renderSystemUsersView();
+  }
+
+  function openUserModal(uid) {
+    var editing = uid != null
+      ? (ST.adminUsers || []).filter(function (u) { return Number(u.id) === Number(uid); })[0] || null
+      : null;
+    var isSelf = editing ? isCurrentAdminUser(editing) : false;
+    var roleVal = editing ? (editing.role || 'operator') : 'operator';
+    var statusVal = editing ? (editing.status || 'active') : 'active';
+
+    openDrawer(
+      '<div class="drawer-hd"><h3>' + (editing ? ('编辑用户 <span class="tag tag-gray">@' + esc(editing.username) + '</span>') : '新增后台用户') + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="drawer-bd stack" style="gap:12px">' +
+        '<input type="hidden" id="um_id" value="' + (editing ? esc(editing.id) : '') + '">' +
+        (editing
+          ? '<div class="field"><label>登录用户名</label><input class="inp" value="' + esc(editing.username) + '" disabled><div class="hint">用户名创建后不可修改</div></div>'
+          : '<div class="field"><label>登录用户名 *</label><input class="inp" id="um_username" placeholder="3~32位字母/数字/._-，如 ops_amy" autocomplete="off"><div class="hint">用于后台登录，全局唯一（不区分大小写）</div></div>') +
+        '<div class="field"><label>显示名称</label><input class="inp" id="um_display_name" value="' + esc(editing ? (editing.displayName || '') : '') + '" placeholder="如 运营-小林（选填，留空默认使用用户名）"></div>' +
+        (!editing
+          ? '<div class="form-grid-2">' +
+              '<div class="field"><label>初始密码 *</label><input class="inp" type="password" id="um_password" placeholder="至少 6 位字符" autocomplete="new-password"></div>' +
+              '<div class="field"><label>确认密码 *</label><input class="inp" type="password" id="um_password2" placeholder="再次输入初始密码" autocomplete="new-password"></div>' +
+            '</div>'
+          : '') +
+        '<div class="form-grid-2">' +
+          '<div class="field"><label>角色权限</label><select class="sel" id="um_role">' +
+            '<option value="admin"' + (roleVal === 'admin' ? ' selected' : '') + '>超级管理员（含用户管理）</option>' +
+            '<option value="operator"' + (roleVal === 'operator' ? ' selected' : '') + '>运营人员（搭配/商品/订单）</option>' +
+            '<option value="viewer"' + (roleVal === 'viewer' ? ' selected' : '') + '>只读访客（观察员）</option>' +
+          '</select></div>' +
+          '<div class="field"><label>账号状态</label><select class="sel" id="um_status"' + (isSelf ? ' disabled' : '') + '>' +
+            '<option value="active"' + (statusVal !== 'disabled' ? ' selected' : '') + '>启用</option>' +
+            '<option value="disabled"' + (statusVal === 'disabled' ? ' selected' : '') + '>禁用（立即下线）</option>' +
+          '</select>' + (isSelf ? '<div class="hint">当前登录账号不可禁用</div>' : '') + '</div>' +
+        '</div>' +
+        '<div class="field"><label>备注说明</label><input class="inp" id="um_remark" value="' + esc(editing ? (editing.remark || '') : '') + '" placeholder="如 负责女装穿搭审核 / 供应链对接"></div>' +
+        '<div class="confirm-sub">密码使用 Node <code>scrypt</code> 随机盐哈希保存至 SQLite <code>admin_users</code> 表，禁用或删除账号将自动吊销对应会话。</div>' +
+      '</div>' +
+      '<div class="drawer-ft">' +
+        '<span></span>' +
+        '<div style="display:flex;gap:8px">' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-act="close-modal">取消</button>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-act="save-user-modal">' + (editing ? '保存修改' : '创建用户') + '</button>' +
+        '</div>' +
+      '</div>',
+      { narrow: true }
+    );
+  }
+
+  function openUserPasswordModal(uid) {
+    var target = (ST.adminUsers || []).filter(function (u) { return Number(u.id) === Number(uid); })[0] || null;
+    if (!target && ST.currentUser && (uid == null || Number(uid) === Number(ST.currentUser.id))) {
+      target = ST.currentUser;
+    }
+    if (!target) { toast('未找到目标用户'); return; }
+    var isSelf = isCurrentAdminUser(target);
+
+    openDrawer(
+      '<div class="drawer-hd"><h3>' + (isSelf ? '修改当前账号密码' : ('重置用户密码 <span class="tag tag-gray">@' + esc(target.username) + '</span>')) + '</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="drawer-bd stack" style="gap:12px">' +
+        '<input type="hidden" id="up_uid" value="' + esc(target.id) + '">' +
+        '<input type="hidden" id="up_is_self" value="' + (isSelf ? '1' : '0') + '">' +
+        '<div class="confirm-sub">目标账号：<b>' + esc(target.displayName || target.username) + '</b>（<code>@' + esc(target.username) + '</code> · ' + esc(adminRoleLabel(target.role)) + '）</div>' +
+        (isSelf
+          ? '<div class="field"><label>当前密码 *</label><input class="inp" type="password" id="up_cur_pwd" placeholder="请输入当前登录密码" autocomplete="current-password"></div>'
+          : '') +
+        '<div class="field"><label>新密码 *</label><input class="inp" type="password" id="up_new_pwd" placeholder="请输入至少 6 位新密码" autocomplete="new-password"></div>' +
+        '<div class="field"><label>确认新密码 *</label><input class="inp" type="password" id="up_new_pwd2" placeholder="请再次输入新密码" autocomplete="new-password"></div>' +
+        '<div class="confirm-sub">' + (isSelf ? '修改成功后当前浏览器保持登录，其他设备上的历史会话将自动失效。' : '重置成功后该用户的所有在线会话将立即失效，需使用新密码重新登录。') + '</div>' +
+      '</div>' +
+      '<div class="drawer-ft">' +
+        '<span></span>' +
+        '<div style="display:flex;gap:8px">' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-act="close-modal">取消</button>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-act="save-user-pwd">' + (isSelf ? '确认修改' : '确认重置') + '</button>' +
+        '</div>' +
+      '</div>',
+      { narrow: true }
+    );
+  }
+
   function fetchOrdersAndAnalytics(silent) {
     if (!HAS_API) return;
     if (!silent) { ST.ordersLoading = true; render(); }
@@ -3967,18 +4832,25 @@
 
   function render() {
     if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+    if (ST.nav === 'ai-config') {
+      ST.nav = 'system';
+      ST.sysTab = 'api';
+      ST.sysApiSub = 'ai';
+    }
     var isTodo = ST.nav === 'todo';
     var isProducts = ST.nav === 'products';
     var isModels = ST.nav === 'models';
-    var isAiConfig = ST.nav === 'ai-config';
+    var isSystem = ST.nav === 'system';
     var isOrders = ST.nav === 'orders';
-    var isBundles = !isTodo && !isProducts && !isModels && !isAiConfig && !isOrders;
+    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders;
     var isCreate = isBundles && ST.view === 'create';
     var isPickMain = isBundles && ST.view === 'pick-main';
     var combo = isCreate ? computePreviewCombo() : null;
     var approvedCount = ST.pairedSets.filter(function (r) { return r.auditStatus !== 'pending' && PM[r.mainPid]; }).length;
     var pendingCount = ST.pairedSets.filter(function (r) { return r.auditStatus === 'pending' && PM[r.mainPid]; }).length;
     var unpulledCount = SNAIL_MALL_CATALOG.filter(function (x) { return !isSnailPulled(x.id); }).length;
+    var adminUserCount = Array.isArray(ST.adminUsers) ? ST.adminUsers.length : 0;
+    var anyApiLive = Boolean((ST.aiConfig && ST.aiConfig.mode === 'live') || (HAS_API && ST.settings && ST.settings.mode === 'live' && ST.settings.hasToken));
     var hasMock = hasAnyMockData();
     var syncPill = ST.dirty
       ? '<span class="sync-pill dirty"><i></i>未发布修改</span>'
@@ -3991,28 +4863,54 @@
         '<button class="btn btn-ghost btn-sm" data-act="refresh-orders">' + ico('refresh', 'sm') + ' 刷新</button>' +
       '</div>';
       bodyHtml = renderOrdersView();
-    } else if (isAiConfig) {
-      topLeft = '<div class="adm-top-l"><h1>AI 中转站</h1></div>';
-      topRight = '<div class="adm-top-r">' +
-        '<button class="btn btn-ghost btn-sm" data-act="ai-cfg-test">' + ico('plug', 'sm') + ' 测试 & 拉取模型</button>' +
-        '<button class="btn btn-primary btn-sm" data-act="ai-cfg-save">' + ico('save', 'sm') + ' 保存配置</button>' +
+    } else if (isSystem) {
+      var isApiTab = ST.sysTab === 'api';
+      var isWnApiSub = isApiTab && ST.sysApiSub === 'woniugou';
+      topLeft = '<div class="adm-top-l">' +
+        '<h1>系统管理</h1>' +
+        '<span class="adm-top-sep"></span>' +
+        '<div class="seg-group">' +
+          '<button type="button" class="seg-btn' + (!isApiTab ? ' on' : '') + '" data-act="switch-sys-tab" data-v="users">用户管理' + (adminUserCount ? ' <span class="cnt">' + adminUserCount + '</span>' : '') + '</button>' +
+          '<button type="button" class="seg-btn' + (isApiTab ? ' on' : '') + '" data-act="switch-sys-tab" data-v="api">API 配置</button>' +
+        '</div>' +
       '</div>';
-      bodyHtml = renderAiConfigView();
+      if (!isApiTab) {
+        topRight = '<div class="adm-top-r">' +
+          '<button class="btn btn-ghost btn-sm" data-act="refresh-admin-users">' + ico('refresh', 'sm') + ' 刷新</button>' +
+          '<button class="btn btn-ghost btn-sm" data-act="open-self-pwd">' + ico('key', 'sm') + ' 修改密码</button>' +
+          (ST.canManageUsers
+            ? '<button class="btn btn-primary btn-sm" data-act="open-user-modal" title="快捷键 N">' + ico('plus', 'sm') + ' 新增用户 <span class="kbd dark">N</span></button>'
+            : '') +
+        '</div>';
+      } else if (isWnApiSub) {
+        topRight = '<div class="adm-top-r">' +
+          '<button class="btn btn-ghost btn-sm" data-act="wn-test-conn">' + ico('plug', 'sm') + ' 测试连接</button>' +
+          '<button class="btn btn-primary btn-sm" data-act="wn-save-settings">' + ico('save', 'sm') + ' 保存配置</button>' +
+        '</div>';
+      } else {
+        topRight = '<div class="adm-top-r">' +
+          '<button class="btn btn-ghost btn-sm" data-act="ai-cfg-test">' + ico('plug', 'sm') + ' 测试 & 拉取模型</button>' +
+          '<button class="btn btn-primary btn-sm" data-act="ai-cfg-save">' + ico('save', 'sm') + ' 保存配置</button>' +
+        '</div>';
+      }
+      bodyHtml = renderSystemView();
     } else if (isProducts) {
       var isLocalTab = ST.prodTab === 'local';
+      var syncBusyTop = !!(ST.wnSyncJob && ST.wnSyncJob.status === 'running');
       topLeft = '<div class="adm-top-l">' +
         '<h1>商品管理</h1>' +
         '<span class="adm-top-sep"></span>' +
         '<div class="seg-group">' +
           '<button type="button" class="seg-btn' + (!isLocalTab ? ' on' : '') + (unpulledCount > 0 ? ' has-warn' : '') + '" data-act="switch-prod-tab" data-v="snail">蜗牛购拉取 <span class="cnt">' + unpulledCount + '</span></button>' +
-          '<button type="button" class="seg-btn' + (isLocalTab ? ' on' : '') + '" data-act="switch-prod-tab" data-v="local">本地商品库 <span class="cnt">' + D.products.length + '</span></button>' +
+          '<button type="button" class="seg-btn' + (isLocalTab ? ' on' : '') + '" data-act="switch-prod-tab" data-v="local">本地商品库 <span class="cnt tnum">' + money(localProductTotalCount()) + '</span></button>' +
         '</div>' +
       '</div>';
       topRight = '<div class="adm-top-r">' +
         syncPill +
         (isLocalTab
           ? '<button class="btn btn-primary btn-sm" data-act="switch-prod-tab" data-v="snail">' + ico('download', 'sm') + ' 去拉取单品</button>'
-          : '<button class="btn btn-primary btn-sm" data-act="snail-pull-all">' + ico('download', 'sm') + ' 拉取本页 (' + unpulledCount + ')</button>') +
+          : '<button class="btn btn-ghost btn-sm" data-act="snail-pull-all">' + ico('download', 'sm') + ' 拉取本页 (' + unpulledCount + ')</button>' +
+            '<button class="btn btn-primary btn-sm" data-act="wn-open-sync-all"' + (syncBusyTop ? ' disabled' : '') + '>' + ico('refresh', 'sm') + (syncBusyTop ? ' 同步中…' : ' 一键同步全部') + '</button>') +
       '</div>';
       bodyHtml = renderProductsView();
     } else if (isModels) {
@@ -4027,8 +4925,8 @@
         '<h1>待搭配商品</h1>' +
         '<span class="adm-top-sep"></span>' +
         '<div class="seg-group">' +
-          '<button type="button" class="seg-btn' + (!isExtTab ? ' on' : '') + '" data-act="switch-todo-tab" data-v="main">列表商品 <span class="cnt">' + D.products.length + '</span></button>' +
-          '<button type="button" class="seg-btn' + (isExtTab ? ' on' : '') + '" data-act="switch-todo-tab" data-v="extended">扩展搭配库 <span class="cnt">' + ST.extLibPids.length + '</span></button>' +
+          '<button type="button" class="seg-btn' + (!isExtTab ? ' on' : '') + '" data-act="switch-todo-tab" data-v="main">列表商品 <span class="cnt tnum">' + money(localProductTotalCount()) + '</span></button>' +
+          '<button type="button" class="seg-btn' + (isExtTab ? ' on' : '') + '" data-act="switch-todo-tab" data-v="extended">扩展搭配库 <span class="cnt tnum">' + money(extLibTotalCount()) + '</span></button>' +
         '</div>' +
       '</div>';
       topRight = '<div class="adm-top-r">' +
@@ -4083,6 +4981,7 @@
     }
 
     var sideCol = !!ST.sidebarCollapsed;
+    var sysOpen = ST.sysMenuOpen !== false;
     var userInitial = ((ST.currentUser && ST.currentUser.username) || 'A').slice(0, 1).toUpperCase();
     root.innerHTML = '<div class="adm-shell' + (sideCol ? ' is-side-collapsed' : '') + '">' +
       '<aside class="adm-side">' +
@@ -4110,7 +5009,7 @@
           '<button class="adm-nav-item' + (isTodo ? ' on' : '') + '" data-act="nav-todo" data-todotab="' + esc(ST.todoTab || 'main') + '" title="待搭配商品 (2)">' +
             '<span class="ico">' + ico('puzzle') + '</span>' +
             '<span class="adm-nav-lbl">待搭配商品</span>' +
-            '<span class="adm-nav-badge">' + D.products.length + '</span>' +
+            '<span class="adm-nav-badge tnum">' + money(localProductTotalCount()) + '</span>' +
           '</button>' +
           '<button class="adm-nav-item' + (isProducts ? ' on' : '') + '" data-act="nav-products" data-prodtab="' + esc(ST.prodTab || 'snail') + '" title="商品管理 (3)">' +
             '<span class="ico">' + ico('box') + (unpulledCount > 0 ? '<i class="adm-ico-dot"></i>' : '') + '</span>' +
@@ -4129,13 +5028,29 @@
             '<span class="adm-nav-lbl">订单与转化</span>' +
             ((ST.orderSummary && ST.orderSummary.orderCount) ? '<span class="adm-nav-badge">' + ST.orderSummary.orderCount + '</span>' : '') +
           '</button>' +
-          '<button class="adm-nav-item' + (isAiConfig ? ' on' : '') + '" data-act="nav-ai-config" title="AI 中转站 (6)">' +
-            '<span class="ico">' + ico('cpu') + '</span>' +
-            '<span class="adm-nav-lbl">AI 中转站</span>' +
-            (ST.aiConfig && ST.aiConfig.mode === 'live'
-              ? '<span class="adm-nav-badge is-ok">实时</span>'
-              : '<span class="adm-nav-badge">规则</span>') +
-          '</button>' +
+          '<div class="adm-nav-group' + (sysOpen ? ' is-open' : '') + '">' +
+            '<button class="adm-nav-item' + (isSystem && !sysOpen ? ' on' : '') + '" data-act="toggle-sys-menu" title="系统管理 (6)">' +
+              '<span class="ico">' + ico('settings') + '</span>' +
+              '<span class="adm-nav-lbl">系统管理</span>' +
+              '<span class="adm-nav-caret">' + ico('chevronRight', 'sm') + '</span>' +
+            '</button>' +
+            (sysOpen
+              ? '<div class="adm-nav-sub">' +
+                  '<button class="adm-nav-sub-item' + (isSystem && ST.sysTab !== 'api' ? ' on' : '') + '" data-act="nav-system" data-systab="users">' +
+                    '<span class="ico">' + ico('userCheck', 'sm') + '</span>' +
+                    '<span class="adm-nav-lbl">用户管理</span>' +
+                    (adminUserCount ? '<span class="adm-nav-badge">' + adminUserCount + '</span>' : '') +
+                  '</button>' +
+                  '<button class="adm-nav-sub-item' + (isSystem && ST.sysTab === 'api' ? ' on' : '') + '" data-act="nav-system" data-systab="api">' +
+                    '<span class="ico">' + ico('cpu', 'sm') + '</span>' +
+                    '<span class="adm-nav-lbl">API 配置</span>' +
+                    (anyApiLive
+                      ? '<span class="adm-nav-badge is-ok">实时</span>'
+                      : '<span class="adm-nav-badge">规则</span>') +
+                  '</button>' +
+                '</div>'
+              : '') +
+          '</div>' +
         '</nav>' +
 
         '<div class="adm-side-foot">' +
@@ -4149,7 +5064,7 @@
           '</div>' +
           (HAS_API
             ? '<div class="adm-user-row">' +
-                '<div class="adm-user-name"><span class="adm-user-avatar">' + esc(userInitial) + '</span><span>' + esc((ST.currentUser && ST.currentUser.username) || 'admin') + '</span></div>' +
+                '<div class="adm-user-name is-clickable" data-act="open-self-pwd" title="点击修改当前账号密码"><span class="adm-user-avatar">' + esc(userInitial) + '</span><span>' + esc((ST.currentUser && ST.currentUser.username) || 'admin') + '</span></div>' +
                 '<button type="button" class="adm-logout-btn" data-act="admin-logout" title="退出登录">' + ico('logOut', 'sm') + '<span class="sf-txt">退出</span></button>' +
               '</div>'
             : '') +
@@ -4672,15 +5587,18 @@
     });
     push('页面导航', '待搭配商品 · 列表商品', '单品搭配与 AI 批量优选生成', 'puzzle', '', function () {
       ST.nav = 'todo'; ST.todoTab = 'main'; render();
+      if (HAS_API) fetchTodoProductsPage(!ST.todoProdPage.loaded, false);
     }, '2');
     push('页面导航', '待搭配商品 · 扩展搭配库', '管理附属搭配商品池', 'puzzle', '', function () {
       ST.nav = 'todo'; ST.todoTab = 'extended'; render();
+      if (HAS_API) fetchExtProductsPage(!ST.extProdPage.loaded, false);
     });
     push('页面导航', '商品管理 · 蜗牛购拉取', '拉取蜗牛购商城商品入库', 'box', '', function () {
       ST.nav = 'products'; ST.prodTab = 'snail'; render(); if (HAS_API) refreshWoniugouCatalog(true);
     }, '3');
     push('页面导航', '商品管理 · 本地商品库', '查看已入库与本地商品', 'box', '', function () {
       ST.nav = 'products'; ST.prodTab = 'local'; render();
+      if (HAS_API) fetchLocalProductsPage(!ST.localProdPage.loaded, false);
     });
     push('页面导航', '模特档案', '管理受众画像与试穿模特', 'users', '', function () {
       ST.nav = 'models'; render();
@@ -4688,9 +5606,18 @@
     push('页面导航', '订单与转化', '查看实时订单与转化漏斗', 'receipt', '', function () {
       ST.nav = 'orders'; render(); fetchOrdersAndAnalytics(false);
     }, '5');
-    push('页面导航', 'AI 中转站配置', '管理 API 地址、模型目录与场景路由', 'cpu', '', function () {
-      ST.nav = 'ai-config'; render();
+    push('页面导航', '系统管理 · 用户管理', '管理后台登录账号、角色权限与密码', 'userCheck', '', function () {
+      ST.nav = 'system'; ST.sysTab = 'users'; ST.sysMenuOpen = true; render(); fetchAdminUsers(false);
     }, '6');
+    push('页面导航', '系统管理 · API 配置（AI 中转站）', '管理中转站地址、模型目录与分场景路由', 'cpu', '', function () {
+      ST.nav = 'system'; ST.sysTab = 'api'; ST.sysApiSub = 'ai'; ST.sysMenuOpen = true; render();
+    });
+    push('页面导航', '系统管理 · API 配置（蜗牛购接口）', '配置蜗牛购 HMAC-SHA256 签名地址与密钥', 'plug', '', function () {
+      ST.nav = 'system'; ST.sysTab = 'api'; ST.sysApiSub = 'woniugou'; ST.sysMenuOpen = true; render();
+    });
+    push('快捷操作', '修改当前账号密码', '更新登录密码并清理其他设备会话', 'key', '', function () {
+      openUserPasswordModal(ST.currentUser && ST.currentUser.id);
+    });
 
     var maxEnt = q ? 8 : 4;
     var bCnt = 0;
@@ -4869,7 +5796,7 @@
             '<div class="kbd-row"><span>快捷键指南</span><span class="kbd-keys"><span class="kbd">?</span></span></div>' +
           '</div>' +
           '<div class="kbd-sec"><h4>高效批量与审核</h4>' +
-            '<div class="kbd-row"><span>新建搭配 / 新增模特</span><span class="kbd-keys"><span class="kbd">N</span></span></div>' +
+            '<div class="kbd-row"><span>新建搭配 / 新增模特 / 新增用户</span><span class="kbd-keys"><span class="kbd">N</span></span></div>' +
             '<div class="kbd-row"><span>切换卡片 / 列表视图</span><span class="kbd-keys"><span class="kbd">V</span></span></div>' +
             '<div class="kbd-row"><span>开启待审核极速模式</span><span class="kbd-keys"><span class="kbd">R</span></span></div>' +
             '<div class="kbd-row"><span>速审：通过 / 删除</span><span class="kbd-keys"><span class="kbd">A</span><span class="kbd">D</span></span></div>' +
@@ -5760,11 +6687,50 @@
     );
   }
 
+  var previewDetailReqSeq = 0;
+  var previewCurrentPid = null;
   function openProductPreviewModal(pid) {
+    previewCurrentPid = pid;
     var localP = PM[pid];
     var snailItem = SNAIL_MALL_MAP[pid];
     var p = localP || snailItem;
-    if (!p) { toast('未找到商品 #' + pid); return; }
+    if (!p) {
+      if (HAS_API) {
+        var reqSeqMiss = ++previewDetailReqSeq;
+        openDrawer(
+          '<div class="drawer-hd"><h3>商品详情 <span class="dp-code">#' + pid + '</span></h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+          '<div class="drawer-bd"><div class="pg-m" style="padding:36px;text-align:center">正在从 SQLite 加载商品详情…</div></div>',
+          { wide: true }
+        );
+        API.getLocalProduct(pid).then(function (res) {
+          if (reqSeqMiss !== previewDetailReqSeq || previewCurrentPid !== pid) return;
+          if (res && res.product) {
+            cacheProductItem(res.product);
+            openProductPreviewModal(pid);
+          } else {
+            toast('未找到商品 #' + pid);
+            closeModal();
+          }
+        }).catch(function () {
+          if (reqSeqMiss === previewDetailReqSeq) { toast('未找到商品 #' + pid); closeModal(); }
+        });
+        return;
+      }
+      toast('未找到商品 #' + pid);
+      return;
+    }
+
+    var needFullDetail = !!(HAS_API && localP && localP._fullLoaded === false);
+    if (needFullDetail) {
+      var reqSeqFull = ++previewDetailReqSeq;
+      API.getLocalProduct(pid).then(function (res) {
+        if (reqSeqFull !== previewDetailReqSeq || previewCurrentPid !== pid) return;
+        if (res && res.product) {
+          cacheProductItem(res.product);
+          if (document.getElementById('pp_main_img')) openProductPreviewModal(pid);
+        }
+      }).catch(function () {});
+    }
 
     var isSnail = !!snailItem || p.sourceMall === '蜗牛购商城' || p.source === 'woniugou';
     var isPulled = !!localP;
@@ -5838,7 +6804,7 @@
             }).join('') +
           '</div>' +
         '</div>'
-      : '';
+      : (needFullDetail ? '<div class="pg-m" style="padding:6px 0">正在按需加载商品详情图与完整参数…</div>' : '');
 
     openDrawer(
       '<div class="drawer-hd">' +
@@ -6166,11 +7132,19 @@
         ST.nav = 'todo';
         ST.todoTab = el.getAttribute('data-todotab') || 'main';
         render();
+        if (HAS_API) {
+          if (ST.todoTab === 'extended') fetchExtProductsPage(!ST.extProdPage.loaded, false);
+          else fetchTodoProductsPage(!ST.todoProdPage.loaded, false);
+        }
         window.scrollTo(0, 0);
         break;
       case 'switch-todo-tab':
         ST.todoTab = v === 'extended' ? 'extended' : 'main';
         render();
+        if (HAS_API) {
+          if (ST.todoTab === 'extended') fetchExtProductsPage(!ST.extProdPage.loaded, false);
+          else fetchTodoProductsPage(!ST.todoProdPage.loaded, false);
+        }
         break;
       case 'ext-toggle':
         var nextExt;
@@ -6355,6 +7329,88 @@
           }
         });
         break;
+      case 'wn-open-sync-all':
+        openWnSyncAllModal();
+        break;
+      case 'wn-sync-start':
+        var maxPgEl = document.getElementById('wn_sync_max_pages');
+        var addExtEl = document.getElementById('wn_sync_add_ext');
+        var syncMaxPages = maxPgEl ? (parseInt(maxPgEl.value, 10) || 0) : 0;
+        var syncAddExt = addExtEl ? !!addExtEl.checked : !!ST.snailAddToExt;
+        ST.snailAddToExt = syncAddExt;
+        var scopeInfo = buildCurrentSnailScopeQuery();
+        closeModal();
+        if (HAS_API) {
+          var syncBody = Object.assign({}, scopeInfo.query, {
+            scopeLabel: scopeInfo.scopeLabel,
+            addToExt: syncAddExt,
+            maxPages: syncMaxPages
+          });
+          API.startWoniugouSync(syncBody).then(function (res) {
+            if (res && res.job) ST.wnSyncJob = res.job;
+            startWnSyncPolling();
+            render();
+            toast('已启动后台同步：' + scopeInfo.scopeLabel + '（100 条/页事务入库）');
+          }).catch(function (err) {
+            apiFailToast('启动后台同步', err);
+          });
+        } else {
+          var offAllIds = SNAIL_MALL_CATALOG.map(function (x) { return x.id; });
+          var offTotal = offAllIds.length;
+          ST.wnSyncJob = {
+            id: 'offline_' + Date.now(),
+            status: 'running',
+            mode: 'sample',
+            scopeLabel: scopeInfo.scopeLabel,
+            addToExt: syncAddExt,
+            totalRemote: offTotal,
+            targetTotal: offTotal,
+            totalPages: 1,
+            currentPage: 1,
+            savedCount: Math.max(1, Math.floor(offTotal / 2)),
+            failedPages: 0,
+            lastError: ''
+          };
+          render();
+          toast('离线演示：正在同步 ' + scopeInfo.scopeLabel + '…');
+          if (window.__offWnSyncTimer) clearTimeout(window.__offWnSyncTimer);
+          window.__offWnSyncTimer = setTimeout(function () {
+            window.__offWnSyncTimer = null;
+            if (!ST.wnSyncJob || ST.wnSyncJob.status !== 'running') return;
+            var unpulledOff = offAllIds.filter(function (id) { return !isSnailPulled(id); });
+            if (unpulledOff.length) pullSnailItems(unpulledOff);
+            ST.snailLastSync = nowTimeLabel();
+            ST.wnSyncJob = Object.assign({}, ST.wnSyncJob, {
+              status: 'completed',
+              savedCount: offTotal,
+              currentPage: 1,
+              totalPages: 1
+            });
+            render();
+            toast('离线演示同步完成：已同步 ' + offTotal + ' 款商品到本地商品库');
+          }, 350);
+        }
+        break;
+      case 'wn-sync-cancel':
+        if (HAS_API) {
+          API.cancelWoniugouSync().then(function (res) {
+            if (res && res.job) ST.wnSyncJob = res.job;
+            render();
+            toast('已发送停止同步请求，当前页写入完成后自动停止');
+          }).catch(function (err) {
+            apiFailToast('停止同步', err);
+          });
+        } else {
+          if (window.__offWnSyncTimer) { clearTimeout(window.__offWnSyncTimer); window.__offWnSyncTimer = null; }
+          if (ST.wnSyncJob) ST.wnSyncJob.status = 'cancelled';
+          render();
+          toast('已停止同步');
+        }
+        break;
+      case 'wn-sync-dismiss':
+        ST.wnSyncJob = null;
+        render();
+        break;
       case 'snail-page':
         var nextPg = Math.max(1, parseInt(v, 10) || 1);
         ST.snailFilter.page = nextPg;
@@ -6362,17 +7418,42 @@
         refreshWoniugouCatalog(true, false);
         window.scrollTo(0, 0);
         break;
+      case 'local-prod-page':
+        ST.prodFilter.page = Math.max(1, parseInt(v, 10) || 1);
+        if (HAS_API) fetchLocalProductsPage(false, false);
+        else render();
+        window.scrollTo(0, 0);
+        break;
+      case 'todo-prod-page':
+        ST.todoFilter.page = Math.max(1, parseInt(v, 10) || 1);
+        ST.todoFilter.checked = {};
+        if (HAS_API) fetchTodoProductsPage(false, false);
+        else render();
+        window.scrollTo(0, 0);
+        break;
+      case 'ext-prod-page':
+        ST.extFilter.page = Math.max(1, parseInt(v, 10) || 1);
+        if (HAS_API) fetchExtProductsPage(false, false);
+        else render();
+        window.scrollTo(0, 0);
+        break;
       case 'nav-products':
         ST.nav = 'products';
         ST.prodTab = el.getAttribute('data-prodtab') || 'snail';
         render();
-        if (HAS_API && ST.prodTab === 'snail') refreshWoniugouCatalog(true);
+        if (HAS_API) {
+          if (ST.prodTab === 'local') fetchLocalProductsPage(!ST.localProdPage.loaded, false);
+          else refreshWoniugouCatalog(true);
+        }
         window.scrollTo(0, 0);
         break;
       case 'switch-prod-tab':
         ST.prodTab = v === 'local' ? 'local' : 'snail';
         render();
-        if (HAS_API && ST.prodTab === 'snail') refreshWoniugouCatalog(true);
+        if (HAS_API) {
+          if (ST.prodTab === 'local') fetchLocalProductsPage(!ST.localProdPage.loaded, false);
+          else refreshWoniugouCatalog(true);
+        }
         break;
       case 'snail-refresh':
         refreshWoniugouCatalog(false);
@@ -6410,11 +7491,18 @@
           onConfirm: function () {
             ST.snailPulled = ST.snailPulled.filter(function (r) { return r.id !== pid; });
             ST.extLibPids = ST.extLibPids.filter(function (id) { return id !== pid; });
+            delete ST.snailPulledMap[pid];
+            if (SNAIL_MALL_MAP[pid]) SNAIL_MALL_MAP[pid].isPulled = false;
             if (HAS_API) {
-              API.deleteProduct(pid).then(function () {
+              API.deleteProduct(pid).then(function (res) {
                 D.products = D.products.filter(function (p) { return p.id !== pid; });
                 delete PM[pid];
-                render();
+                if (res && res.stats) ST.productStats = Object.assign({}, ST.productStats, res.stats);
+                ST.localProdPage.loaded = false;
+                ST.todoProdPage.loaded = false;
+                ST.extProdPage.loaded = false;
+                if (ST.nav === 'products' && ST.prodTab === 'local') fetchLocalProductsPage(false, true);
+                else render();
                 toast('已从 SQLite 本地商品库移出 #' + pid);
               }).catch(function (err) {
                 apiFailToast('移出商品', err);
@@ -6459,8 +7547,65 @@
           });
         }
         break;
+      case 'toggle-sys-menu':
+        if (ST.sidebarCollapsed || ST.nav !== 'system') {
+          ST.nav = 'system';
+          ST.sysMenuOpen = true;
+          render();
+          if (HAS_API) {
+            if (ST.sysTab !== 'api') fetchAdminUsers(true);
+            else {
+              API.getAiConfig().then(function (res) { if (res && res.aiConfig) { ST.aiConfig = res.aiConfig; render(); } }).catch(function () {});
+              API.getSettings().then(function (res) { if (res && res.apiBase) { ST.settings = res; render(); } }).catch(function () {});
+            }
+          }
+          window.scrollTo(0, 0);
+        } else {
+          ST.sysMenuOpen = !ST.sysMenuOpen;
+          render();
+        }
+        break;
+      case 'nav-system':
+        var reqSysTab = el.getAttribute('data-systab') || ST.sysTab || 'users';
+        var reqApiSub = el.getAttribute('data-apisub') || '';
+        ST.nav = 'system';
+        ST.sysTab = reqSysTab === 'api' ? 'api' : 'users';
+        ST.sysMenuOpen = true;
+        if (reqApiSub === 'ai' || reqApiSub === 'woniugou') ST.sysApiSub = reqApiSub;
+        render();
+        if (HAS_API) {
+          if (ST.sysTab === 'api') {
+            API.getAiConfig().then(function (res) { if (res && res.aiConfig) { ST.aiConfig = res.aiConfig; render(); } }).catch(function () {});
+            API.getSettings().then(function (res) { if (res && res.apiBase) { ST.settings = res; render(); } }).catch(function () {});
+          } else {
+            fetchAdminUsers(true);
+          }
+        }
+        window.scrollTo(0, 0);
+        break;
+      case 'switch-sys-tab':
+        if (ST.sysTab === 'api' && ST.sysApiSub === 'ai') syncAiFormToState();
+        ST.sysTab = v === 'api' ? 'api' : 'users';
+        render();
+        if (HAS_API) {
+          if (ST.sysTab === 'api') {
+            API.getAiConfig().then(function (res) { if (res && res.aiConfig) { ST.aiConfig = res.aiConfig; render(); } }).catch(function () {});
+            API.getSettings().then(function (res) { if (res && res.apiBase) { ST.settings = res; render(); } }).catch(function () {});
+          } else {
+            fetchAdminUsers(true);
+          }
+        }
+        break;
+      case 'switch-sys-api':
+        if (ST.sysApiSub === 'ai') syncAiFormToState();
+        ST.sysApiSub = v === 'woniugou' ? 'woniugou' : 'ai';
+        render();
+        break;
       case 'nav-ai-config':
-        ST.nav = 'ai-config';
+        ST.nav = 'system';
+        ST.sysTab = 'api';
+        ST.sysApiSub = 'ai';
+        ST.sysMenuOpen = true;
         render();
         if (HAS_API) {
           API.getAiConfig().then(function (res) {
@@ -6468,6 +7613,244 @@
           }).catch(function () {});
         }
         window.scrollTo(0, 0);
+        break;
+      case 'refresh-admin-users':
+        if (HAS_API) fetchAdminUsers(false);
+        else toast('离线演示模式，当前展示示例账号');
+        break;
+      case 'sys-user-role':
+        ST.userFilter.role = v || 'all';
+        render();
+        break;
+      case 'sys-user-status':
+        ST.userFilter.status = v || 'all';
+        render();
+        break;
+      case 'open-user-modal':
+        var editUidAttr = el.getAttribute('data-uid');
+        openUserModal(editUidAttr ? Number(editUidAttr) : null);
+        break;
+      case 'save-user-modal':
+        var umIdRaw = document.getElementById('um_id') ? document.getElementById('um_id').value.trim() : '';
+        var umDisplay = (document.getElementById('um_display_name') ? document.getElementById('um_display_name').value : '').trim();
+        var umRole = document.getElementById('um_role') ? document.getElementById('um_role').value : 'operator';
+        var umStatus = document.getElementById('um_status') ? document.getElementById('um_status').value : 'active';
+        var umRemark = (document.getElementById('um_remark') ? document.getElementById('um_remark').value : '').trim();
+        if (!umIdRaw) {
+          var umUsername = (document.getElementById('um_username') ? document.getElementById('um_username').value : '').trim();
+          var umPwd = document.getElementById('um_password') ? document.getElementById('um_password').value : '';
+          var umPwd2 = document.getElementById('um_password2') ? document.getElementById('um_password2').value : '';
+          if (!/^[a-zA-Z0-9._-]{3,32}$/.test(umUsername)) {
+            toast('用户名需为 3~32 位字母、数字或 . _ - 字符');
+            break;
+          }
+          if (umPwd.length < 6) { toast('初始密码至少需要 6 位字符'); break; }
+          if (umPwd !== umPwd2) { toast('两次输入的密码不一致'); break; }
+          if (HAS_API) {
+            API.createAdminUser({
+              username: umUsername,
+              password: umPwd,
+              displayName: umDisplay || umUsername,
+              role: umRole,
+              status: umStatus,
+              remark: umRemark
+            }).then(function (res) {
+              if (res && Array.isArray(res.users)) ST.adminUsers = res.users;
+              closeModal();
+              render();
+              toast('已创建用户 @' + umUsername);
+            }).catch(function (err) {
+              apiFailToast('创建用户', err);
+            });
+          } else {
+            var dupOff = (ST.adminUsers || []).some(function (u) { return String(u.username || '').toLowerCase() === umUsername.toLowerCase(); });
+            if (dupOff) { toast('用户名「' + umUsername + '」已存在'); break; }
+            var nextOffId = (ST.adminUsers || []).reduce(function (m, u) { return Math.max(m, Number(u.id) || 0); }, 0) + 1;
+            ST.adminUsers.push({
+              id: nextOffId,
+              username: umUsername,
+              displayName: umDisplay || umUsername,
+              role: umRole,
+              status: umStatus,
+              remark: umRemark,
+              lastLoginAt: '',
+              createdAt: nowTimeLabel(),
+              updatedAt: nowTimeLabel(),
+              activeSessions: 0
+            });
+            closeModal();
+            render();
+            toast('离线演示：已创建用户 @' + umUsername);
+          }
+        } else {
+          var updUid = Number(umIdRaw);
+          if (HAS_API) {
+            API.updateAdminUser(updUid, {
+              displayName: umDisplay,
+              role: umRole,
+              status: umStatus,
+              remark: umRemark
+            }).then(function (res) {
+              if (res && Array.isArray(res.users)) ST.adminUsers = res.users;
+              if (res && res.user && ST.currentUser && Number(ST.currentUser.id) === Number(res.user.id)) {
+                ST.currentUser.displayName = res.user.displayName;
+                ST.currentUser.role = res.user.role;
+                ST.canManageUsers = res.user.role === 'admin';
+              }
+              closeModal();
+              render();
+              toast('已保存用户修改');
+            }).catch(function (err) {
+              apiFailToast('保存用户修改', err);
+            });
+          } else {
+            var offTarget = (ST.adminUsers || []).filter(function (u) { return Number(u.id) === updUid; })[0];
+            if (offTarget) {
+              if (isCurrentAdminUser(offTarget) && umStatus !== 'active') { toast('不能禁用当前登录账号'); break; }
+              var otherAdmins = (ST.adminUsers || []).filter(function (u) { return Number(u.id) !== updUid && u.role === 'admin' && u.status !== 'disabled'; }).length;
+              if (offTarget.role === 'admin' && offTarget.status !== 'disabled' && (umRole !== 'admin' || umStatus !== 'active') && otherAdmins < 1) {
+                toast('系统至少需保留 1 个启用状态的超级管理员账号');
+                break;
+              }
+              offTarget.displayName = umDisplay || offTarget.username;
+              offTarget.role = umRole;
+              offTarget.status = umStatus;
+              offTarget.remark = umRemark;
+              offTarget.updatedAt = nowTimeLabel();
+              if (umStatus === 'disabled') offTarget.activeSessions = 0;
+            }
+            closeModal();
+            render();
+            toast('离线演示：已更新用户信息');
+          }
+        }
+        break;
+      case 'open-user-pwd':
+        var pwdUidAttr = el.getAttribute('data-uid');
+        openUserPasswordModal(pwdUidAttr ? Number(pwdUidAttr) : null);
+        break;
+      case 'open-self-pwd':
+        openUserPasswordModal(ST.currentUser && ST.currentUser.id);
+        break;
+      case 'save-user-pwd':
+        var pUid = Number(document.getElementById('up_uid') ? document.getElementById('up_uid').value : 0);
+        var pIsSelf = (document.getElementById('up_is_self') ? document.getElementById('up_is_self').value : '') === '1';
+        var pCur = document.getElementById('up_cur_pwd') ? document.getElementById('up_cur_pwd').value : '';
+        var pNew = document.getElementById('up_new_pwd') ? document.getElementById('up_new_pwd').value : '';
+        var pNew2 = document.getElementById('up_new_pwd2') ? document.getElementById('up_new_pwd2').value : '';
+        if (pIsSelf && !pCur) { toast('请输入当前登录密码'); break; }
+        if (pNew.length < 6) { toast('新密码至少需要 6 位字符'); break; }
+        if (pNew !== pNew2) { toast('两次输入的新密码不一致'); break; }
+        if (HAS_API) {
+          API.updateAdminUserPassword(pUid, {
+            currentPassword: pIsSelf ? pCur : undefined,
+            newPassword: pNew
+          }).then(function (res) {
+            if (res && Array.isArray(res.users)) ST.adminUsers = res.users;
+            closeModal();
+            render();
+            toast((pIsSelf ? '登录密码已修改' : '用户密码已重置') + (res && res.revokedSessions ? '（已清理 ' + res.revokedSessions + ' 个旧会话）' : ''));
+          }).catch(function (err) {
+            apiFailToast(pIsSelf ? '修改密码' : '重置密码', err);
+          });
+        } else {
+          closeModal();
+          toast('离线演示：密码已更新（生产环境将写入 SQLite scrypt 哈希）');
+        }
+        break;
+      case 'toggle-user-status':
+        var tgUid = Number(el.getAttribute('data-uid'));
+        var tgUser = (ST.adminUsers || []).filter(function (u) { return Number(u.id) === tgUid; })[0];
+        if (!tgUser) break;
+        var nextSt = tgUser.status === 'disabled' ? 'active' : 'disabled';
+        var runToggleStatus = function () {
+          if (HAS_API) {
+            API.updateAdminUser(tgUid, { status: nextSt }).then(function (res) {
+              if (res && Array.isArray(res.users)) ST.adminUsers = res.users;
+              render();
+              toast('已' + (nextSt === 'active' ? '启用' : '禁用') + '账号 @' + tgUser.username);
+            }).catch(function (err) {
+              apiFailToast('切换账号状态', err);
+            });
+          } else {
+            var otherAdm = (ST.adminUsers || []).filter(function (u) { return Number(u.id) !== tgUid && u.role === 'admin' && u.status !== 'disabled'; }).length;
+            if (nextSt === 'disabled' && tgUser.role === 'admin' && otherAdm < 1) {
+              toast('系统至少需保留 1 个启用状态的超级管理员账号');
+              return;
+            }
+            tgUser.status = nextSt;
+            if (nextSt === 'disabled') tgUser.activeSessions = 0;
+            render();
+            toast('离线演示：已' + (nextSt === 'active' ? '启用' : '禁用') + '账号 @' + tgUser.username);
+          }
+        };
+        if (nextSt === 'disabled') {
+          openConfirmModal({
+            title: '禁用后台账号',
+            message: '确定禁用账号「' + (tgUser.displayName || tgUser.username) + '」（@' + tgUser.username + '）吗？',
+            detail: '禁用后该账号将无法登录，现有在线会话会立即失效。',
+            confirmText: '确认禁用',
+            danger: true,
+            onConfirm: runToggleStatus
+          });
+        } else {
+          runToggleStatus();
+        }
+        break;
+      case 'kick-user':
+        var kickUid = Number(el.getAttribute('data-uid'));
+        var kickUser = (ST.adminUsers || []).filter(function (u) { return Number(u.id) === kickUid; })[0];
+        if (!kickUser) break;
+        openConfirmModal({
+          title: '强制下线会话',
+          message: '确定清理「' + (kickUser.displayName || kickUser.username) + '」（@' + kickUser.username + '）的在线登录会话吗？',
+          detail: isCurrentAdminUser(kickUser) ? '将清理除当前浏览器外的其他设备会话。' : '清理后该用户需重新输入密码登录后台。',
+          confirmText: '确认下线',
+          danger: true,
+          onConfirm: function () {
+            if (HAS_API) {
+              API.kickAdminUser(kickUid).then(function (res) {
+                if (res && Array.isArray(res.users)) ST.adminUsers = res.users;
+                render();
+                toast('已清理 @' + kickUser.username + ' 的 ' + (res && res.revokedSessions || 0) + ' 个会话');
+              }).catch(function (err) {
+                apiFailToast('强制下线', err);
+              });
+            } else {
+              kickUser.activeSessions = isCurrentAdminUser(kickUser) ? 1 : 0;
+              render();
+              toast('离线演示：已清理会话');
+            }
+          }
+        });
+        break;
+      case 'delete-user':
+        var delUid = Number(el.getAttribute('data-uid'));
+        var delUser = (ST.adminUsers || []).filter(function (u) { return Number(u.id) === delUid; })[0];
+        if (!delUser) break;
+        openConfirmModal({
+          title: '删除后台账号',
+          message: '确定永久删除账号「' + (delUser.displayName || delUser.username) + '」（@' + delUser.username + '）吗？',
+          detail: '删除后该账号及其所有在线会话将立即清除且不可恢复。',
+          confirmText: '确认删除',
+          danger: true,
+          onConfirm: function () {
+            if (HAS_API) {
+              API.deleteAdminUser(delUid).then(function (res) {
+                if (res && Array.isArray(res.users)) ST.adminUsers = res.users;
+                render();
+                toast('已删除用户 @' + delUser.username);
+              }).catch(function (err) {
+                apiFailToast('删除用户', err);
+              });
+            } else {
+              if (isCurrentAdminUser(delUser)) { toast('不能删除当前登录账号'); return; }
+              ST.adminUsers = (ST.adminUsers || []).filter(function (u) { return Number(u.id) !== delUid; });
+              render();
+              toast('离线演示：已删除用户 @' + delUser.username);
+            }
+          }
+        });
         break;
       case 'ai-cfg-preset':
         var presetUrl = el.getAttribute('data-url') || '';
@@ -7246,8 +8629,17 @@
       case 'clear-search':
         var clearTarget = el.getAttribute('data-target') || '';
         if (clearTarget === 'list_kw') ST.listFilter.kw = '';
-        else if (clearTarget === 'ext_kw') ST.extFilter.kw = '';
-        else if (clearTarget === 'todo_kw') ST.todoFilter.kw = '';
+        else if (clearTarget === 'ext_kw') {
+          ST.extFilter.kw = '';
+          ST.extFilter.page = 1;
+          if (HAS_API) fetchExtProductsPage(true, true);
+        }
+        else if (clearTarget === 'todo_kw') {
+          ST.todoFilter.kw = '';
+          ST.todoFilter.page = 1;
+          ST.todoFilter.checked = {};
+          if (HAS_API) fetchTodoProductsPage(true, true);
+        }
         else if (clearTarget === 'lib_kw') ST.libFilter.kw = '';
         else if (clearTarget === 'model_kw') ST.modelFilter.kw = '';
         else if (clearTarget === 'snail_kw') {
@@ -7255,9 +8647,14 @@
           ST.snailFilter.page = 1;
           if (HAS_API) refreshWoniugouCatalog(true, true);
         }
-        else if (clearTarget === 'prod_kw') ST.prodFilter.kw = '';
+        else if (clearTarget === 'prod_kw') {
+          ST.prodFilter.kw = '';
+          ST.prodFilter.page = 1;
+          if (HAS_API) fetchLocalProductsPage(true, true);
+        }
         else if (clearTarget === 'aic_catalog_kw') { syncAiFormToState(); ST.aiCatalogKw = ''; }
         else if (clearTarget === 'order_kw') ST.orderFilter.kw = '';
+        else if (clearTarget === 'user_kw') ST.userFilter.kw = '';
         render();
         var clearedInp = clearTarget ? document.getElementById(clearTarget) : null;
         if (clearedInp) clearedInp.focus();
@@ -7480,7 +8877,9 @@
         break;
       case 'prod-source-pill':
         ST.prodFilter.source = v || 'all';
-        render();
+        ST.prodFilter.page = 1;
+        if (HAS_API) fetchLocalProductsPage(true, false);
+        else render();
         break;
       case 'order-status-pill':
         ST.orderFilter.status = v || 'all';
@@ -7638,7 +9037,7 @@
     var list = filteredTodoProducts();
     var checkedMap = ST.todoFilter.checked || {};
     var checkedCount = list.filter(function (p) { return !!checkedMap[p.id]; }).length;
-    var targetDesc = checkedCount ? ('已选 ' + checkedCount + ' 款') : ('列表 ' + list.length + ' 款');
+    var targetDesc = checkedCount ? ('已选 ' + checkedCount + ' 款') : ('本页 ' + list.length + ' 款');
     var btnEl = document.getElementById('ai_batch_todo_btn');
     if (btnEl && !ST.todoBatchLoading) {
       btnEl.innerHTML = ico('sparkles', 'sm') + ' AI 生成 ' + aiCount + ' 套 · ' + setSize + '件套（' + targetDesc + '）';
@@ -7676,6 +9075,21 @@
     else searchDebounceTimer = setTimeout(run, 160);
   }
 
+  function scheduleServerProdSearch(timerKey, inputId, filterObj, fetchFn, immediate) {
+    if (window[timerKey]) { clearTimeout(window[timerKey]); window[timerKey] = null; }
+    if (isImeComposing && !immediate) return;
+    var run = function () {
+      window[timerKey] = null;
+      var el = document.getElementById(inputId);
+      if (el) filterObj.kw = el.value;
+      filterObj.page = 1;
+      if (filterObj.checked) filterObj.checked = {};
+      fetchFn(true, true);
+    };
+    if (immediate) run();
+    else window[timerKey] = setTimeout(run, 320);
+  }
+
   function handleSearchInput(t, immediate) {
     if (!t || !t.id) return false;
     switch (t.id) {
@@ -7695,10 +9109,20 @@
         scheduleSearchRender(t, function (v) { ST.libFilter.kw = v; }, render, immediate);
         return true;
       case 'todo_kw':
-        scheduleSearchRender(t, function (v) { ST.todoFilter.kw = v; }, render, immediate);
+        if (HAS_API) {
+          ST.todoFilter.kw = t.value;
+          scheduleServerProdSearch('__todoKwTimer', 'todo_kw', ST.todoFilter, fetchTodoProductsPage, immediate);
+        } else {
+          scheduleSearchRender(t, function (v) { ST.todoFilter.kw = v; ST.todoFilter.page = 1; }, render, immediate);
+        }
         return true;
       case 'ext_kw':
-        scheduleSearchRender(t, function (v) { ST.extFilter.kw = v; }, render, immediate);
+        if (HAS_API) {
+          ST.extFilter.kw = t.value;
+          scheduleServerProdSearch('__extKwTimer', 'ext_kw', ST.extFilter, fetchExtProductsPage, immediate);
+        } else {
+          scheduleSearchRender(t, function (v) { ST.extFilter.kw = v; ST.extFilter.page = 1; }, render, immediate);
+        }
         return true;
       case 'ext_m_kw':
         scheduleSearchRender(t, function () {}, function (v) { openAddExtLibModal(v); }, immediate);
@@ -7721,13 +9145,21 @@
         }
         return true;
       case 'prod_kw':
-        scheduleSearchRender(t, function (v) { ST.prodFilter.kw = v; }, render, immediate);
+        if (HAS_API) {
+          ST.prodFilter.kw = t.value;
+          scheduleServerProdSearch('__prodKwTimer', 'prod_kw', ST.prodFilter, fetchLocalProductsPage, immediate);
+        } else {
+          scheduleSearchRender(t, function (v) { ST.prodFilter.kw = v; ST.prodFilter.page = 1; }, render, immediate);
+        }
         return true;
       case 'model_kw':
         scheduleSearchRender(t, function (v) { ST.modelFilter.kw = v; }, render, immediate);
         return true;
       case 'order_kw':
         scheduleSearchRender(t, function (v) { ST.orderFilter.kw = v; }, render, immediate);
+        return true;
+      case 'user_kw':
+        scheduleSearchRender(t, function (v) { ST.userFilter.kw = v; }, render, immediate);
         return true;
       case 'pm_kw':
         if (ST.pairModal) {
@@ -7893,18 +9325,23 @@
     }
     if (t.hasAttribute('data-todo-filter')) {
       var tfk = t.getAttribute('data-todo-filter');
-      ST.todoFilter[tfk] = t.value;
+      ST.todoFilter[tfk] = tfk === 'pageSize' ? (parseInt(t.value, 10) || 20) : t.value;
       if (tfk === 'cat1') { ST.todoFilter.cat2 = 'all'; ST.todoFilter.cat3 = 'all'; }
       if (tfk === 'cat2') { ST.todoFilter.cat3 = 'all'; }
-      render();
+      ST.todoFilter.page = 1;
+      ST.todoFilter.checked = {};
+      if (HAS_API) fetchTodoProductsPage(true, false);
+      else render();
       return;
     }
     if (t.hasAttribute('data-ext-filter')) {
       var efk = t.getAttribute('data-ext-filter');
-      ST.extFilter[efk] = t.value;
+      ST.extFilter[efk] = efk === 'pageSize' ? (parseInt(t.value, 10) || 20) : t.value;
       if (efk === 'cat1') { ST.extFilter.cat2 = 'all'; ST.extFilter.cat3 = 'all'; }
       if (efk === 'cat2') { ST.extFilter.cat3 = 'all'; }
-      render();
+      ST.extFilter.page = 1;
+      if (HAS_API) fetchExtProductsPage(true, false);
+      else render();
       return;
     }
     if (t.hasAttribute('data-snail-filter')) {
@@ -7918,8 +9355,10 @@
     }
     if (t.hasAttribute('data-prod-filter')) {
       var pfk = t.getAttribute('data-prod-filter');
-      ST.prodFilter[pfk] = t.value;
-      render();
+      ST.prodFilter[pfk] = pfk === 'pageSize' ? (parseInt(t.value, 10) || 20) : t.value;
+      ST.prodFilter.page = 1;
+      if (HAS_API) fetchLocalProductsPage(true, false);
+      else render();
       return;
     }
     if (t.hasAttribute('data-snail-add-ext')) {
@@ -8158,13 +9597,33 @@
       return;
     }
 
-    // 蜗牛购搜索框回车立即查询
-    if (!modalEl && key === 'Enter' && active && active.id === 'snail_kw' && HAS_API) {
-      e.preventDefault();
-      if (window.__snailKwTimer) { clearTimeout(window.__snailKwTimer); window.__snailKwTimer = null; }
-      ST.snailFilter.kw = active.value;
-      refreshWoniugouCatalog(true, true);
-      return;
+    // 蜗牛购及本地商品搜索框回车立即查询
+    if (!modalEl && key === 'Enter' && active && HAS_API) {
+      if (active.id === 'snail_kw') {
+        e.preventDefault();
+        if (window.__snailKwTimer) { clearTimeout(window.__snailKwTimer); window.__snailKwTimer = null; }
+        ST.snailFilter.kw = active.value;
+        refreshWoniugouCatalog(true, true);
+        return;
+      }
+      if (active.id === 'prod_kw') {
+        e.preventDefault();
+        ST.prodFilter.kw = active.value;
+        scheduleServerProdSearch('__prodKwTimer', 'prod_kw', ST.prodFilter, fetchLocalProductsPage, true);
+        return;
+      }
+      if (active.id === 'todo_kw') {
+        e.preventDefault();
+        ST.todoFilter.kw = active.value;
+        scheduleServerProdSearch('__todoKwTimer', 'todo_kw', ST.todoFilter, fetchTodoProductsPage, true);
+        return;
+      }
+      if (active.id === 'ext_kw') {
+        e.preventDefault();
+        ST.extFilter.kw = active.value;
+        scheduleServerProdSearch('__extKwTimer', 'ext_kw', ST.extFilter, fetchExtProductsPage, true);
+        return;
+      }
     }
 
     // Escape：依次关闭弹窗/抽屉 -> 失焦输入框 -> 清空当前多选
@@ -8264,13 +9723,22 @@
     }
     if (key >= '1' && key <= '6') {
       e.preventDefault();
-      var navMap = { '1': 'bundles', '2': 'todo', '3': 'products', '4': 'models', '5': 'orders', '6': 'ai-config' };
+      var navMap = { '1': 'bundles', '2': 'todo', '3': 'products', '4': 'models', '5': 'orders', '6': 'system' };
       var targetNav = navMap[key];
       ST.nav = targetNav;
       if (targetNav === 'bundles') { ST.view = 'list'; ST.editingId = null; ST.bundleChecked = {}; ST.lastCheckedBundleId = null; }
+      if (targetNav === 'system') ST.sysMenuOpen = true;
       render();
-      if (targetNav === 'products' && HAS_API && ST.prodTab === 'snail') refreshWoniugouCatalog(true);
+      if (targetNav === 'todo' && HAS_API) {
+        if (ST.todoTab === 'extended') fetchExtProductsPage(!ST.extProdPage.loaded, false);
+        else fetchTodoProductsPage(!ST.todoProdPage.loaded, false);
+      }
+      if (targetNav === 'products' && HAS_API) {
+        if (ST.prodTab === 'local') fetchLocalProductsPage(!ST.localProdPage.loaded, false);
+        else refreshWoniugouCatalog(true);
+      }
       if (targetNav === 'orders') fetchOrdersAndAnalytics(false);
+      if (targetNav === 'system' && HAS_API && ST.sysTab !== 'api') fetchAdminUsers(true);
       window.scrollTo(0, 0);
       return;
     }
@@ -8278,6 +9746,8 @@
       e.preventDefault();
       if (ST.nav === 'models') {
         openModelModal(null);
+      } else if (ST.nav === 'system' && ST.sysTab !== 'api' && ST.canManageUsers) {
+        openUserModal(null);
       } else {
         ST.nav = 'bundles';
         ST.view = 'pick-main';

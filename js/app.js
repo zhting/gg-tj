@@ -53,6 +53,117 @@
   var BOOT = window.GG_BOOTSTRAP || null;
   var serverState = (BOOT && BOOT.shopState) || null;
   var syncTimer = null;
+  var USE_SHOP_PAGINATION = Boolean(API && D.productsPaginated);
+
+  function mergeShopProduct(raw) {
+    if (!raw || !raw.id) return null;
+    var p = (API && typeof API.normalizeShopProduct === 'function')
+      ? API.normalizeShopProduct(raw)
+      : raw;
+    var prev = PM[p.id];
+    if (prev && prev._fullLoaded === true && p._fullLoaded === false) {
+      if (!p.detailImages || !p.detailImages.length) p.detailImages = prev.detailImages || [];
+      if (!p.paramRows || !p.paramRows.length) p.paramRows = prev.paramRows || [];
+      if (!p.description && prev.description) p.description = prev.description;
+      p._fullLoaded = true;
+    }
+    PM[p.id] = p;
+    var foundIdx = -1;
+    for (var i = 0; i < D.products.length; i++) {
+      if (D.products[i] && D.products[i].id === p.id) { foundIdx = i; break; }
+    }
+    if (foundIdx > -1) D.products[foundIdx] = p;
+    else D.products.push(p);
+    var bun = window.GG_BUNDLE;
+    if (bun) {
+      if (p.catPath && p.catPath[0]) {
+        if (!bun.categories) bun.categories = {};
+        bun.categories[p.id] = p.catPath[0];
+      }
+      if (p.brand) {
+        if (!bun.brands) bun.brands = {};
+        bun.brands[p.id] = p.brand;
+      }
+    }
+    if (BOOT && BOOT.catTreeMap && Array.isArray(p.catPath) && p.catPath.length) {
+      BOOT.catTreeMap[p.id] = p.catPath;
+    }
+    return p;
+  }
+
+  var shopFeed = {
+    key: '',
+    ids: [],
+    page: 0,
+    pageSize: 24,
+    total: Number(D.productsTotal) || D.products.length,
+    totalPages: Math.max(1, Math.ceil((Number(D.productsTotal) || D.products.length) / 24)),
+    loading: false,
+    loadingMore: false,
+    loaded: false
+  };
+  var shopFeedReqSeq = 0;
+  var detailReqSeq = 0;
+  var searchReqSeq = 0;
+
+  function fetchShopHomePage(navId, subName, page, append) {
+    if (!USE_SHOP_PAGINATION) return;
+    var key = String(navId || 2509) + ':' + String(subName || '');
+    var reqPage = Math.max(1, Number(page) || 1);
+    var seq = ++shopFeedReqSeq;
+    if (!append) {
+      shopFeed.key = key;
+      shopFeed.loading = true;
+      shopFeed.loadingMore = false;
+      if (shopFeed.page === 0) shopFeed.ids = [];
+    } else {
+      shopFeed.loadingMore = true;
+      var lmBtn = document.getElementById('shopLoadMoreBtn');
+      if (lmBtn) { lmBtn.disabled = true; lmBtn.textContent = '載入中…'; }
+    }
+    API.listShopProducts({
+      page: reqPage,
+      pageSize: shopFeed.pageSize,
+      navId: navId || 2509,
+      subName: (subName && subName !== '全部商品') ? subName : ''
+    }).then(function (res) {
+      if (seq !== shopFeedReqSeq) return;
+      var items = (res && Array.isArray(res.items) ? res.items : []).map(mergeShopProduct).filter(Boolean);
+      var nextIds = append && shopFeed.key === key ? shopFeed.ids.slice() : [];
+      var seen = {};
+      nextIds.forEach(function (id) { seen[id] = true; });
+      items.forEach(function (p) {
+        if (!seen[p.id]) { seen[p.id] = true; nextIds.push(p.id); }
+      });
+      shopFeed = {
+        key: key,
+        ids: nextIds,
+        page: Number(res && res.page) || reqPage,
+        pageSize: Number(res && res.pageSize) || shopFeed.pageSize,
+        total: res && res.total != null ? Number(res.total) : nextIds.length,
+        totalPages: Number(res && res.totalPages) || 1,
+        loading: false,
+        loadingMore: false,
+        loaded: true
+      };
+      var h = location.hash.replace(/^#/, '') || '/';
+      if (h === '/' || h === '') {
+        if (append) {
+          S.homeScroll = window.scrollY;
+          renderHome(true);
+        } else {
+          renderHome(false);
+        }
+      }
+    }).catch(function () {
+      if (seq !== shopFeedReqSeq) return;
+      shopFeed.loading = false;
+      shopFeed.loadingMore = false;
+      shopFeed.loaded = true;
+      var h = location.hash.replace(/^#/, '') || '/';
+      if (h === '/' || h === '') renderHome(!!append);
+    });
+  }
 
   var S = {
     cat: 2509,
@@ -163,11 +274,73 @@
   }
 
   /* ---------- 路由 ---------- */
+  function openProductDetailRoute(pid) {
+    var cached = PM[pid];
+    if (cached) {
+      renderDetail(cached);
+      if (API && cached._fullLoaded === false) {
+        var reqSeqBg = ++detailReqSeq;
+        API.getShopProduct(pid).then(function (res) {
+          if (reqSeqBg !== detailReqSeq) return;
+          if (!res || !res.product) return;
+          var fullP = mergeShopProduct(res.product);
+          var curHash = location.hash.replace(/^#/, '') || '/';
+          var layerEl = document.getElementById('gg-layer');
+          var hasOpenLayer = !!(layerEl && layerEl.innerHTML);
+          if (fullP && curHash.indexOf('/p/' + pid) === 0 && !hasOpenLayer) {
+            renderDetailKeepScroll();
+          }
+        }).catch(function () {});
+      }
+      return;
+    }
+    if (API) {
+      var reqSeqMiss = ++detailReqSeq;
+      root.innerHTML =
+        '<div class="page detail-page">' +
+          '<header class="sub-header fixed-top">' +
+            '<a class="hd-btn" data-act="back"><img src="' + img('../image/new/back.png') + '"></a>' +
+            '<div class="hd-title">商品詳情</div>' +
+            '<a class="hd-btn" data-act="tab" data-v="home"><img src="' + img('../image/news/home-44.png') + '"></a>' +
+          '</header>' +
+          '<div style="height:46px"></div>' +
+          '<div class="shop-loading-box">正在載入商品 #' + pid + ' 詳情…</div>' +
+        '</div>';
+      API.getShopProduct(pid).then(function (res) {
+        if (reqSeqMiss !== detailReqSeq) return;
+        var curHash = location.hash.replace(/^#/, '') || '/';
+        if (curHash.indexOf('/p/' + pid) !== 0) return;
+        if (res && res.product) {
+          var fullP = mergeShopProduct(res.product);
+          if (fullP) { renderDetail(fullP); return; }
+        }
+        root.innerHTML =
+          '<div class="page detail-page">' +
+            '<header class="sub-header fixed-top"><a class="hd-btn" data-act="back"><img src="' + img('../image/new/back.png') + '"></a><div class="hd-title">商品詳情</div><a class="hd-btn" data-act="tab" data-v="home"><img src="' + img('../image/news/home-44.png') + '"></a></header>' +
+            '<div style="height:46px"></div>' +
+            '<div class="empty-cart"><div>找不到商品 #' + pid + ' 或已下架</div><button data-act="tab" data-v="home">返回首頁</button></div>' +
+          '</div>';
+      }).catch(function () {
+        if (reqSeqMiss !== detailReqSeq) return;
+        var curHash = location.hash.replace(/^#/, '') || '/';
+        if (curHash.indexOf('/p/' + pid) !== 0) return;
+        root.innerHTML =
+          '<div class="page detail-page">' +
+            '<header class="sub-header fixed-top"><a class="hd-btn" data-act="back"><img src="' + img('../image/new/back.png') + '"></a><div class="hd-title">商品詳情</div><a class="hd-btn" data-act="tab" data-v="home"><img src="' + img('../image/news/home-44.png') + '"></a></header>' +
+            '<div style="height:46px"></div>' +
+            '<div class="empty-cart"><div>找不到商品 #' + pid + ' 或載入失敗</div><button data-act="tab" data-v="home">返回首頁</button></div>' +
+          '</div>';
+      });
+      return;
+    }
+    return renderHome();
+  }
+
   function route() {
     var h = location.hash.replace(/^#/, '') || '/';
     var m;
     closeLayers();
-    if ((m = h.match(/^\/p\/(\d+)/)) && PM[m[1]]) return renderDetail(PM[m[1]]);
+    if ((m = h.match(/^\/p\/(\d+)/))) return openProductDetailRoute(Number(m[1]));
     if (h.indexOf('/cart') === 0 || h.indexOf('cart') === 0) {
       return renderCart();
     }
@@ -274,29 +447,76 @@
     return parts.some(function (tok) { return hay.indexOf(tok) > -1; });
   }
 
-  function renderHome() {
+  function renderHome(preserveScroll) {
     var nav = D.nav.filter(function (n) { return n.isTopNavigation !== false; });
     var cur = nav.filter(function (n) { return n.id === S.cat; })[0] || nav[0];
     var subs = (cur.childrens || []).filter(function (c) { return c.isShow !== false; });
-    var staticIds = (D.categoryProductIds && D.categoryProductIds[cur.id]) || [];
-    var staticSet = {};
-    staticIds.forEach(function (id) { staticSet[id] = true; });
-    var dynamicIds = D.products.filter(function (p) {
-      if (staticSet[p.id]) return false;
-      if (cur.id === 2509 || cur.id === 2510) return true;
-      return productMatchesNavTab(p, cur.id);
-    }).map(function (p) { return p.id; });
-    var ids = dynamicIds.concat(staticIds).filter(function (id, idx, arr) { return arr.indexOf(id) === idx; });
     var activeSubObj = S.sub ? subs.filter(function (s) { return s.id === S.sub; })[0] : null;
-    if (activeSubObj && activeSubObj.name !== '全部商品') {
-      ids = ids.filter(function (id) { return productMatchesSubCat(PM[id], activeSubObj.name); });
-    }
-    var list = ids.map(function (id) { return PM[id]; }).filter(Boolean);
+    var activeSubName = (activeSubObj && activeSubObj.name !== '全部商品') ? activeSubObj.name : '';
 
-    var gridContent = list.length
-      ? list.map(goodsCard).join('')
-      : '<div class="sub-empty">「' + esc(activeSubObj ? activeSubObj.name : cur.name) + '」暫無對應在售商品' +
-        (activeSubObj ? '<div><button type="button" data-act="sub-reset">查看「' + esc(cur.name) + '」全部商品</button></div>' : '') + '</div>';
+    var list = [];
+    var totalCount = 0;
+    var hasMore = false;
+    var isLoadingTab = false;
+
+    if (USE_SHOP_PAGINATION) {
+      var feedKey = String(cur.id) + ':' + activeSubName;
+      if (shopFeed.key !== feedKey) {
+        shopFeed.key = feedKey;
+        shopFeed.ids = [];
+        shopFeed.page = 0;
+        shopFeed.loaded = false;
+        shopFeed.loading = true;
+        fetchShopHomePage(cur.id, activeSubName, 1, false);
+      }
+      if (shopFeed.loaded && shopFeed.key === feedKey) {
+        list = shopFeed.ids.map(function (id) { return PM[id]; }).filter(Boolean);
+        totalCount = shopFeed.total || list.length;
+        hasMore = shopFeed.page < shopFeed.totalPages && list.length < totalCount;
+      } else if (cur.id === 2509 && !activeSubName && D.products.length) {
+        list = D.products.slice(0, shopFeed.pageSize);
+        totalCount = Number(D.productsTotal) || list.length;
+        hasMore = totalCount > list.length;
+      } else {
+        isLoadingTab = true;
+      }
+    } else {
+      var staticIds = (D.categoryProductIds && D.categoryProductIds[cur.id]) || [];
+      var staticSet = {};
+      staticIds.forEach(function (id) { staticSet[id] = true; });
+      var dynamicIds = D.products.filter(function (p) {
+        if (staticSet[p.id]) return false;
+        if (cur.id === 2509 || cur.id === 2510) return true;
+        return productMatchesNavTab(p, cur.id);
+      }).map(function (p) { return p.id; });
+      var ids = dynamicIds.concat(staticIds).filter(function (id, idx, arr) { return arr.indexOf(id) === idx; });
+      if (activeSubObj && activeSubObj.name !== '全部商品') {
+        ids = ids.filter(function (id) { return productMatchesSubCat(PM[id], activeSubObj.name); });
+      }
+      list = ids.map(function (id) { return PM[id]; }).filter(Boolean);
+      totalCount = list.length;
+    }
+
+    var gridContent = isLoadingTab
+      ? '<div class="sub-empty">正在載入「' + esc(activeSubObj ? activeSubObj.name : cur.name) + '」商品…</div>'
+      : (list.length
+          ? list.map(goodsCard).join('')
+          : '<div class="sub-empty">「' + esc(activeSubObj ? activeSubObj.name : cur.name) + '」暫無對應在售商品' +
+            (activeSubObj ? '<div><button type="button" data-act="sub-reset">查看「' + esc(cur.name) + '」全部商品</button></div>' : '') + '</div>');
+
+    var footerHtml = '';
+    if (list.length) {
+      if (USE_SHOP_PAGINATION && hasMore) {
+        footerHtml = '<div class="list-load-more">' +
+          '<button type="button" id="shopLoadMoreBtn" data-act="shop-load-more"' + (shopFeed.loadingMore ? ' disabled' : '') + '>' +
+            (shopFeed.loadingMore ? '載入中…' : '載入更多商品') +
+          '</button>' +
+          '<div class="lm-meta">已顯示 ' + money(list.length) + ' / ' + money(totalCount) + ' 件商品</div>' +
+        '</div>';
+      } else {
+        footerHtml = '<div class="list-end">— 已經到底啦' + (USE_SHOP_PAGINATION && totalCount > 0 ? ('（共 ' + money(totalCount) + ' 件）') : '') + ' —</div>';
+      }
+    }
 
     var html =
       '<div class="page home-page">' +
@@ -318,13 +538,13 @@
       (cur.id === 2509 ? '<div class="home-banner"><img src="' + img('../image/banners/top_freight_banner.jpg') + '"></div>' : '') +
       '<div class="notice-bar"><span class="tag">公告</span><span class="ellipsis">全館 <b>單筆滿NT$900免運</b> · 支持7-11取貨付款 / 宅配到府</span></div>' +
       '<div class="goods-grid">' + gridContent + '</div>' +
-      (list.length ? '<div class="list-end">— 已經到底啦 —</div>' : '') +
+      footerHtml +
       tabbar('home') +
       '</div>';
     root.innerHTML = html;
     var act = document.querySelector('#catTabs .tab.active');
     if (act) act.scrollIntoView({ inline: 'center', block: 'nearest' });
-    window.scrollTo(0, S.homeScroll || 0);
+    window.scrollTo(0, preserveScroll ? (S.homeScroll || 0) : (S.homeScroll || 0));
   }
 
   /* ==========================================================
@@ -381,6 +601,7 @@
         p.paramRows.map(function (r) { var k = Array.isArray(r) ? r[0] : (r && r.label); var v = Array.isArray(r) ? r[1] : (r && r.value); return '<tr><td>' + esc(k || '') + '</td><td>' + esc(v || '') + '</td></tr>'; }).join('') + '</table></div>' : '') +
 
       '<div class="blk"><div class="sec-title">商品詳情</div>' + (p.description ? '<p style="font-size:13px;color:#555;margin-bottom:8px">' + esc(p.description) + '</p>' : '') +
+        (API && p._fullLoaded === false && !(p.detailImages && p.detailImages.length) ? '<div style="font-size:12px;color:#999;padding:4px 0 8px">正在載入完整詳情圖與規格參數…</div>' : '') +
         '<div class="detail-imgs">' + details.map(function (u) { return '<img loading="lazy" src="' + img(u) + '">'; }).join('') + '</div></div>' +
 
       '<div class="blk policy"><div class="sec-title">購物須知</div><img loading="lazy" src="' + img('../image/banners/instructions.jpg') + '"></div>' +
@@ -2427,19 +2648,54 @@
     return words;
   }
   function openSearch(kw) {
-    var q = String(kw || '').trim().toLowerCase();
+    var rawKw = String(kw || '').trim();
+    var q = rawKw.toLowerCase();
     var res = q ? D.products.filter(function (p) {
       return String(p.title || '').toLowerCase().indexOf(q) > -1 || String(p.id).indexOf(q) > -1;
     }) : [];
     var hotWords = getHotSearchWords();
+    var initialResultHtml = '';
+    if (rawKw) {
+      if (USE_SHOP_PAGINATION) {
+        initialResultHtml = '<div class="shop-search-meta">正在全館搜尋「' + esc(rawKw) + '」…</div>' +
+          (res.length ? '<div class="fp-list">' + res.map(recCard).join('') + '</div>' : '');
+      } else {
+        initialResultHtml = res.length
+          ? '<div class="fp-list">' + res.map(recCard).join('') + '</div>'
+          : '<div class="empty-cart" style="padding:30px 0">沒有找到相關商品</div>';
+      }
+    }
     layer('<div class="mask" data-act="close-layer"></div><div class="sheet" style="height:80vh"><a class="close" data-act="close-layer">×</a><div class="sheet-body">' +
-      '<div class="search-box" style="padding-right:28px"><input id="kw" placeholder="搜索商品名稱或編號" value="' + esc(kw || '') + '"><button data-act="do-search">搜索</button></div>' +
+      '<div class="search-box" style="padding-right:28px"><input id="kw" placeholder="搜索商品名稱或編號" value="' + esc(rawKw) + '"><button data-act="do-search">搜索</button></div>' +
       (hotWords.length ? '<div class="hot-words">' + hotWords.map(function (w) { return '<span data-act="hot" data-v="' + esc(w) + '">' + esc(w) + '</span>'; }).join('') + '</div>' : '') +
-      (kw ? (res.length ? '<div class="fp-list">' + res.map(recCard).join('') + '</div>' : '<div class="empty-cart" style="padding:30px 0">沒有找到相關商品</div>') : '') +
+      '<div id="shopSearchResults">' + initialResultHtml + '</div>' +
       '</div></div>');
     var input = document.getElementById('kw');
     if (input) {
       input.addEventListener('keydown', function (e) { if (e.key === 'Enter') openSearch(input.value.trim()); });
+    }
+    if (USE_SHOP_PAGINATION && rawKw) {
+      var reqSeq = ++searchReqSeq;
+      API.listShopProducts({ q: rawKw, page: 1, pageSize: 30 }).then(function (data) {
+        if (reqSeq !== searchReqSeq) return;
+        var box = document.getElementById('shopSearchResults');
+        if (!box) return;
+        var list = (data && Array.isArray(data.items) ? data.items : []).map(mergeShopProduct).filter(Boolean);
+        var total = data && data.total != null ? Number(data.total) : list.length;
+        if (!list.length) {
+          box.innerHTML = '<div class="empty-cart" style="padding:30px 0">全館沒有找到「' + esc(rawKw) + '」相關商品</div>';
+        } else {
+          box.innerHTML = '<div class="shop-search-meta">全館共找到 ' + money(total) + ' 件商品' + (total > list.length ? ('（顯示前 ' + list.length + ' 件）') : '') + '</div>' +
+            '<div class="fp-list">' + list.map(recCard).join('') + '</div>';
+        }
+      }).catch(function () {
+        if (reqSeq !== searchReqSeq) return;
+        var box = document.getElementById('shopSearchResults');
+        if (!box) return;
+        box.innerHTML = res.length
+          ? '<div class="fp-list">' + res.map(recCard).join('') + '</div>'
+          : '<div class="empty-cart" style="padding:30px 0">沒有找到相關商品</div>';
+      });
     }
   }
 
@@ -2477,8 +2733,18 @@
     if (bundleAct(a, el, e)) return;
     switch (a) {
       case 'cat': S.cat = id; S.sub = null; S.homeScroll = 0; renderHome(); break;
-      case 'sub': S.sub = id; renderHome(); break;
-      case 'sub-reset': S.sub = null; renderHome(); break;
+      case 'sub': S.sub = id; S.homeScroll = 0; renderHome(); break;
+      case 'sub-reset': S.sub = null; S.homeScroll = 0; renderHome(); break;
+      case 'shop-load-more':
+        if (USE_SHOP_PAGINATION && !shopFeed.loadingMore) {
+          var lmNav = D.nav.filter(function (n) { return n.isTopNavigation !== false; });
+          var lmCur = lmNav.filter(function (n) { return n.id === S.cat; })[0] || lmNav[0];
+          var lmSubs = (lmCur.childrens || []).filter(function (c) { return c.isShow !== false; });
+          var lmSubObj = S.sub ? lmSubs.filter(function (s) { return s.id === S.sub; })[0] : null;
+          var lmSubName = (lmSubObj && lmSubObj.name !== '全部商品') ? lmSubObj.name : '';
+          fetchShopHomePage(lmCur.id, lmSubName, Math.max(1, shopFeed.page) + 1, true);
+        }
+        break;
       case 'product':
         if (location.hash.replace('#', '') === '' || location.hash === '#/') S.homeScroll = window.scrollY;
         closeLayers(); go('/p/' + id); break;
@@ -2582,6 +2848,16 @@
         item.qty = Math.max(1, Math.min(cMax, item.qty + cd)); persist(); keepCart(); break;
       case 'addon':
         e.stopPropagation();
+        if (!PM[id] && API) {
+          toast('載入商品規格中…');
+          API.getShopProduct(id).then(function (res) {
+            if (res && res.product && mergeShopProduct(res.product)) {
+              DS = { pid: id, v1: null, v2: null, ship: 'sea', qty: 1 };
+              openSku('cart');
+            }
+          }).catch(function () { toast('商品載入失敗'); });
+          break;
+        }
         DS = { pid: id, v1: null, v2: null, ship: 'sea', qty: 1 };
         openSku('cart'); break;
       case 'swap': S.addOnPage++; keepCart(); break;
