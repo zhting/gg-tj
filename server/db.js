@@ -405,6 +405,17 @@ function initSchema(d) {
     }
   };
   ensureCol('products', 'is_mock', 'INTEGER DEFAULT 1');
+  ensureCol('products', 'detail_images_json', "TEXT DEFAULT '[]'");
+  ensureCol('products', 'outer_product_id', "TEXT DEFAULT ''");
+  ensureCol('products', 'product_sn', "TEXT DEFAULT ''");
+  ensureCol('products', 'remark', "TEXT DEFAULT ''");
+  ensureCol('products', 'ad_tags_json', "TEXT DEFAULT '[]'");
+  ensureCol('products', 'weight', 'REAL');
+  ensureCol('products', 'category_ids_json', "TEXT DEFAULT '[]'");
+  ensureCol('products', 'category_names_json', "TEXT DEFAULT '[]'");
+  ensureCol('product_skus', 'attr_val_id_3', 'INTEGER');
+  ensureCol('product_skus', 'attr_val_3', "TEXT DEFAULT ''");
+  ensureCol('product_skus', 'weight', 'REAL');
   ensureCol('paired_sets', 'is_mock', 'INTEGER DEFAULT 1');
   ensureCol('paired_sets', 'main_color_json', 'TEXT DEFAULT NULL');
   ensureCol('paired_sets', 'match_colors_json', "TEXT DEFAULT '{}'");
@@ -448,7 +459,9 @@ function upsertProduct(p, opts = {}) {
       product_params_html, product_params_kv_json, product_details_html,
       product_image_url, carousel_images_json, product_videos_json,
       product_attributes_json, product_suppliers_json, raw_json, in_ext_lib, is_mock,
-      created_by, updated_by, created_at, updated_at, pulled_at
+      created_by, updated_by, created_at, updated_at, pulled_at,
+      detail_images_json, outer_product_id, product_sn, remark,
+      ad_tags_json, weight, category_ids_json, category_names_json
     ) VALUES (
       ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?, ?,
@@ -460,7 +473,9 @@ function upsertProduct(p, opts = {}) {
       ?, ?, ?,
       ?, ?, ?,
       ?, ?, ?, ?, ?,
-      ?, ?, ?, ?, ?
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?,
+      ?, ?, ?, ?
     )
     ON CONFLICT(id) DO UPDATE SET
       source = excluded.source,
@@ -516,7 +531,15 @@ function upsertProduct(p, opts = {}) {
       is_mock = excluded.is_mock,
       updated_by = excluded.updated_by,
       updated_at = excluded.updated_at,
-      pulled_at = excluded.pulled_at
+      pulled_at = excluded.pulled_at,
+      detail_images_json = excluded.detail_images_json,
+      outer_product_id = excluded.outer_product_id,
+      product_sn = excluded.product_sn,
+      remark = excluded.remark,
+      ad_tags_json = excluded.ad_tags_json,
+      weight = excluded.weight,
+      category_ids_json = excluded.category_ids_json,
+      category_names_json = excluded.category_names_json
   `).run(
     Number(p.id), p.source || 'woniugou', p.title || '', p.originalTitle || '', p.description || '', p.keywords || '', p.currency || 'TWD',
     Number(p.originalPrice) || 0, Number(p.minPrice) || 0, Number(p.maxPrice) || 0, p.status != null ? Number(p.status) : 10, p.tags || '', p.flag || '', p.gender != null ? Number(p.gender) : 0,
@@ -528,7 +551,11 @@ function upsertProduct(p, opts = {}) {
     p.productParamsHtml || '', JSON.stringify(p.productParamsKv || []), p.productDetailsHtml || '',
     p.productImageUrl || '', JSON.stringify(p.carouselImages || []), JSON.stringify(p.productVideos || []),
     JSON.stringify(p.productAttributes || []), JSON.stringify(p.productSuppliers || []), JSON.stringify(p.raw || {}), finalExt, isMock,
-    p.createdBy || '', p.updatedBy || '', p.createdAt || nowIso(), p.updatedAt || nowIso(), p.pulledAt || nowShort()
+    p.createdBy || '', p.updatedBy || '', p.createdAt || nowIso(), p.updatedAt || nowIso(), p.pulledAt || nowShort(),
+    JSON.stringify(Array.isArray(p.detailImages) ? p.detailImages : []), p.outerProductId || '', p.productSn || '', p.remark || '',
+    JSON.stringify(Array.isArray(p.adTags) ? p.adTags : []), p.weight != null ? Number(p.weight) : null,
+    JSON.stringify(Array.isArray(p.categoryIds) ? p.categoryIds : (p.categoryId != null ? [Number(p.categoryId)] : [])),
+    JSON.stringify(Array.isArray(p.categoryNames) ? p.categoryNames : (p.categoryName ? [p.categoryName] : []))
   );
 
   if (Array.isArray(p.skus)) {
@@ -539,8 +566,9 @@ function upsertProduct(p, opts = {}) {
         attr_val_1, attr_val_2, price, app_price, depletion_price,
         before_discount_price, purchase_price, avg_purchase_price,
         purchase_price_ratio, app_purchase_price_ratio, inventory,
-        shop_delivery, source_id, source_name, source_url, product_image_url, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        shop_delivery, source_id, source_name, source_url, product_image_url, updated_at,
+        attr_val_id_3, attr_val_3, weight
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const s of p.skus) {
       insSku.run(
@@ -550,7 +578,8 @@ function upsertProduct(p, opts = {}) {
         Number(s.beforeDiscountPrice) || 0, Number(s.purchasePrice) || 0, Number(s.avgPurchasePrice) || 0,
         Number(s.purchasePriceRatio) || 0, Number(s.appPurchasePriceRatio) || 0, Number(s.inventory) || 0,
         s.shopDelivery ? 1 : 0, s.sourceId || '', s.sourceName || '', s.sourceUrl || '', s.productImageUrl || '',
-        nowIso()
+        nowIso(),
+        s.attrValId3 || null, s.attrVal3 || '', s.weight != null ? Number(s.weight) : null
       );
     }
   }
@@ -598,14 +627,26 @@ function seedIfEmpty(d) {
   const legacy = loadLegacySeed();
   const B = legacy.bundleData;
 
-  if (!getSetting(d, 'woniugou_api_base', '')) {
-    setSetting(d, 'woniugou_api_base', process.env.WONIUGOU_API_BASE || woniugou.DEFAULT_API_BASE);
+  const existingBase = getSetting(d, 'woniugou_api_base', '');
+  if (!existingBase) {
+    setSetting(d, 'woniugou_api_base', woniugou.normalizeBaseUrl(process.env.WONIUGOU_API_BASE || woniugou.DEFAULT_API_BASE));
+  } else if (/\/api\/admin\/?$/i.test(existingBase)) {
+    setSetting(d, 'woniugou_api_base', woniugou.normalizeBaseUrl(existingBase));
   }
-  if (!getSetting(d, 'woniugou_mode', '')) {
-    setSetting(d, 'woniugou_mode', process.env.WONIUGOU_TOKEN ? 'live' : 'sample');
+  const hadKeyBefore = Boolean(getSetting(d, 'woniugou_app_key', ''));
+  const hadSecretBefore = Boolean(getSetting(d, 'woniugou_app_secret', ''));
+  if (process.env.WONIUGOU_APP_KEY && !hadKeyBefore) {
+    setSetting(d, 'woniugou_app_key', String(process.env.WONIUGOU_APP_KEY).trim());
   }
-  if (process.env.WONIUGOU_TOKEN && !getSetting(d, 'woniugou_auth_token', '')) {
-    setSetting(d, 'woniugou_auth_token', process.env.WONIUGOU_TOKEN);
+  if (process.env.WONIUGOU_APP_SECRET && !hadSecretBefore) {
+    setSetting(d, 'woniugou_app_secret', String(process.env.WONIUGOU_APP_SECRET).trim());
+  }
+  const hasSavedCreds = Boolean(getSetting(d, 'woniugou_app_key', '') && getSetting(d, 'woniugou_app_secret', ''));
+  const curMode = getSetting(d, 'woniugou_mode', '');
+  if (!curMode) {
+    setSetting(d, 'woniugou_mode', hasSavedCreds ? 'live' : 'sample');
+  } else if ((!hadKeyBefore || !hadSecretBefore) && hasSavedCreds && curMode === 'sample') {
+    setSetting(d, 'woniugou_mode', 'live');
   }
   if (!getSetting(d, 'cny_to_twd_rate', '')) {
     setSetting(d, 'cny_to_twd_rate', '4.4');
@@ -738,8 +779,10 @@ function hydrateProductRow(row, skusByPid) {
     name: s.name,
     productAttributeValueId1: s.attr_val_id_1,
     productAttributeValueId2: s.attr_val_id_2,
+    productAttributeValueId3: s.attr_val_id_3 || null,
     attrVal1: s.attr_val_1,
     attrVal2: s.attr_val_2,
+    attrVal3: s.attr_val_3 || '',
     price: s.price,
     appPrice: s.app_price,
     depletionPrice: s.depletion_price,
@@ -750,6 +793,7 @@ function hydrateProductRow(row, skusByPid) {
     appPurchasePriceRatio: s.app_purchase_price_ratio,
     inventory: s.inventory,
     shopDelivery: Boolean(s.shop_delivery),
+    weight: s.weight != null ? Number(s.weight) : null,
     sourceId: s.source_id,
     sourceName: s.source_name,
     sourceUrl: s.source_url,
@@ -759,6 +803,11 @@ function hydrateProductRow(row, skusByPid) {
     id: row.id,
     source: row.source,
     sourceMall: row.source === 'woniugou' ? '蜗牛购商城' : '',
+    outerProductId: row.outer_product_id || '',
+    productSn: row.product_sn || '',
+    remark: row.remark || '',
+    adTags: safeJsonParse(row.ad_tags_json, []),
+    weight: row.weight != null ? Number(row.weight) : null,
     title: row.title,
     originalTitle: row.original_title,
     description: row.description,
@@ -781,7 +830,9 @@ function hydrateProductRow(row, skusByPid) {
     isNew: Boolean(row.is_new),
     pushAreas: row.push_areas,
     categoryId: row.category_id,
+    categoryIds: safeJsonParse(row.category_ids_json, row.category_id != null ? [row.category_id] : []),
     categoryName: row.category_name,
+    categoryNames: safeJsonParse(row.category_names_json, row.category_name ? [row.category_name] : []),
     catPath: [row.cat_l1, row.cat_l2, row.cat_l3],
     organize: row.organize,
     brand: row.brand,
@@ -799,6 +850,7 @@ function hydrateProductRow(row, skusByPid) {
     productDetailsHtml: row.product_details_html,
     productImageUrl: row.product_image_url,
     carouselImages: safeJsonParse(row.carousel_images_json, []),
+    detailImages: safeJsonParse(row.detail_images_json, []),
     productVideos: safeJsonParse(row.product_videos_json, []),
     productAttributes: safeJsonParse(row.product_attributes_json, []),
     productSuppliers: safeJsonParse(row.product_suppliers_json, []),
@@ -982,12 +1034,18 @@ function upsertPairedSet(r) {
     r.mainColor ? JSON.stringify(r.mainColor) : null,
     JSON.stringify(r.matchPids || []),
     JSON.stringify(r.matchColors || {}),
-    r.name || '未命名套装', r.tplName || '運動穿搭三件組', typeof r.rate === 'number' ? r.rate : 0.8,
+    r.name || '未命名套装', r.tplName || '運動穿搭三件組', normalizePairRate(r.rate, 0.8),
     r.source || 'ai', JSON.stringify(r.genImages || ['model']), sanitizeNonPrototypeUrl(r.flatlayUrl), sanitizeNonPrototypeUrl(r.modelLookUrl),
     r.matchedModel ? JSON.stringify(r.matchedModel) : null, r.styleLabel || '',
     r.enabled === false ? 0 : 1, r.isLive ? 1 : 0, isMock,
     String(r.aiMode || ''), String(r.aiNote || ''), r.updatedAt || nowShort()
   );
+}
+
+function normalizePairRate(val, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0.35 || n > 1) return fallback != null ? fallback : 0.8;
+  return Math.round(n * 100) / 100;
 }
 
 function deletePairedSet(id) {
@@ -1003,6 +1061,87 @@ function bulkApprovePending(ids) {
   } else {
     d.prepare("UPDATE paired_sets SET audit_status = 'approved', updated_at = ? WHERE audit_status = 'pending'").run(nowShort());
   }
+}
+
+function bulkUpdatePairedSetRate(ids, rate, opts = {}) {
+  const rawRate = Number(rate);
+  if (!Number.isFinite(rawRate) || rawRate < 0.35 || rawRate > 1) {
+    const err = new Error('折扣范围须在 3.5 折至 10 折（0.35 ~ 1.00）之间');
+    err.status = 400;
+    throw err;
+  }
+  const nextRate = Math.round(rawRate * 100) / 100;
+  const d = getDb();
+  const scope = String((opts && opts.scope) || '').trim();
+  const updateDefaultRate = Boolean(opts && opts.updateDefaultRate);
+  const cleanIds = Array.isArray(ids) ? [...new Set(ids.map((x) => String(x || '').trim()).filter(Boolean))] : [];
+
+  let targetRows = [];
+  if (cleanIds.length) {
+    const getRow = d.prepare('SELECT id, is_live FROM paired_sets WHERE id = ?');
+    for (const id of cleanIds) {
+      const row = getRow.get(id);
+      if (row) targetRows.push(row);
+    }
+  } else if (scope === 'approved') {
+    targetRows = d.prepare("SELECT id, is_live FROM paired_sets WHERE audit_status != 'pending'").all();
+  } else if (scope === 'pending') {
+    targetRows = d.prepare("SELECT id, is_live FROM paired_sets WHERE audit_status = 'pending'").all();
+  } else if (scope === 'all') {
+    targetRows = d.prepare('SELECT id, is_live FROM paired_sets').all();
+  }
+
+  if (!targetRows.length && !updateDefaultRate) {
+    const err = new Error('未找到可更新折扣的搭配方案');
+    err.status = 400;
+    throw err;
+  }
+
+  const ts = nowShort();
+  let touchedLive = false;
+  d.exec('BEGIN');
+  try {
+    const upd = d.prepare('UPDATE paired_sets SET rate = ?, updated_at = ? WHERE id = ?');
+    for (const row of targetRows) {
+      upd.run(nextRate, ts, row.id);
+      if (row.is_live) touchedLive = true;
+    }
+    if (updateDefaultRate || touchedLive) {
+      const curCfg = getBundleCfg();
+      const nextCfg = Object.assign({}, curCfg, {
+        bundle: Object.assign({}, curCfg.bundle || { id: 'T01', name: '運動穿搭三件組', enabled: true, slots: [] }, { rate: nextRate })
+      });
+      setSetting(d, 'bundle_cfg', JSON.stringify(sanitizeBundleCfgObject(nextCfg)));
+      setSetting(d, 'published_at', nowIso());
+    }
+    d.exec('COMMIT');
+  } catch (err) {
+    d.exec('ROLLBACK');
+    throw err;
+  }
+
+  const discText = nextRate >= 0.995 ? '原价（不打折）' : `${Math.round(nextRate * 100) / 10} 折`;
+  const actionName = targetRows.length === 1 ? '设置搭配折扣' : '批量设置折扣';
+  const targetDesc = targetRows.length === 1
+    ? targetRows[0].id
+    : (scope === 'all' ? '全部搭配' : (scope === 'approved' ? '全部已审核' : (scope === 'pending' ? '全部待审核' : `已选 ${targetRows.length} 套`)));
+  addSyncLog(
+    actionName,
+    'live',
+    targetDesc,
+    targetRows.length,
+    'ok',
+    `已将 ${targetRows.length} 套搭配调整为 ${discText}${updateDefaultRate ? '，并同步更新默认折扣' : ''}`
+  );
+
+  return {
+    count: targetRows.length,
+    rate: nextRate,
+    updatedIds: targetRows.map((r) => r.id),
+    pairedSets: listPairedSets(),
+    bundleCfg: getBundleCfg(),
+    publishedAt: getSetting(d, 'published_at', '')
+  };
 }
 
 function listModels() {
@@ -1061,33 +1200,63 @@ function deleteModel(id) {
   getDb().prepare('DELETE FROM models WHERE id = ?').run(String(id));
 }
 
-function getWoniugouConfig(includeToken = false) {
+function getWoniugouConfig(includeSecrets = false) {
   const d = getDb();
-  const token = getSetting(d, 'woniugou_auth_token', process.env.WONIUGOU_TOKEN || '');
-  const apiBase = getSetting(d, 'woniugou_api_base', process.env.WONIUGOU_API_BASE || woniugou.DEFAULT_API_BASE);
-  const mode = getSetting(d, 'woniugou_mode', token ? 'live' : 'sample');
+  const appKey = String(getSetting(d, 'woniugou_app_key', process.env.WONIUGOU_APP_KEY || '')).trim();
+  const appSecret = String(getSetting(d, 'woniugou_app_secret', process.env.WONIUGOU_APP_SECRET || '')).trim();
+  const apiBase = woniugou.normalizeBaseUrl(getSetting(d, 'woniugou_api_base', process.env.WONIUGOU_API_BASE || woniugou.DEFAULT_API_BASE));
+  const hasCredentials = Boolean(appKey && appSecret);
+  const mode = getSetting(d, 'woniugou_mode', hasCredentials ? 'live' : 'sample');
   const cnyToTwdRate = Number(getSetting(d, 'cny_to_twd_rate', '4.4')) || 4.4;
   const lastDictSyncAt = getSetting(d, 'last_dict_sync_at', '');
+  const appSecretPreview = appSecret
+    ? (appSecret.length > 8 ? appSecret.slice(0, 4) + '••••' + appSecret.slice(-4) : '••••')
+    : '';
   const out = {
     apiBase,
-    mode: token && mode === 'live' ? 'live' : 'sample',
+    defaultApiBase: woniugou.DEFAULT_API_BASE,
+    testApiBase: woniugou.TEST_API_BASE,
+    mode: hasCredentials && mode !== 'sample' ? 'live' : 'sample',
     requestedMode: mode,
-    hasToken: Boolean(token),
-    tokenPreview: token ? (token.length > 8 ? token.slice(0, 4) + '••••' + token.slice(-4) : '••••') : '',
+    appKey,
+    hasAppKey: Boolean(appKey),
+    hasAppSecret: Boolean(appSecret),
+    appSecretPreview,
+    hasToken: hasCredentials,
+    tokenPreview: appSecretPreview,
     cnyToTwdRate,
     lastDictSyncAt
   };
-  if (includeToken) out.token = token;
+  if (includeSecrets) {
+    out.appSecret = appSecret;
+  }
   return out;
 }
 
 function updateWoniugouConfig(payload) {
   const d = getDb();
   if (payload.apiBase != null) setSetting(d, 'woniugou_api_base', woniugou.normalizeBaseUrl(payload.apiBase));
-  if (payload.mode === 'live' || payload.mode === 'sample') setSetting(d, 'woniugou_mode', payload.mode);
-  if (payload.cnyToTwdRate != null && Number(payload.cnyToTwdRate) > 0) setSetting(d, 'cny_to_twd_rate', String(Number(payload.cnyToTwdRate)));
-  if (payload.clearToken) setSetting(d, 'woniugou_auth_token', '');
-  else if (typeof payload.token === 'string' && payload.token.trim()) setSetting(d, 'woniugou_auth_token', payload.token.trim());
+  if (payload.cnyToTwdRate != null && Number(payload.cnyToTwdRate) > 0) {
+    setSetting(d, 'cny_to_twd_rate', String(Number(payload.cnyToTwdRate)));
+  }
+  if (payload.clearCredentials || payload.clearToken) {
+    setSetting(d, 'woniugou_app_key', '');
+    setSetting(d, 'woniugou_app_secret', '');
+    setSetting(d, 'woniugou_mode', 'sample');
+  } else {
+    if (typeof payload.appKey === 'string') {
+      setSetting(d, 'woniugou_app_key', payload.appKey.trim());
+    }
+    if (typeof payload.appSecret === 'string' && payload.appSecret.trim()) {
+      setSetting(d, 'woniugou_app_secret', payload.appSecret.trim());
+    }
+    if (payload.mode === 'live' || payload.mode === 'sample') {
+      setSetting(d, 'woniugou_mode', payload.mode);
+    } else {
+      const hasBoth = Boolean(getSetting(d, 'woniugou_app_key', '') && getSetting(d, 'woniugou_app_secret', ''));
+      if (hasBoth) setSetting(d, 'woniugou_mode', 'live');
+    }
+  }
   return getWoniugouConfig(false);
 }
 
@@ -1212,7 +1381,7 @@ function resetDemoData() {
   d.exec('DELETE FROM product_skus; DELETE FROM products; DELETE FROM paired_sets; DELETE FROM models;');
   seedIfEmpty(d);
   purgeLegacyPrototypeOutfitImages(d);
-  addSyncLog('重置数据', 'local', '演示业务数据', 0, 'ok', '保留管理员账号、API 令牌、AI 中转站配置与字典，已重置本地模拟商品/搭配/模特数据');
+  addSyncLog('重置数据', 'local', '演示业务数据', 0, 'ok', '保留管理员账号、接口凭据、AI 中转站配置与字典，已重置本地模拟商品/搭配/模特数据');
 }
 
 function saveBundleCfgAndPublish(cfg, fromListId) {
@@ -1645,6 +1814,7 @@ module.exports = {
   upsertPairedSet,
   deletePairedSet,
   bulkApprovePending,
+  bulkUpdatePairedSetRate,
   listModels,
   upsertModel,
   deleteModel,

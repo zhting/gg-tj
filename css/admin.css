@@ -2691,6 +2691,45 @@ input[type="checkbox"] {
 .wn-log-tbl th, .wn-log-tbl td { padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); text-align: left; vertical-align: top; }
 .wn-log-tbl th { color: var(--ink-3); font-weight: 600; background: var(--bg); white-space: nowrap; }
 
+.wn-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.wn-pager-btns { display: inline-flex; align-items: center; gap: 6px; }
+.wn-env-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.wn-test-box {
+  padding: 9px 11px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+.wn-test-box.is-ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
+.wn-test-box.is-err { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.pp-detail-strip { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.pp-detail-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  padding: 0;
+  cursor: pointer;
+}
+.pp-detail-thumb:hover { border-color: var(--accent); }
+.pp-detail-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
 /* ==========================================================
    Toast 极简提示
    ========================================================== */
@@ -2941,6 +2980,177 @@ input[type="checkbox"] {
 }
 .qe-disc-btn:hover { border-color: var(--border-strong); color: var(--ink); }
 .qe-disc-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* ==========================================================
+   搭配折扣设置（单套直点徽章 + 批量折扣抽屉）
+   ========================================================== */
+.disc-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--brand-border, #fbcfe8);
+  background: var(--brand-bg, #fdf2f8);
+  color: var(--brand, #db2777);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .14s var(--ease), border-color .14s var(--ease), color .14s var(--ease);
+  white-space: nowrap;
+}
+.disc-pill-btn:hover {
+  background: var(--brand, #db2777);
+  border-color: var(--brand, #db2777);
+  color: #fff;
+}
+.disc-pill-btn.is-full {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--ink-2);
+}
+.disc-pill-btn.is-full:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.disc-pill-btn svg { width: 10px; height: 10px; opacity: .75; }
+.disc-ctrl-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.disc-ctrl-row .range { flex: 1; min-width: 0; }
+.disc-num-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0 8px 0 4px;
+  height: 32px;
+}
+.disc-num-wrap:focus-within { border-color: var(--accent); }
+.disc-num-inp {
+  width: 54px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.disc-num-unit { font-size: 12px; color: var(--ink-3); font-weight: 500; }
+
+.disc-scope-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.disc-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all .14s var(--ease);
+}
+.disc-scope-btn:hover:not(:disabled) { border-color: var(--border-strong); color: var(--ink); }
+.disc-scope-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.disc-scope-btn:disabled { opacity: .45; cursor: not-allowed; }
+.disc-scope-btn .cnt {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: rgba(0, 0, 0, .06);
+  font-variant-numeric: tabular-nums;
+}
+.disc-scope-btn.on .cnt { background: rgba(255, 255, 255, .2); color: #fff; }
+
+.disc-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.disc-summary-cell {
+  padding: 9px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.disc-summary-cell.is-warn {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+}
+.disc-summary-k { font-size: 11px; color: var(--ink-3); }
+.disc-summary-v { font-size: 15px; font-weight: 700; color: var(--ink); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.disc-summary-cell.is-warn .disc-summary-v { color: var(--danger); }
+
+.disc-preview-wrap {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  max-height: 230px;
+  overflow-y: auto;
+}
+.disc-preview-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.disc-preview-tbl th, .disc-preview-tbl td {
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  white-space: nowrap;
+}
+.disc-preview-tbl th {
+  background: var(--bg);
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+}
+.disc-preview-tbl tr:last-child td { border-bottom: 0; }
+.disc-preview-name {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  vertical-align: middle;
+}
+.toolbar-chk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+  user-select: none;
+}
+.toolbar-chk-pill:hover { border-color: var(--border-strong); color: var(--ink); }
+.toolbar-chk-pill input { margin: 0; cursor: pointer; }
+.bulk-btn.is-brand { background: var(--brand, #db2777); border-color: var(--brand, #db2777); color: #fff; }
+.bulk-btn.is-brand:hover { filter: brightness(1.06); }
 
 /* ==========================================================
    响应式断点

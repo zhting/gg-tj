@@ -151,8 +151,10 @@ function buildShopBootstrapPayload(visitorId) {
       name: s.name,
       productAttributeValueId1: s.productAttributeValueId1,
       productAttributeValueId2: s.productAttributeValueId2,
+      productAttributeValueId3: s.productAttributeValueId3 || null,
       attrVal1: s.attrVal1,
       attrVal2: s.attrVal2,
+      attrVal3: s.attrVal3 || '',
       price: s.price,
       appPrice: s.appPrice,
       depletionPrice: s.depletionPrice,
@@ -161,15 +163,16 @@ function buildShopBootstrapPayload(visitorId) {
       productImageUrl: s.productImageUrl
     }));
     const isWoniugou = p.source === 'woniugou';
+    const hasRealMain = Boolean(p.productImageUrl && !/placeholder\.png$/i.test(p.productImageUrl));
     const mainImg = isWoniugou
-      ? (woniugou.pickBestSkuImage(publicSkus) || p.productImageUrl || (Array.isArray(p.carouselImages) && p.carouselImages[0]) || '')
+      ? ((hasRealMain ? p.productImageUrl : '') || woniugou.pickBestSkuImage(publicSkus) || (Array.isArray(p.carouselImages) && p.carouselImages[0]) || '')
       : (p.productImageUrl || (Array.isArray(p.carouselImages) && p.carouselImages[0]) || '');
     const carouselImages = [];
     const pushCar = (u) => { if (u && !carouselImages.includes(u) && carouselImages.length < 12) carouselImages.push(u); };
     if (isWoniugou) {
       pushCar(mainImg);
-      publicSkus.forEach((s) => pushCar(s.productImageUrl));
       (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
+      publicSkus.forEach((s) => pushCar(s.productImageUrl));
       pushCar(p.productImageUrl);
     } else {
       (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
@@ -178,6 +181,7 @@ function buildShopBootstrapPayload(visitorId) {
     return {
       id: p.id,
       source: p.source,
+      outerProductId: p.outerProductId || '',
       title: p.title,
       description: p.description,
       currency: p.currency,
@@ -194,6 +198,8 @@ function buildShopBootstrapPayload(visitorId) {
       paramRows: p.paramRows,
       productImageUrl: mainImg,
       carouselImages,
+      detailImages: Array.isArray(p.detailImages) ? p.detailImages : [],
+      productDetailsHtml: p.productDetailsHtml || '',
       productAttributes: p.productAttributes,
       productSkus: publicSkus
     };
@@ -292,6 +298,9 @@ async function handleApi(req, res, urlObj) {
         ok: true,
         mode: cfg.mode,
         hasToken: cfg.hasToken,
+        hasCredentials: cfg.hasToken,
+        appKey: cfg.appKey || '',
+        apiBase: cfg.apiBase,
         productCount: db.listAllProducts().length,
         serverTime: db.nowIso()
       });
@@ -403,8 +412,11 @@ async function handleApi(req, res, urlObj) {
 
     if (method === 'PUT' && pathname === '/api/settings') {
       const body = await readBody(req);
-      const updated = db.updateWoniugouConfig(body);
-      db.addSyncLog('更新接口配置', updated.mode, updated.apiBase, 0, 'ok', updated.hasToken ? '已保存 authorization 令牌' : '当前无令牌，使用样本调试模式');
+      const updated = db.updateWoniugouConfig(body || {});
+      const detail = updated.hasToken
+        ? `已保存 HMAC-SHA256 凭据（App Key: ${updated.appKey}）· ${updated.mode === 'live' ? '实时直连' : '样本调试'}`
+        : '当前未配置完整 App Key / App Secret，使用样本调试模式';
+      db.addSyncLog('更新接口配置', updated.mode, updated.apiBase, 0, 'ok', detail);
       return sendJson(res, 200, { ok: true, settings: updated });
     }
 
@@ -552,13 +564,14 @@ async function handleApi(req, res, urlObj) {
       if (!targets.length) return sendJson(res, 400, { ok: false, error: '请选择至少 1 款待搭配商品' });
 
       const scope = body.scope === 'extended' ? 'extended' : 'list';
+      const setSize = Math.max(2, Math.min(5, Math.floor(Number(body.setSize) || 3)));
       const rawTotal = body.totalCount != null
         ? Number(body.totalCount)
         : (body.countPerProduct != null ? targets.length * Math.max(1, Number(body.countPerProduct)) : 3);
       const totalCount = Math.max(1, Math.min(30, Math.floor(rawTotal || 3)));
       const listPids = Array.isArray(body.listPids) ? body.listPids.map(Number).filter((id) => byId.has(id)) : allProducts.map((p) => p.id);
-      if (scope === 'list' && listPids.length < 2) {
-        return sendJson(res, 400, { ok: false, error: '「当前列表商品」至少需要 2 款商品才能互相搭配，请放宽筛选或切换为「扩展搭配库」' });
+      if (scope === 'list' && listPids.length < setSize) {
+        return sendJson(res, 400, { ok: false, error: `「当前列表商品」仅 ${listPids.length} 款，不足以组成 ${setSize} 件套，请放宽筛选、调小件数或切换为「扩展搭配库」` });
       }
       const extLibPids = allProducts.filter((p) => p.inExtLib).map((p) => p.id);
       const models = db.listModels();
@@ -579,6 +592,7 @@ async function handleApi(req, res, urlObj) {
         bundleCfg,
         imageMode: body.imageMode || 'both',
         totalCount,
+        setSize,
         nextCodeFn: () => `DP-${baseNum + seqOffset++}`
       });
 
@@ -588,10 +602,10 @@ async function handleApi(req, res, urlObj) {
       db.addSyncLog(
         '批量生成搭配',
         result.mode,
-        scope === 'extended' ? '扩展搭配库' : '当前列表',
+        `${scope === 'extended' ? '扩展搭配库' : '当前列表'} · ${setSize}件套`,
         result.created.length,
         result.warnings.length ? 'partial' : 'ok',
-        result.notice || (result.warnings.length ? result.warnings.slice(0, 2).join('；') : `已写入 SQLite ${result.created.length} 套待审核搭配（目标 ${totalCount} 套）`)
+        result.notice || (result.warnings.length ? result.warnings.slice(0, 2).join('；') : `已写入 SQLite ${result.created.length} 套 ${setSize} 件套待审核搭配（目标 ${totalCount} 套）`)
       );
       return sendJson(res, 200, {
         ...result,
@@ -707,6 +721,47 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, result);
     }
 
+    if (method === 'POST' && pathname === '/api/woniugou/test') {
+      const body = await readBody(req);
+      const saved = db.getWoniugouConfig(true);
+      const testCfg = {
+        apiBase: (body && typeof body.apiBase === 'string' && body.apiBase.trim()) ? body.apiBase.trim() : saved.apiBase,
+        appKey: (body && typeof body.appKey === 'string' && body.appKey.trim()) ? body.appKey.trim() : saved.appKey,
+        appSecret: (body && typeof body.appSecret === 'string' && body.appSecret.trim()) ? body.appSecret.trim() : saved.appSecret
+      };
+      try {
+        const resTest = await woniugou.testConnection(testCfg);
+        if (body.syncCategories !== false && resTest.dictionaries) {
+          db.saveDictionaries(resTest.dictionaries);
+        }
+        db.addSyncLog(
+          '测试蜗牛购接口',
+          'live',
+          resTest.apiBase,
+          resTest.nodeCount,
+          'ok',
+          `连通成功（${resTest.latencyMs}ms）· 一级分类 ${resTest.rootCount} · 全部类目 ${resTest.nodeCount} · 在售商品 ${resTest.totalProducts}`
+        );
+        return sendJson(res, 200, {
+          ok: true,
+          apiBase: resTest.apiBase,
+          latencyMs: resTest.latencyMs,
+          rootCount: resTest.rootCount,
+          nodeCount: resTest.nodeCount,
+          totalProducts: resTest.totalProducts,
+          ...db.getDictionaries()
+        });
+      } catch (err) {
+        db.addSyncLog('测试蜗牛购接口', 'live', woniugou.normalizeBaseUrl(testCfg.apiBase), 0, 'error', err.message || '连接失败');
+        return sendJson(res, 200, {
+          ok: false,
+          error: err.message || '连接失败',
+          remoteCode: err.remoteCode || '',
+          status: err.status || 502
+        });
+      }
+    }
+
     if (method === 'GET' && pathname === '/api/woniugou/dictionaries') {
       return sendJson(res, 200, db.getDictionaries());
     }
@@ -718,12 +773,27 @@ async function handleApi(req, res, urlObj) {
       const counts = {
         organizes: (result.dictionaries.organizes || []).length,
         category_tree: (result.dictionaries.category_tree || []).length,
+        category_nodes: result.nodeCount || woniugou.countCategoryNodes(result.dictionaries.category_tree || []),
         scopes: (result.dictionaries.scopes || []).length,
         dpa_groups: (result.dictionaries.dpa_groups || []).length,
         purchase_groups: (result.dictionaries.purchase_groups || []).length
       };
-      db.addSyncLog('同步基础字典', result.mode, '5个字典接口', 5, 'ok', `分组 ${counts.organizes} · 分类树 ${counts.category_tree} · 商城 ${counts.scopes} · 投放组 ${counts.dpa_groups} · 品购组 ${counts.purchase_groups}`);
-      return sendJson(res, 200, { ok: true, mode: result.mode, counts, ...db.getDictionaries() });
+      db.addSyncLog(
+        '同步分类树',
+        result.mode,
+        '/api/external/product/categories',
+        counts.category_nodes,
+        'ok',
+        `一级分类 ${counts.category_tree} 个 · 全部类目节点 ${counts.category_nodes} 个`
+      );
+      return sendJson(res, 200, {
+        ok: true,
+        mode: result.mode,
+        rootCount: counts.category_tree,
+        nodeCount: counts.category_nodes,
+        counts,
+        ...db.getDictionaries()
+      });
     }
 
     if (method === 'GET' && pathname === '/api/woniugou/products') {
@@ -743,25 +813,35 @@ async function handleApi(req, res, urlObj) {
 
     if (method === 'POST' && pathname === '/api/woniugou/products/pull') {
       const body = await readBody(req);
-      const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(Boolean) : [];
+      const rawIds = Array.isArray(body.ids)
+        ? body.ids
+        : (typeof body.ids === 'string' ? body.ids.split(/[\s,，;；]+/) : []);
+      const ids = rawIds.map((x) => Number(String(x || '').trim())).filter((n) => Number.isInteger(n) && n > 0);
       const addToExt = Boolean(body.addToExt);
-      if (!ids.length) return sendJson(res, 400, { error: '请提供至少一个商品 ID' });
+      if (!ids.length) return sendJson(res, 400, { error: '请提供至少一个合法的商品 ID' });
 
       const cfg = db.getWoniugouConfig(true);
       const dict = db.getDictionaries().dictionaries;
       const pulled = [];
       const failed = [];
-      let effectiveMode = cfg.mode;
+      const batchRes = await woniugou.getProductsByIds(cfg, ids, dict.category_tree);
+      const effectiveMode = batchRes.mode;
 
-      for (const id of ids) {
+      for (const prod of (batchRes.products || [])) {
         try {
-          const detailRes = await woniugou.getProductDetail(cfg, id, dict.category_tree);
-          effectiveMode = detailRes.mode;
-          db.upsertProduct(detailRes.product, { inExtLib: addToExt ? true : undefined, isMock: detailRes.mode !== 'live' });
-          pulled.push(detailRes.product.id);
+          db.upsertProduct(prod, { inExtLib: addToExt ? true : undefined, isMock: effectiveMode !== 'live' });
+          pulled.push(prod.id);
         } catch (err) {
-          failed.push({ id, error: err.message });
+          failed.push({ id: prod.id, error: err.message });
         }
+      }
+      for (const missId of (batchRes.missingIds || [])) {
+        failed.push({
+          id: missId,
+          error: effectiveMode === 'live'
+            ? '蜗牛购线上未找到该已上架商品（对外接口仅返回 status=10 的上架商品）'
+            : '样本库中未找到该商品 ID'
+        });
       }
 
       db.addSyncLog(
@@ -770,14 +850,16 @@ async function handleApi(req, res, urlObj) {
         pulled.slice(0, 6).map((x) => '#' + x).join(', ') + (pulled.length > 6 ? ' ...' : ''),
         pulled.length,
         failed.length ? (pulled.length ? 'partial' : 'error') : 'ok',
-        failed.length ? `成功 ${pulled.length}，失败 ${failed.length}: ${failed[0].error}` : `成功写入 SQLite（含 SKU、条码、采购价与解析参数）${addToExt ? '，并加入扩展库' : ''}`
+        failed.length
+          ? `成功 ${pulled.length}，未命中/失败 ${failed.length}: ${failed[0].error}`
+          : `成功写入 SQLite ${pulled.length} 款（含 SKU、规格、详情图与采购价）${addToExt ? '，并加入扩展库' : ''}`
       );
       return sendJson(res, 200, {
         ok: pulled.length > 0 || failed.length === 0,
         mode: effectiveMode,
         pulled,
         failed,
-        bootstrap: buildBootstrapPayload()
+        bootstrap: buildBootstrapPayload(adminSession)
       });
     }
 
@@ -816,6 +898,14 @@ async function handleApi(req, res, urlObj) {
       const body = await readBody(req);
       db.bulkApprovePending(body.ids);
       return sendJson(res, 200, { ok: true });
+    }
+    if (method === 'POST' && pathname === '/api/paired-sets/bulk-rate') {
+      const body = await readBody(req);
+      const result = db.bulkUpdatePairedSetRate(body && body.ids, body && body.rate, {
+        scope: body && body.scope,
+        updateDefaultRate: Boolean(body && body.updateDefaultRate)
+      });
+      return sendJson(res, 200, { ok: true, ...result });
     }
     const pairMatch = pathname.match(/^\/api\/paired-sets\/([^/]+)$/);
     if (pairMatch) {
@@ -920,7 +1010,7 @@ server.listen(PORT, HOST, () => {
   console.log(`========================================================`);
   console.log(`  逛逛运动 · 老客套装搭配生产系统 已在本地启动`);
   console.log(`  SQLite 数据库 : ${path.relative(ROOT_DIR, db.dbPath)}`);
-  console.log(`  蜗牛购 API    : ${cfg.apiBase} (${cfg.mode === 'live' ? '实时直连' : '样本调试模式'})`);
+  console.log(`  蜗牛购 API    : ${cfg.apiBase} (${cfg.mode === 'live' ? `实时直连 HMAC · ${cfg.appKey}` : '样本调试模式'})`);
   console.log(`  管理后台地址  : http://127.0.0.1:${PORT}/admin/index.html`);
   console.log(`  前台商城地址  : http://127.0.0.1:${PORT}/shop/index.html`);
   console.log(`========================================================`);

@@ -2,12 +2,29 @@
 
 const crypto = require('crypto');
 
-const DEFAULT_API_BASE = 'https://api.woniugg.com/api/admin/';
+const DEFAULT_API_BASE = 'https://api.woniugg.com';
+const TEST_API_BASE = 'http://219.145.93.10:8180';
+
+const EXTERNAL_ERR_LABELS = {
+  SIGN_MISSING: '签名请求头缺失（需 X-App-Key / X-Timestamp / X-Nonce / X-Sign）',
+  APP_KEY_INVALID: 'X-App-Key 无效或已停用，请核对应用标识',
+  TIMESTAMP_INVALID: 'X-Timestamp 须为 10 位秒级时间戳',
+  TIMESTAMP_EXPIRED: '服务器时间与蜗牛购偏差超过 300 秒，请校准系统时钟',
+  SIGN_INVALID: 'HMAC-SHA256 签名不匹配，请核对 App Key 与 App Secret',
+  NONCE_REPLAY: '请求 Nonce 重复（5 分钟内不可复用）',
+  PRODUCT_ID_INVALID: 'productId 参数格式非法（仅支持正整数，逗号/空格分隔，最多 1000 个）',
+  QUERY_FAILED: '蜗牛购列表查询内部异常，请稍后重试'
+};
 
 function normalizeBaseUrl(base) {
   let u = String(base || DEFAULT_API_BASE).trim();
-  if (!u.endsWith('/')) u += '/';
-  return u;
+  if (!u) u = DEFAULT_API_BASE;
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  // 兼容旧配置 https://api.woniugg.com/api/admin/ -> https://api.woniugg.com
+  u = u.replace(/\/+$/, '');
+  u = u.replace(/\/api\/(admin|external)(\/.*)?$/i, '');
+  u = u.replace(/\/api$/i, '');
+  return u || DEFAULT_API_BASE;
 }
 
 function normalizeUrl(url) {
@@ -20,6 +37,22 @@ function normalizeUrl(url) {
 function normalizeHtmlMediaUrls(html) {
   if (!html) return '';
   return String(html).replace(/(src|href)=(["'])\/\//gi, '$1=$2https://');
+}
+
+function extractDetailImagesFromHtml(html) {
+  if (!html) return [];
+  const out = [];
+  const seen = new Set();
+  const re = /<img[^>]+src=(["'])([^"']+)\1/gi;
+  let m;
+  while ((m = re.exec(String(html))) !== null) {
+    const u = normalizeUrl(m[2]);
+    if (u && !seen.has(u) && out.length < 40) {
+      seen.add(u);
+      out.push(u);
+    }
+  }
+  return out;
 }
 
 function stripTags(s) {
@@ -49,12 +82,64 @@ function parseProductParamsHtml(html) {
   return rows;
 }
 
+function normalizeCategoryTree(tree) {
+  if (!Array.isArray(tree)) return [];
+  return tree.map((node) => {
+    const rawKids = Array.isArray(node.children)
+      ? node.children
+      : (Array.isArray(node.adminCategories) ? node.adminCategories : []);
+    return {
+      id: Number(node.id),
+      name: String(node.name || ''),
+      parentId: Number(node.parentId || 0),
+      orderNum: Number(node.orderNum || 0),
+      children: normalizeCategoryTree(rawKids)
+    };
+  });
+}
+
+function countCategoryNodes(tree) {
+  if (!Array.isArray(tree)) return 0;
+  let total = 0;
+  for (const node of tree) {
+    total += 1;
+    const kids = node.children || node.adminCategories || [];
+    if (kids.length) total += countCategoryNodes(kids);
+  }
+  return total;
+}
+
+function collectDescendantCategoryIds(tree, targetId) {
+  const tid = Number(targetId);
+  const out = new Set();
+  function collectAll(node) {
+    out.add(Number(node.id));
+    const kids = node.children || node.adminCategories || [];
+    for (const k of kids) collectAll(k);
+  }
+  function walk(nodes) {
+    if (!Array.isArray(nodes)) return false;
+    for (const node of nodes) {
+      if (Number(node.id) === tid) {
+        collectAll(node);
+        return true;
+      }
+      const kids = node.children || node.adminCategories || [];
+      if (kids.length && walk(kids)) return true;
+    }
+    return false;
+  }
+  walk(tree);
+  if (!out.size && tid) out.add(tid);
+  return out;
+}
+
 function findCategoryPathInTree(tree, targetId, trail) {
   if (!Array.isArray(tree)) return null;
   for (const node of tree) {
     const curTrail = trail.concat([node.name]);
     if (Number(node.id) === Number(targetId)) return curTrail;
-    const children = node.adminCategories || node.children || [];
+    const children = node.children || node.adminCategories || [];
     if (Array.isArray(children) && children.length) {
       const found = findCategoryPathInTree(children, targetId, curTrail);
       if (found) return found;
@@ -76,94 +161,105 @@ function resolveCategoryPath(categoryId, categoryName, categoryTree, fallbackOrg
 }
 
 function mapToAllowedTopCat(catPath, organize, title) {
-  const text = (catPath.join(' ') + ' ' + (organize || '') + ' ' + (title || '')).toLowerCase();
-  if (/鞋|shoe|sneaker|靴|涼鞋|凉鞋|拖鞋/.test(text)) return '運動鞋';
-  if (/包|袋|bag|tote|背囊|背包|斜跨|斜挎/.test(text)) return '包袋';
-  if (/服|衣|外套|夾克|夹克|馬甲|马甲|褲|裤|裙|t恤|t-shirt|西裝|西装|襯衫|衬衫|衛衣|卫衣|毛衣|針織|针织|羽絨|羽绒|風衣|风衣|背心|上衣/.test(text)) return '服裝';
-  return catPath[0] || '其他';
+  const l1 = String((catPath && catPath[0]) || '').trim();
+  const l2 = String((catPath && catPath[1]) || '').trim();
+  const l3 = String((catPath && catPath[2]) || '').trim();
+  const catText = `${l1} ${l2} ${l3} ${organize || ''}`.toLowerCase();
+  if (/鞋|靴|shoe|sneaker|涼鞋|凉鞋|拖鞋/.test(catText)) return '運動鞋';
+  if (/包|袋|bag|tote|背囊|背包|斜跨|斜挎/.test(catText)) return '包袋';
+  if (/服飾|服饰|服裝|服装|女裝|女装|男裝|男装|童裝|童装|內衣|内衣|上衣|外套|洋裝|洋装|連衣裙|连衣裙|褲|裤|裙|針織|针织|毛衣|衛衣|卫衣|襯衫|衬衫|夾克|夹克|馬甲|马甲|西裝|西装|羽絨|羽绒|風衣|风衣|t恤/.test(catText)) return '服裝';
+  // 保留配飾/美妝/家居/電子/家纺/運動等非穿戴大类的原始一级类目
+  if (l1 && l1 !== '其他') return l1;
+  const titleText = String(title || '').toLowerCase();
+  if (/鞋|靴|老爹鞋|小白鞋|涼鞋|凉鞋/.test(titleText)) return '運動鞋';
+  if (/包|袋|托特|月牙包|斜跨|斜挎/.test(titleText)) return '包袋';
+  if (/衣|褲|裤|裙|外套|夾克|夹克|馬甲|马甲|西裝|西装|襯衫|衬衫|衛衣|卫衣|毛衣|針織|针织|t恤/.test(titleText)) return '服裝';
+  return l1 || '其他';
 }
 
-/* ---------- 实测样本与本地调试数据集（无 authorization token 时用于本地联调） ---------- */
+function inferGenderFromProduct(catPath, title, explicitGender) {
+  const g = Number(explicitGender);
+  if (g === 1 || g === 2) return g;
+  const cp = Array.isArray(catPath) ? catPath.join(' ') : '';
+  const hasCatF = /女裝|女装|女鞋|女包|女士|女款|女童|內衣|内衣|洋裝|洋装|連衣裙|连衣裙|半身裙|短裙|文胸/.test(cp);
+  const hasCatM = /男裝|男装|男鞋|男包|男士|男款|男童/.test(cp);
+  if (hasCatF && !hasCatM) return 2;
+  if (hasCatM && !hasCatF) return 1;
+  const t = String(title || '');
+  if (/情侶|情侣|男女通用|男女同款|中性/.test(t)) return 0;
+  const hasTF = /女士|女款|女裝|女装|女鞋|女包|女生|女$|女\s|洋裝|洋装|連衣裙|连衣裙|半身裙|小西裝|小西装|打底衫|顯瘦|显瘦|高腰|雪紡|雪纺|蕾絲|蕾丝/.test(t);
+  const hasTM = /男士|男款|男裝|男装|男鞋|男包|男生|男$|男\s/.test(t);
+  if (hasTF && !hasTM) return 2;
+  if (hasTM && !hasTF) return 1;
+  return 0;
+}
+
+/* ---------- 实测样本与本地调试数据集（无 AppKey/AppSecret 时用于本地联调） ---------- */
 const SAMPLE_DICTIONARIES = {
-  organizes: ['服裝', '女鞋', '男鞋', '運動鞋', '包袋', '彩妝套裝', '婴幼童', '居家生活'],
+  organizes: ['服饰', '鞋子', '包包', '配飾', '運動', '家居', '美妝', '電子', '家纺'],
   category_tree: [
     {
-      id: 100, name: '服裝', parentId: 0, level: 1, orderNum: 1, scopeId: 24,
-      adminCategories: [
+      id: 78, name: '服饰', parentId: 0, orderNum: 0,
+      children: [
         {
-          id: 110, name: '男裝', parentId: 100, level: 2, orderNum: 1,
-          adminCategories: [
-            { id: 111, name: '夾克外套', parentId: 110, level: 3, orderNum: 1 },
-            { id: 112, name: '馬甲背心', parentId: 110, level: 3, orderNum: 2 }
+          id: 79, name: '女裝', parentId: 78, orderNum: 0,
+          children: [
+            { id: 87, name: '洋裝', parentId: 79, orderNum: 1, children: [] },
+            { id: 91, name: '女士裤子', parentId: 79, orderNum: 2, children: [] },
+            { id: 93, name: '女士針織衫/毛衣', parentId: 79, orderNum: 3, children: [] },
+            { id: 121, name: '短袖T恤', parentId: 79, orderNum: 4, children: [] },
+            { id: 122, name: '休閑西裝外套', parentId: 79, orderNum: 5, children: [] }
           ]
         },
         {
-          id: 120, name: '女裝', parentId: 100, level: 2, orderNum: 2,
-          adminCategories: [
-            { id: 121, name: '短袖T恤', parentId: 120, level: 3, orderNum: 1 },
-            { id: 122, name: '休閑西裝外套', parentId: 120, level: 3, orderNum: 2 }
+          id: 80, name: '男装', parentId: 78, orderNum: 1,
+          children: [
+            { id: 111, name: '夾克外套', parentId: 80, orderNum: 1, children: [] },
+            { id: 112, name: '馬甲背心', parentId: 80, orderNum: 2, children: [] }
           ]
         }
       ]
     },
     {
-      id: 130, name: '運動鞋', parentId: 0, level: 1, orderNum: 2, scopeId: 24,
-      adminCategories: [
+      id: 82, name: '鞋子', parentId: 0, orderNum: 1,
+      children: [
         {
-          id: 131, name: '女鞋', parentId: 130, level: 2, orderNum: 1,
-          adminCategories: [
-            { id: 133, name: '女士运动鞋', parentId: 131, level: 3, orderNum: 1 }
+          id: 125, name: '女鞋', parentId: 82, orderNum: 1,
+          children: [
+            { id: 127, name: '女士單鞋', parentId: 125, orderNum: 1, children: [] },
+            { id: 133, name: '女士运动鞋', parentId: 125, orderNum: 5, children: [] }
           ]
         },
         {
-          id: 132, name: '男鞋', parentId: 130, level: 2, orderNum: 2,
-          adminCategories: [
-            { id: 134, name: '戶外工裝鞋', parentId: 132, level: 3, orderNum: 1 },
-            { id: 135, name: '飛織運動鞋', parentId: 132, level: 3, orderNum: 2 }
-          ]
-        },
-        {
-          id: 136, name: '情侶鞋', parentId: 130, level: 2, orderNum: 3,
-          adminCategories: [
-            { id: 137, name: '厚底小白鞋', parentId: 136, level: 3, orderNum: 1 }
+          id: 126, name: '男鞋', parentId: 82, orderNum: 2,
+          children: [
+            { id: 134, name: '戶外工裝鞋', parentId: 126, orderNum: 1, children: [] },
+            { id: 135, name: '飛織運動鞋', parentId: 126, orderNum: 2, children: [] }
           ]
         }
       ]
     },
     {
-      id: 140, name: '包袋', parentId: 0, level: 1, orderNum: 3, scopeId: 24,
-      adminCategories: [
+      id: 83, name: '包包', parentId: 0, orderNum: 2,
+      children: [
         {
-          id: 141, name: '休閒包', parentId: 140, level: 2, orderNum: 1,
-          adminCategories: [
-            { id: 143, name: '斜跨月牙包', parentId: 141, level: 3, orderNum: 1 }
+          id: 142, name: '女包', parentId: 83, orderNum: 1,
+          children: [
+            { id: 144, name: '單肩托特包', parentId: 142, orderNum: 1, children: [] }
           ]
         },
         {
-          id: 142, name: '女包', parentId: 140, level: 2, orderNum: 2,
-          adminCategories: [
-            { id: 144, name: '單肩托特包', parentId: 142, level: 3, orderNum: 1 }
+          id: 143, name: '男包', parentId: 83, orderNum: 2,
+          children: [
+            { id: 145, name: '斜跨月牙包', parentId: 143, orderNum: 1, children: [] }
           ]
         }
       ]
     }
   ],
-  scopes: [
-    { id: 24, name: '逛逛運動 · 台灣站', domains: 'tw.woniugg.com', manager: 'zhting' },
-    { id: 28, name: '蝸牛購 H5 主站', domains: 'h5.woniugg.com', manager: 'ops-tw' },
-    { id: 29, name: '蝸牛購 APP', domains: 'app.woniugg.com', manager: 'ops-app' },
-    { id: 30, name: '香港站', domains: 'hk.woniugg.com', manager: 'ops-hk' }
-  ],
-  dpa_groups: [
-    { id: 1, name: '投放分组1', remark: '25~45岁 · 通勤人群' },
-    { id: 2, name: '投放分组2', remark: '18~34岁 · 运动潮流' },
-    { id: 3, name: '投放分组3', remark: '35~65岁 · 舒适百搭' }
-  ],
-  purchase_groups: [
-    { id: 1, group_name: '品购一组', user_names: 'zhangsan,lisi', yn: 1 },
-    { id: 2, group_name: '品购二组', user_names: 'wangwu,lirong', yn: 1 },
-    { id: 3, group_name: '品购三组', user_names: 'caojiayuan,zhouzejun', yn: 1 }
-  ]
+  scopes: [],
+  dpa_groups: [],
+  purchase_groups: []
 };
 
 const SAMPLE_PRODUCTS = [
@@ -507,18 +603,71 @@ const SAMPLE_PRODUCTS = [
   }
 ];
 
-function buildHeaders(token) {
+function computeHmacSign(appKey, appSecret, timestamp, nonce) {
+  const signingText = `${appKey}${timestamp}${nonce}`;
+  return crypto
+    .createHmac('sha256', String(appSecret))
+    .update(signingText, 'utf8')
+    .digest('hex');
+}
+
+function buildSignedHeaders(appKey, appSecret) {
+  const key = String(appKey || '').trim();
+  const secret = String(appSecret || '').trim();
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const nonce = crypto.randomUUID();
+  const sign = computeHmacSign(key, secret, timestamp, nonce);
   return {
-    authorization: token,
-    requesttime: String(Date.now()),
-    requestid: crypto.randomUUID(),
+    'X-App-Key': key,
+    'X-Timestamp': timestamp,
+    'X-Nonce': nonce,
+    'X-Sign': sign,
     Accept: 'application/json'
   };
 }
 
-async function fetchWoniugouJson(config, relPath, query) {
+function formatExternalError(codeMsg, httpStatus, relPath, rawText) {
+  const key = String(codeMsg || '').trim();
+  const friendly = EXTERNAL_ERR_LABELS[key];
+  if (friendly) return `${friendly}（${key}）`;
+  if (key) return `蜗牛购接口返回错误（HTTP ${httpStatus}）: ${key}`;
+  return `蜗牛购接口请求失败 HTTP ${httpStatus}: ${relPath}${rawText ? ' ' + rawText.slice(0, 160) : ''}`;
+}
+
+function unwrapExternalResponse(rawJson, httpStatus, relPath) {
+  // 经网关返回时外层还会包一层 {"body":{BaseResponse},"headers":{...},"statusCode":200}
+  const baseResp = (
+    rawJson &&
+    typeof rawJson === 'object' &&
+    rawJson.body &&
+    typeof rawJson.body === 'object' &&
+    !Array.isArray(rawJson.body) &&
+    'code' in rawJson.body &&
+    'body' in rawJson.body
+  )
+    ? rawJson.body
+    : rawJson;
+
+  if (!baseResp || typeof baseResp !== 'object') {
+    const err = new Error(`蜗牛购接口返回空响应（HTTP ${httpStatus}，请确认接口地址包含 /api 前缀）: ${relPath}`);
+    err.status = httpStatus >= 400 ? httpStatus : 502;
+    throw err;
+  }
+  if (Number(baseResp.code) !== 0) {
+    const status = Number(baseResp.errCode) || (httpStatus >= 400 ? httpStatus : 502);
+    const err = new Error(formatExternalError(baseResp.message, status, relPath));
+    err.status = status;
+    err.errCode = baseResp.errCode || status;
+    err.remoteCode = baseResp.message || '';
+    throw err;
+  }
+  return baseResp.body;
+}
+
+async function fetchExternalJson(config, relPath, query) {
   const base = normalizeBaseUrl(config.apiBase);
-  const url = new URL(relPath.replace(/^\//, ''), base);
+  const pathPart = relPath.startsWith('/') ? relPath : '/' + relPath;
+  const url = new URL(base + pathPart);
   if (query && typeof query === 'object') {
     for (const [k, v] of Object.entries(query)) {
       if (v !== undefined && v !== null && v !== '' && v !== 'all') {
@@ -526,18 +675,41 @@ async function fetchWoniugouJson(config, relPath, query) {
       }
     }
   }
-  const resp = await fetch(url.toString(), {
-    method: 'GET',
-    headers: buildHeaders(config.token)
-  });
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => '');
-    const err = new Error(`蜗牛购接口请求失败 HTTP ${resp.status}: ${relPath} ${errText.slice(0, 180)}`);
-    err.status = resp.status;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), Number(config.timeoutMs) || 20000);
+  try {
+    const resp = await fetch(url.toString(), {
+      method: 'GET',
+      headers: buildSignedHeaders(config.appKey, config.appSecret),
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    const text = await resp.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch (e) {}
+    if (!resp.ok) {
+      const inner = (json && json.body && typeof json.body === 'object' && 'code' in json.body) ? json.body : json;
+      const msg = inner && inner.message ? inner.message : '';
+      const err = new Error(formatExternalError(msg, resp.status, pathPart, text));
+      err.status = resp.status;
+      err.remoteCode = msg;
+      throw err;
+    }
+    if (!json) {
+      const err = new Error(`蜗牛购接口返回非 JSON 或空包（HTTP ${resp.status}）: ${pathPart}`);
+      err.status = 502;
+      throw err;
+    }
+    return unwrapExternalResponse(json, resp.status, pathPart);
+  } catch (err) {
+    clearTimeout(timer);
+    if (err.name === 'AbortError') {
+      const te = new Error(`蜗牛购接口请求超时（${pathPart}）`);
+      te.status = 504;
+      throw te;
+    }
     throw err;
   }
-  const json = await resp.json();
-  return json && json.body !== undefined ? json.body : json;
 }
 
 function pickBestSkuImage(skus) {
@@ -548,45 +720,125 @@ function pickBestSkuImage(skus) {
   return any ? any.productImageUrl : '';
 }
 
+function normalizeProductAttributes(body) {
+  const rawAttrs = Array.isArray(body.attributes)
+    ? body.attributes
+    : (Array.isArray(body.productAttributes) ? body.productAttributes : []);
+  return rawAttrs
+    .filter((a) => a && a.name)
+    .slice()
+    .sort((a, b) => (Number(a.priority) || 0) - (Number(b.priority) || 0))
+    .map((a) => {
+      const rawVals = Array.isArray(a.values)
+        ? a.values
+        : (Array.isArray(a.productAttributeValues) ? a.productAttributeValues : []);
+      return {
+        id: Number(a.id),
+        productId: Number(a.productId || body.id),
+        name: String(a.name),
+        priority: a.priority != null ? Number(a.priority) : 0,
+        productAttributeValues: rawVals.map((v) => ({
+          id: Number(v.id),
+          value: String(v.value != null ? v.value : ''),
+          status: v.status != null ? Number(v.status) : 1
+        }))
+      };
+    });
+}
+
 function normalizeProductDetail(body, categoryTree) {
   const ext = body.productExt || {};
   const suppliers = Array.isArray(body.productSuppliers) ? body.productSuppliers : [];
   const defaultSupplier = suppliers.find((s) => s.isDefault === 1) || suppliers[0] || {};
-  const rawPath = resolveCategoryPath(body.categoryId, body.categoryName, categoryTree, ext.organize);
-  const topCat = mapToAllowedTopCat(rawPath, ext.organize, body.title);
-  const catPath = [topCat, rawPath[1] || rawPath[0], rawPath[2] || rawPath[1] || rawPath[0]];
 
-  const images = (Array.isArray(body.productImages) ? body.productImages : [])
+  const categoryIds = Array.isArray(body.categoryIds)
+    ? body.categoryIds.map(Number).filter(Boolean)
+    : (body.categoryId != null ? [Number(body.categoryId)] : []);
+  const categoryNames = Array.isArray(body.categoryNames)
+    ? body.categoryNames.map((n) => String(n || '').trim()).filter(Boolean)
+    : (body.categoryName ? [String(body.categoryName).trim()] : []);
+  const primaryCatId = categoryIds.length ? categoryIds[0] : null;
+  const primaryCatName = categoryNames.length ? categoryNames[0] : (body.categoryName || '');
+
+  const rawPath = resolveCategoryPath(primaryCatId, primaryCatName, categoryTree, ext.organize);
+  const topCat = mapToAllowedTopCat(rawPath, ext.organize || rawPath[0], body.title);
+  const catPath = [topCat, rawPath[1] || rawPath[0], rawPath[2] || rawPath[1] || rawPath[0]];
+  const gender = inferGenderFromProduct(rawPath, body.title, body.gender);
+
+  const rawSkus = Array.isArray(body.skus)
+    ? body.skus
+    : (Array.isArray(body.productSkus) ? body.productSkus : []);
+
+  const skus = rawSkus.map((s) => {
+    const val1 = s.attrValue1 != null ? String(s.attrValue1) : (s.productAttributeValue1 || '');
+    const val2 = s.attrValue2 != null ? String(s.attrValue2) : (s.productAttributeValue2 || '');
+    const val3 = s.attrValue3 != null ? String(s.attrValue3) : (s.productAttributeValue3 || '');
+    const depPrice = Number(s.depletionPrice) || Number(s.appPrice) || Number(s.price) || Number(body.minPrice) || 0;
+    const sellPrice = Number(s.price) || Number(body.maxPrice) || depPrice || Number(body.minPrice) || 0;
+    const appPrice = Number(s.appPrice) || depPrice || sellPrice;
+    const purchase = Number(s.purchasePrice) || 0;
+    return {
+      id: Number(s.id),
+      productId: Number(s.productId || body.id),
+      code: s.code || '',
+      barcode: s.barcode || '',
+      name: s.name || [val1, val2, val3].filter(Boolean).join(' / ') || '默认规格',
+      attrValId1: s.attrValueId1 != null ? Number(s.attrValueId1) : (s.productAttributeValueId1 != null ? Number(s.productAttributeValueId1) : null),
+      attrValId2: s.attrValueId2 != null ? Number(s.attrValueId2) : (s.productAttributeValueId2 != null ? Number(s.productAttributeValueId2) : null),
+      attrValId3: s.attrValueId3 != null ? Number(s.attrValueId3) : null,
+      attrVal1: val1,
+      attrVal2: val2,
+      attrVal3: val3,
+      price: sellPrice,
+      appPrice,
+      depletionPrice: depPrice,
+      beforeDiscountPrice: Number(s.beforeDiscountPrice) || Number(body.originalPrice) || 0,
+      purchasePrice: purchase,
+      avgPurchasePrice: Number(s.avgPurchasePrice) || purchase,
+      purchasePriceRatio: Number(s.purchasePriceRatio) || 0,
+      appPurchasePriceRatio: Number(s.appPurchasePriceRatio) || 0,
+      inventory: Number(s.inventory) || 0,
+      shopDelivery: s.shopDelivery === 1 || s.shopDelivery === true || s.shopDelivery === '1',
+      weight: s.weight != null ? Number(s.weight) : null,
+      sourceId: s.sourceId || '',
+      sourceName: s.sourceName || '',
+      sourceUrl: s.sourceUrl || '',
+      productImageUrl: normalizeUrl(s.imageUrl || s.productImageUrl || '')
+    };
+  });
+
+  const legacyImages = (Array.isArray(body.productImages) ? body.productImages : [])
     .filter((im) => im && im.url && im.status !== 0 && im.status !== '0' && im.status !== false)
     .slice()
     .sort((a, b) => (a.priority || 0) - (b.priority || 0))
-    .map((im) => ({ ...im, url: normalizeUrl(im.url) }));
+    .map((im) => normalizeUrl(im.url));
 
-  const skus = (Array.isArray(body.productSkus) ? body.productSkus : []).map((s) => ({
-    id: Number(s.id),
-    productId: Number(s.productId || body.id),
-    code: s.code || '',
-    barcode: s.barcode || '',
-    name: s.name || [s.productAttributeValue1, s.productAttributeValue2].filter(Boolean).join(' / ') || '默认规格',
-    attrValId1: s.productAttributeValueId1 || null,
-    attrValId2: s.productAttributeValueId2 || null,
-    attrVal1: s.productAttributeValue1 || '',
-    attrVal2: s.productAttributeValue2 || '',
-    price: Number(s.price) || 0,
-    appPrice: Number(s.appPrice) || Number(s.price) || 0,
-    depletionPrice: Number(s.depletionPrice) || Number(s.appPrice) || Number(s.price) || 0,
-    beforeDiscountPrice: Number(s.beforeDiscountPrice) || 0,
-    purchasePrice: Number(s.purchasePrice) || 0,
-    avgPurchasePrice: Number(s.avgPurchasePrice) || Number(s.purchasePrice) || 0,
-    purchasePriceRatio: Number(s.purchasePriceRatio) || 0,
-    appPurchasePriceRatio: Number(s.appPurchasePriceRatio) || 0,
-    inventory: Number(s.inventory) || 0,
-    shopDelivery: Boolean(s.shopDelivery),
-    sourceId: s.sourceId || '',
-    sourceName: s.sourceName || '',
-    sourceUrl: s.sourceUrl || '',
-    productImageUrl: normalizeUrl(s.productImageUrl || '')
-  }));
+  const extCarousel = (Array.isArray(body.carouselImages) ? body.carouselImages : [])
+    .map(normalizeUrl)
+    .filter(Boolean);
+
+  const rawMainUrl = normalizeUrl(body.mainImage || body.productImageUrl || '');
+  const skuMainImage = pickBestSkuImage(skus);
+  const mainImage =
+    rawMainUrl ||
+    skuMainImage ||
+    extCarousel[0] ||
+    legacyImages[0] ||
+    '../image/placeholder.png';
+
+  const carouselImages = [];
+  const pushU = (u) => { if (u && !carouselImages.includes(u) && carouselImages.length < 12) carouselImages.push(u); };
+  pushU(rawMainUrl);
+  extCarousel.forEach(pushU);
+  skus.forEach((sk) => pushU(sk.productImageUrl));
+  legacyImages.forEach(pushU);
+  if (!carouselImages.length) pushU(mainImage);
+
+  const productDetailsHtml = normalizeHtmlMediaUrls(body.productDetails || '');
+  const productParamsHtml = normalizeHtmlMediaUrls(body.productParams || '');
+  const detailImages = (Array.isArray(body.detailImages) && body.detailImages.length
+    ? body.detailImages.map(normalizeUrl).filter(Boolean)
+    : extractDetailImagesFromHtml(productDetailsHtml));
 
   const videos = (Array.isArray(body.productVideos) ? body.productVideos : []).map((v) => ({
     ...v,
@@ -594,40 +846,35 @@ function normalizeProductDetail(body, categoryTree) {
     videoImageUrl: normalizeUrl(v.videoImageUrl)
   }));
 
-  // Woniugou productImages[0] / productImageUrl frequently contains a size chart,
-  // while SKU photos show the actual product variant (matching admin's prodImg()).
-  const rawMainUrl = normalizeUrl(body.productImageUrl);
-  const skuMainImage = pickBestSkuImage(skus);
-  const mainImage =
-    skuMainImage ||
-    rawMainUrl ||
-    (images[0] && images[0].url) ||
-    '../image/products/p249800_main.jpg';
-
-  const carouselImages = [];
-  const pushU = (u) => { if (u && !carouselImages.includes(u) && carouselImages.length < 12) carouselImages.push(u); };
-  pushU(mainImage);
-  skus.forEach((sk) => pushU(sk.productImageUrl));
-  images.forEach((im) => pushU(im.url));
-  pushU(rawMainUrl);
-
-  const firstPurchaseCny = skus.length ? (skus[0].avgPurchasePrice || skus[0].purchasePrice || 0) : 0;
+  const purchasePrices = skus.map((s) => s.avgPurchasePrice || s.purchasePrice || 0).filter((n) => n > 0);
+  const firstPurchaseCny = purchasePrices.length ? Math.min(...purchasePrices) : 0;
+  const skuMinPrices = skus.map((s) => s.depletionPrice || s.appPrice || s.price || 0).filter((n) => n > 0);
+  const skuMaxPrices = skus.map((s) => s.price || s.depletionPrice || 0).filter((n) => n > 0);
+  const minPrice = Number(body.minPrice) || (skuMinPrices.length ? Math.min(...skuMinPrices) : 0);
+  const maxPrice = Number(body.maxPrice) || (skuMaxPrices.length ? Math.max(...skuMaxPrices) : minPrice);
+  const adTags = Array.isArray(body.adTags) ? body.adTags.map(String).filter(Boolean) : [];
+  const mergedTags = [body.tags || '', adTags.join(',')].filter(Boolean).join(',');
 
   return {
     id: Number(body.id),
     source: 'woniugou',
+    outerProductId: body.outerProductId ? String(body.outerProductId) : '',
+    productSn: body.productSn ? String(body.productSn) : '',
+    remark: body.remark ? String(body.remark) : '',
+    adTags,
+    weight: body.weight != null ? Number(body.weight) : null,
     title: body.title || `商品 #${body.id}`,
     originalTitle: ext.originalTitle || '',
     description: body.description || '',
     keywords: body.keywords || '',
     currency: body.currency || 'TWD',
-    originalPrice: Number(body.originalPrice) || 0,
-    minPrice: Number(body.minPrice) || (skus[0] ? skus[0].appPrice || skus[0].price : 0),
-    maxPrice: Number(body.maxPrice) || Number(body.originalPrice) || 0,
+    originalPrice: Number(body.originalPrice) || maxPrice || minPrice,
+    minPrice,
+    maxPrice,
     status: body.status != null ? Number(body.status) : 10,
-    tags: body.tags || '',
+    tags: mergedTags,
     flag: body.flag || '',
-    gender: body.gender != null ? Number(body.gender) : 0,
+    gender,
     saleStrategy: body.saleStrategy || '',
     scopeIds: body.scopeIds || '',
     scopeAdGroupIds: body.scopeAdGroupIds || '',
@@ -638,15 +885,17 @@ function normalizeProductDetail(body, categoryTree) {
     isNew: Boolean(body.isNew),
     isNewEndTime: body.isNewEndTime || '',
     pushAreas: body.pushAreas || '',
-    categoryId: body.categoryId != null ? Number(body.categoryId) : null,
-    categoryName: body.categoryName || '',
+    categoryId: primaryCatId,
+    categoryIds,
+    categoryName: primaryCatName,
+    categoryNames,
     catL1: catPath[0],
     catL2: catPath[1],
     catL3: catPath[2],
-    organize: ext.organize || body.categoryName || '',
-    brand: defaultSupplier.spGroupName || ext.organize || '蝸牛購自營',
+    organize: ext.organize || rawPath[1] || rawPath[0] || primaryCatName || '',
+    brand: defaultSupplier.spGroupName || rawPath[1] || rawPath[0] || '蝸牛購自營',
     supplier: ext.supplier || defaultSupplier.supplierName || '',
-    sourceProductId: ext.sourceProductId || '',
+    sourceProductId: ext.sourceProductId || (body.outerProductId ? String(body.outerProductId) : ''),
     sourceUrl: ext.sourceUrl || '',
     purchaseCurrency: ext.purchaseCurrency || 'CNY',
     purchasePriceCny: firstPurchaseCny,
@@ -654,13 +903,14 @@ function normalizeProductDetail(body, categoryTree) {
     storageTypeId: ext.storageTypeId != null ? Number(ext.storageTypeId) : null,
     isPrePurchased: ext.isPrePurchased != null ? Number(ext.isPrePurchased) : 0,
     isStockReserve: ext.isStockReserve != null ? Number(ext.isStockReserve) : 0,
-    productParamsHtml: body.productParams || '',
-    productParamsKv: parseProductParamsHtml(body.productParams || ''),
-    productDetailsHtml: normalizeHtmlMediaUrls(body.productDetails || ''),
+    productParamsHtml,
+    productParamsKv: parseProductParamsHtml(productParamsHtml),
+    productDetailsHtml,
     productImageUrl: mainImage,
     carouselImages,
+    detailImages,
     productVideos: videos,
-    productAttributes: Array.isArray(body.productAttributes) ? body.productAttributes : [],
+    productAttributes: normalizeProductAttributes(body),
     productSuppliers: suppliers,
     skus,
     createdBy: body.createdBy || '',
@@ -672,138 +922,226 @@ function normalizeProductDetail(body, categoryTree) {
 }
 
 function getEffectiveMode(config) {
-  const hasToken = Boolean(config && config.token && String(config.token).trim());
+  const hasCreds = Boolean(
+    config &&
+    config.appKey && String(config.appKey).trim() &&
+    config.appSecret && String(config.appSecret).trim()
+  );
   if (config && config.mode === 'sample') return 'sample';
-  if (hasToken) return 'live';
+  if (hasCreds) return 'live';
   return 'sample';
 }
 
 async function syncDictionaries(config) {
   const mode = getEffectiveMode(config);
   if (mode === 'sample') {
-    return { mode: 'sample', dictionaries: SAMPLE_DICTIONARIES };
+    const tree = normalizeCategoryTree(SAMPLE_DICTIONARIES.category_tree);
+    return {
+      mode: 'sample',
+      rootCount: tree.length,
+      nodeCount: countCategoryNodes(tree),
+      dictionaries: Object.assign({}, SAMPLE_DICTIONARIES, { category_tree: tree })
+    };
   }
-  const [organizes, category_tree, scopesRaw, dpa_groups, purchase_groups] = await Promise.all([
-    fetchWoniugouJson(config, 'product/organizes'),
-    fetchWoniugouJson(config, 'erp/category/tree'),
-    fetchWoniugouJson(config, 'scope/list', { page: 0, size: 100 }),
-    fetchWoniugouJson(config, 'dpa/group'),
-    fetchWoniugouJson(config, 'purchase-groups/query')
-  ]);
-  const scopes = Array.isArray(scopesRaw)
-    ? scopesRaw
-    : (scopesRaw && Array.isArray(scopesRaw.content) ? scopesRaw.content : []);
+  const rawTree = await fetchExternalJson(config, '/api/external/product/categories');
+  const tree = normalizeCategoryTree(Array.isArray(rawTree) ? rawTree : []);
+  const organizes = tree.map((c) => c.name).filter(Boolean);
   return {
     mode: 'live',
+    rootCount: tree.length,
+    nodeCount: countCategoryNodes(tree),
     dictionaries: {
-      organizes: Array.isArray(organizes) ? organizes : [],
-      category_tree: Array.isArray(category_tree) ? category_tree : [],
-      scopes,
-      dpa_groups: Array.isArray(dpa_groups) ? dpa_groups : [],
-      purchase_groups: Array.isArray(purchase_groups) ? purchase_groups : []
+      organizes,
+      category_tree: tree,
+      scopes: [],
+      dpa_groups: [],
+      purchase_groups: []
     }
   };
+}
+
+async function testConnection(config) {
+  const apiBase = normalizeBaseUrl(config && config.apiBase);
+  const appKey = String((config && config.appKey) || '').trim();
+  const appSecret = String((config && config.appSecret) || '').trim();
+  if (!appKey) {
+    const err = new Error('请先填写 App Key（X-App-Key）');
+    err.status = 400;
+    throw err;
+  }
+  if (!appSecret) {
+    const err = new Error('请先填写或保存 App Secret');
+    err.status = 400;
+    throw err;
+  }
+  const testCfg = { apiBase, appKey, appSecret, mode: 'live', timeoutMs: 15000 };
+  const t0 = Date.now();
+  const [rawTree, pageVo] = await Promise.all([
+    fetchExternalJson(testCfg, '/api/external/product/categories'),
+    fetchExternalJson(testCfg, '/api/external/product/list', { page: 1, pageSize: 1 })
+  ]);
+  const latencyMs = Date.now() - t0;
+  const tree = normalizeCategoryTree(Array.isArray(rawTree) ? rawTree : []);
+  return {
+    ok: true,
+    apiBase,
+    latencyMs,
+    rootCount: tree.length,
+    nodeCount: countCategoryNodes(tree),
+    totalProducts: Number((pageVo && pageVo.total) || 0),
+    dictionaries: {
+      organizes: tree.map((c) => c.name).filter(Boolean),
+      category_tree: tree,
+      scopes: [],
+      dpa_groups: [],
+      purchase_groups: []
+    }
+  };
+}
+
+function normalizeProductIdParam(raw) {
+  if (!raw) return '';
+  const list = [];
+  const seen = new Set();
+  for (const tok of String(raw).split(/[\s,，;；]+/)) {
+    const s = tok.trim();
+    if (!s) continue;
+    if (!/^\d{1,19}$/.test(s)) {
+      const err = new Error(EXTERNAL_ERR_LABELS.PRODUCT_ID_INVALID);
+      err.status = 400;
+      throw err;
+    }
+    if (!seen.has(s)) {
+      seen.add(s);
+      list.push(s);
+      if (list.length >= 1000) break;
+    }
+  }
+  return list.join(',');
 }
 
 async function listProducts(config, query, categoryTree) {
   const mode = getEffectiveMode(config);
-  const page = Number(query.page) || 0;
-  const size = Number(query.size) || 30;
+  const rawPage = Number(query && query.page);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+  const rawSize = Number(query && (query.pageSize != null ? query.pageSize : query.size));
+  const pageSize = Math.max(1, Math.min(100, Number.isFinite(rawSize) && rawSize > 0 ? Math.floor(rawSize) : 20));
+  const tree = Array.isArray(categoryTree) && categoryTree.length ? categoryTree : SAMPLE_DICTIONARIES.category_tree;
+
+  const productIdParam = normalizeProductIdParam((query && (query.productId || query.ids)) || '');
+  const outerProductId = String((query && query.outerProductId) || '').trim();
+  const categoryId = (query && query.categoryId && query.categoryId !== 'all') ? String(query.categoryId).trim() : '';
+  const title = String((query && query.title) || '').trim();
 
   if (mode === 'sample') {
-    let items = SAMPLE_PRODUCTS.map((raw) => normalizeProductDetail(raw, categoryTree || SAMPLE_DICTIONARIES.category_tree));
-    if (query.ids) {
-      const idSet = new Set(String(query.ids).split(/[,;\s]+/).map((s) => Number(s.trim())).filter(Boolean));
-      if (idSet.size) items = items.filter((p) => idSet.has(p.id));
+    let items = SAMPLE_PRODUCTS.map((raw) => normalizeProductDetail(raw, tree));
+    if (productIdParam) {
+      const idSet = new Set(productIdParam.split(',').map(Number));
+      items = items.filter((p) => idSet.has(p.id));
     }
-    if (query.title) {
-      const kw = String(query.title).trim().toLowerCase();
+    if (outerProductId) {
+      items = items.filter((p) => p.outerProductId === outerProductId || p.sourceProductId === outerProductId);
+    }
+    if (categoryId) {
+      const descIds = collectDescendantCategoryIds(tree, categoryId);
+      items = items.filter((p) => (p.categoryIds || []).some((cid) => descIds.has(Number(cid))));
+    }
+    if (title) {
+      const kw = title.toLowerCase();
       items = items.filter((p) =>
         p.title.toLowerCase().includes(kw) ||
         String(p.id).includes(kw) ||
-        p.supplier.toLowerCase().includes(kw) ||
         p.skus.some((s) => s.barcode.toLowerCase().includes(kw))
       );
     }
-    if (query.productSkuBarcode) {
-      const bc = String(query.productSkuBarcode).trim().toLowerCase();
-      items = items.filter((p) => p.skus.some((s) => s.barcode.toLowerCase().includes(bc)));
-    }
-    if (query.organizes && query.organizes !== 'all') {
-      items = items.filter((p) => p.organize === query.organizes || p.catL1 === query.organizes);
-    }
-    if (query.categoryId && query.categoryId !== 'all') {
-      items = items.filter((p) => Number(p.categoryId) === Number(query.categoryId));
-    }
-    if (query.scopeId && query.scopeId !== 'all') {
-      const sid = String(query.scopeId);
-      items = items.filter((p) => p.scopeIds.split(',').includes(sid));
-    }
-    if (query.status && query.status !== 'all') {
-      items = items.filter((p) => Number(p.status) === Number(query.status));
-    }
-    if (query.spGroupId && query.spGroupId !== 'all') {
-      items = items.filter((p) => p.productSuppliers.some((sp) => Number(sp.spGroupId) === Number(query.spGroupId)));
-    }
-    if (query.stockReserve && query.stockReserve !== 'all') {
-      items = items.filter((p) => Number(p.isStockReserve) === Number(query.stockReserve));
-    }
-    const totalElements = items.length;
-    const content = items.slice(page * size, page * size + size);
-    return { mode: 'sample', page, size, totalElements, content };
+    const total = items.length;
+    const start = (page - 1) * pageSize;
+    const content = items.slice(start, start + pageSize);
+    return { mode: 'sample', page, pageSize, total, totalElements: total, content };
   }
 
-  const params = {
-    page,
-    size,
-    ids: query.ids,
-    title: query.title,
-    productSkuBarcode: query.productSkuBarcode,
-    organizes: query.organizes,
-    categoryId: query.categoryId,
-    scopeId: query.scopeId,
-    status: query.status,
-    spGroupId: query.spGroupId,
-    supplierName: query.supplierName,
-    stockReserve: query.stockReserve,
-    autoPurchaseStatusStr: query.autoPurchaseStatusStr,
-    productCreatedBeginTime: query.productCreatedBeginTime,
-    productCreatedEndTime: query.productCreatedEndTime
-  };
-  const body = await fetchWoniugouJson(config, 'product/list', params);
-  const rawList = Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);
-  const totalElements = (body && typeof body.totalElements === 'number') ? body.totalElements : rawList.length;
+  const params = { page, pageSize };
+  if (productIdParam) params.productId = productIdParam;
+  if (outerProductId) params.outerProductId = outerProductId;
+  if (categoryId) params.categoryId = categoryId;
+  if (title) params.title = title;
+
+  const body = await fetchExternalJson(config, '/api/external/product/list', params);
+  const rawList = Array.isArray(body && body.list) ? body.list : [];
+  const total = body && typeof body.total === 'number' ? body.total : rawList.length;
+  const effPage = body && typeof body.page === 'number' ? body.page : page;
+  const effSize = body && typeof body.pageSize === 'number' ? body.pageSize : pageSize;
   return {
     mode: 'live',
-    page,
-    size,
-    totalElements,
-    content: rawList.map((row) => normalizeProductDetail(row, categoryTree || []))
+    page: effPage,
+    pageSize: effSize,
+    total,
+    totalElements: total,
+    content: rawList.map((row) => normalizeProductDetail(row, tree))
   };
+}
+
+async function getProductsByIds(config, ids, categoryTree) {
+  const mode = getEffectiveMode(config);
+  const tree = Array.isArray(categoryTree) && categoryTree.length ? categoryTree : SAMPLE_DICTIONARIES.category_tree;
+  const cleanIds = [];
+  const seen = new Set();
+  for (const rawId of (Array.isArray(ids) ? ids : [])) {
+    const n = Number(rawId);
+    if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+      cleanIds.push(n);
+    }
+  }
+  if (!cleanIds.length) return { mode, products: [], missingIds: [] };
+
+  if (mode === 'sample') {
+    const foundMap = new Map();
+    for (const raw of SAMPLE_PRODUCTS) {
+      if (seen.has(Number(raw.id))) foundMap.set(Number(raw.id), normalizeProductDetail(raw, tree));
+    }
+    const products = [];
+    const missingIds = [];
+    for (const id of cleanIds) {
+      if (foundMap.has(id)) products.push(foundMap.get(id));
+      else missingIds.push(id);
+    }
+    return { mode: 'sample', products, missingIds };
+  }
+
+  // 对外列表接口支持 productId 逗号分隔（最多 1000 个），每页最多 100 条 -> 按 100 分片批量拉取
+  const foundMap = new Map();
+  for (let i = 0; i < cleanIds.length; i += 100) {
+    const chunk = cleanIds.slice(i, i + 100);
+    const res = await listProducts(config, { productId: chunk.join(','), page: 1, pageSize: 100 }, tree);
+    for (const p of (res.content || [])) {
+      foundMap.set(Number(p.id), p);
+    }
+  }
+  const products = [];
+  const missingIds = [];
+  for (const id of cleanIds) {
+    if (foundMap.has(id)) products.push(foundMap.get(id));
+    else missingIds.push(id);
+  }
+  return { mode: 'live', products, missingIds };
 }
 
 async function getProductDetail(config, id, categoryTree) {
-  const mode = getEffectiveMode(config);
   const pid = Number(id);
-  if (mode === 'sample') {
-    const raw = SAMPLE_PRODUCTS.find((p) => p.id === pid);
-    if (!raw) {
-      const err = new Error(`样本库中未找到商品 #${pid}（可在「接口配置」填写真实 authorization 令牌拉取线上全量商品）`);
-      err.status = 404;
-      throw err;
-    }
-    return { mode: 'sample', product: normalizeProductDetail(raw, categoryTree || SAMPLE_DICTIONARIES.category_tree) };
-  }
-  const body = await fetchWoniugouJson(config, `product/${pid}`);
-  if (!body || !body.id) {
-    const err = new Error(`蜗牛购接口未返回有效商品数据 #${pid}`);
+  const res = await getProductsByIds(config, [pid], categoryTree);
+  if (!res.products.length) {
+    const msg = res.mode === 'sample'
+      ? `样本库中未找到商品 #${pid}（请在「接口配置」填写 App Key 与 App Secret 拉取蜗牛购线上商品）`
+      : `蜗牛购线上未找到已上架商品 #${pid}（对外接口仅返回 status=10 的已上架商品）`;
+    const err = new Error(msg);
     err.status = 404;
     throw err;
   }
-  return { mode: 'live', product: normalizeProductDetail(body, categoryTree || []) };
+  return { mode: res.mode, product: res.products[0] };
 }
 
-async function getUpDownLogs(config, query) {
+async function getUpDownLogs(config) {
   const mode = getEffectiveMode(config);
   if (mode === 'sample') {
     return {
@@ -814,27 +1152,34 @@ async function getUpDownLogs(config, query) {
       ]
     };
   }
-  const body = await fetchWoniugouJson(config, 'product/updown/log/list', {
-    createdAtBegin: query.createdAtBegin,
-    createdAtEnd: query.createdAtEnd,
-    page: query.page || 0,
-    size: query.size || 30
-  });
-  return { mode: 'live', content: Array.isArray(body) ? body : (body && body.content ? body.content : []) };
+  return {
+    mode: 'live',
+    notice: '当前已对接对外开放接口（/api/external/product/*），列表仅返回已上架商品（status=10），不包含历史上下架流水。',
+    content: []
+  };
 }
 
 module.exports = {
   DEFAULT_API_BASE,
+  TEST_API_BASE,
   SAMPLE_DICTIONARIES,
   SAMPLE_PRODUCTS,
   normalizeBaseUrl,
   normalizeUrl,
+  normalizeCategoryTree,
+  countCategoryNodes,
+  collectDescendantCategoryIds,
+  computeHmacSign,
+  buildSignedHeaders,
+  unwrapExternalResponse,
   parseProductParamsHtml,
   normalizeProductDetail,
   pickBestSkuImage,
   getEffectiveMode,
   syncDictionaries,
+  testConnection,
   listProducts,
+  getProductsByIds,
   getProductDetail,
   getUpDownLogs
 };
