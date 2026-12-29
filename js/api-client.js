@@ -119,6 +119,7 @@
             return Object.assign({}, s, {
               productAttributeValueId1: s.productAttributeValueId1 || s.attrValId1 || null,
               productAttributeValueId2: s.productAttributeValueId2 || s.attrValId2 || null,
+              productAttributeValueId3: s.productAttributeValueId3 || s.attrValId3 || null,
               price: Number(s.price) || Number(p.maxPrice) || Number(p.minPrice) || 0,
               depletionPrice: Number(s.depletionPrice) || Number(s.appPrice) || Number(p.minPrice) || 0,
               inventory: s.inventory != null ? Number(s.inventory) : 0
@@ -140,13 +141,14 @@
               var anySku = skus.filter(function (s) { return s && s.productImageUrl; })[0];
               skuImg = (inStockSku && inStockSku.productImageUrl) || (anySku && anySku.productImageUrl) || '';
             }
-            var mainImg = skuImg || p.productImageUrl || (p.carouselImages && p.carouselImages[0]) || (skus[0] && skus[0].productImageUrl) || '../image/placeholder.png';
+            var hasRealMain = Boolean(p.productImageUrl && !/placeholder\.png$/i.test(p.productImageUrl));
+            var mainImg = (hasRealMain ? p.productImageUrl : '') || skuImg || (p.carouselImages && p.carouselImages[0]) || (skus[0] && skus[0].productImageUrl) || '../image/placeholder.png';
             var carImgs = [];
             var pushCar = function (u) { if (u && carImgs.indexOf(u) < 0 && carImgs.length < 12) carImgs.push(u); };
             if (p.source === 'woniugou') {
               pushCar(mainImg);
-              skus.forEach(function (s) { pushCar(s.productImageUrl); });
               (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
+              skus.forEach(function (s) { pushCar(s.productImageUrl); });
               pushCar(p.productImageUrl);
             } else {
               (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
@@ -155,6 +157,8 @@
             merged.push(Object.assign({}, p, {
               productImageUrl: mainImg,
               carouselImages: carImgs,
+              detailImages: Array.isArray(p.detailImages) ? p.detailImages : [],
+              productDetailsHtml: p.productDetailsHtml || '',
               productAttributes: Array.isArray(p.productAttributes) ? p.productAttributes : [],
               productSkus: skus
             }));
@@ -395,6 +399,7 @@
     generateOutfitImages: function (payload) { return req('POST', '/api/ai/generate-outfit-images', payload); },
     generateModel: function (payload) { return req('POST', '/api/ai/generate-model', payload); },
     // Woniugou
+    testWoniugouConfig: function (payload) { return req('POST', '/api/woniugou/test', payload || {}); },
     getDictionaries: function () { return req('GET', '/api/woniugou/dictionaries'); },
     syncDictionaries: function () { return req('POST', '/api/woniugou/dictionaries/sync', {}); },
     listWoniugouProducts: function (query) { return req('GET', '/api/woniugou/products', undefined, query); },
@@ -415,6 +420,7 @@
     },
     deletePairedSet: function (id) { return req('DELETE', '/api/paired-sets/' + encodeURIComponent(id)); },
     bulkApprovePairedSets: function (ids) { return req('POST', '/api/paired-sets/bulk-approve', { ids: ids }); },
+    bulkUpdatePairedSetRate: function (payload) { return req('POST', '/api/paired-sets/bulk-rate', payload || {}); },
     saveModel: function (m, isUpdate) {
       return isUpdate
         ? req('PUT', '/api/models/' + encodeURIComponent(m.id), m)

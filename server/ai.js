@@ -1246,7 +1246,8 @@ function scoreOutfitCandidate(mp, mainColor, matchPids, matchColors, byId, targe
   let score = 0;
 
   // Cross-category coordination carries the highest weight
-  if (cats.size >= 3) score += 60;
+  if (cats.size >= 4) score += 72;
+  else if (cats.size === 3) score += 60;
   else if (cats.size === 2) score += 32;
 
   // Reward coherent gendered styling (e.g. menswear + men's shoes, womenswear + women's bag)
@@ -1290,49 +1291,81 @@ function scoreOutfitCandidate(mp, mainColor, matchPids, matchColors, byId, targe
   return score;
 }
 
-function buildCandidateMatchCombos(candidateIds, mainCat, byId, limit = 24, mainProduct = null) {
+function buildCandidateMatchCombos(candidateIds, mainCat, byId, limit = 24, mainProduct = null, matchCount = 2) {
+  const k = Math.max(1, Math.min(4, Math.floor(Number(matchCount) || 2)));
   const mainGender = mainProduct ? detectProductGender(mainProduct) : 'unisex';
   const genderPool = candidateIds.filter((id) => isGenderCompatible(mainGender, detectProductGender(byId.get(id))));
-  const diffCat = genderPool.filter((id) => catOf(byId.get(id)) !== mainCat);
-  const sameCat = genderPool.filter((id) => catOf(byId.get(id)) === mainCat);
-  const ordered = diffCat.concat(sameCat);
+  if (genderPool.length < k) return [];
+
+  // Order pool by category diversity (non-main categories interleaved first) and in-stock priority
+  const byCat = new Map();
+  for (const id of genderPool) {
+    const c = catOf(byId.get(id)) || '其他';
+    if (!byCat.has(c)) byCat.set(c, []);
+    byCat.get(c).push(id);
+  }
+  for (const arr of byCat.values()) {
+    arr.sort((a, b) => totalStockOf(byId.get(b)) - totalStockOf(byId.get(a)));
+  }
+  const diffCats = [...byCat.keys()].filter((c) => c !== mainCat);
+  const diffCat = [];
+  let round = 0;
+  let added = true;
+  while (added) {
+    added = false;
+    for (const c of diffCats) {
+      const list = byCat.get(c);
+      if (round < list.length) {
+        diffCat.push(list[round]);
+        added = true;
+      }
+    }
+    round++;
+  }
+  const sameCat = byCat.get(mainCat) || [];
+  const ordered = diffCat.concat(sameCat).slice(0, 24);
+
   const combos = [];
   const seen = new Set();
   const pushCombo = (arr) => {
-    if (!arr.length || combos.length >= limit) return;
+    if (arr.length !== k || combos.length >= limit) return;
     const outfitItems = (mainProduct ? [mainProduct] : []).concat(arr.map((id) => byId.get(id)).filter(Boolean));
     if (!isOutfitGenderConsistent(outfitItems)) return;
     const key = arr.slice().sort((a, b) => a - b).join('_');
     if (seen.has(key)) return;
     seen.add(key);
-    combos.push(arr);
+    combos.push(arr.slice());
   };
-  if (ordered.length === 1) {
-    pushCombo([ordered[0]]);
-    return combos;
-  }
-  for (let i = 0; i < diffCat.length && combos.length < limit; i++) {
-    const ci = catOf(byId.get(diffCat[i]));
-    for (let j = i + 1; j < diffCat.length && combos.length < limit; j++) {
-      if (catOf(byId.get(diffCat[j])) !== ci) pushCombo([diffCat[i], diffCat[j]]);
+
+  function genCombos(pool, startIdx, chosen, requireDistinctCats, requireHasDiffCat) {
+    if (combos.length >= limit) return;
+    if (chosen.length === k) {
+      if (requireHasDiffCat && !chosen.some((id) => catOf(byId.get(id)) !== mainCat)) return;
+      pushCombo(chosen);
+      return;
+    }
+    const need = k - chosen.length;
+    for (let i = startIdx; i <= pool.length - need && combos.length < limit; i++) {
+      const cid = pool[i];
+      if (requireDistinctCats) {
+        const c = catOf(byId.get(cid));
+        if (chosen.some((x) => catOf(byId.get(x)) === c)) continue;
+      }
+      chosen.push(cid);
+      genCombos(pool, i + 1, chosen, requireDistinctCats, requireHasDiffCat);
+      chosen.pop();
     }
   }
-  for (let i = 0; i < diffCat.length && combos.length < limit; i++) {
-    for (let j = 0; j < ordered.length && combos.length < limit; j++) {
-      if (diffCat[i] !== ordered[j]) pushCombo([diffCat[i], ordered[j]]);
-    }
-  }
-  for (let i = 0; i < sameCat.length && combos.length < limit; i++) {
-    for (let j = i + 1; j < sameCat.length && combos.length < limit; j++) {
-      pushCombo([sameCat[i], sameCat[j]]);
-    }
-  }
-  // If 2-item gender-consistent combos couldn't be formed, allow 1-item gender-consistent pairings
-  if (!combos.length && ordered.length) {
-    for (let i = 0; i < ordered.length && combos.length < limit; i++) {
-      pushCombo([ordered[i]]);
-    }
-  }
+
+  // Pass 1: all chosen items from distinct non-main categories
+  if (diffCat.length >= k) genCombos(diffCat.slice(0, 20), 0, [], true, true);
+  // Pass 2: all chosen items from distinct categories (may include mainCat)
+  if (combos.length < limit) genCombos(ordered, 0, [], true, true);
+  // Pass 3: at least one item from a different category than mainCat
+  if (combos.length < limit && diffCat.length > 0) genCombos(ordered, 0, [], false, true);
+  // Pass 4: any gender-consistent k-item combo from the pool
+  if (combos.length < limit) genCombos(ordered, 0, [], false, false);
+
   return combos;
 }
 
@@ -1358,7 +1391,7 @@ function pickMatchColorsForCombo(matchPids, mainColor, byId, offset) {
   return out;
 }
 
-function buildBestScoredCandidates({ targets, candidateIdsFor, byId }) {
+function buildBestScoredCandidates({ targets, candidateIdsFor, byId, matchCount = 2 }) {
   const targetHasApparel = targets.some((p) => /服裝|服装|衣/.test(catOf(p)));
   const baseCandidates = [];
   const colorVariantCandidates = [];
@@ -1372,7 +1405,7 @@ function buildBestScoredCandidates({ targets, candidateIdsFor, byId }) {
     const allMainColors = colorOptionsOf(mp);
     const inStockMainColors = allMainColors.filter((o) => o.stock > 0);
     const mainColorPool = inStockMainColors.length ? inStockMainColors : (allMainColors.length ? allMainColors : [null]);
-    const combos = buildCandidateMatchCombos(candidateIds, cat, byId, 24, mp);
+    const combos = buildCandidateMatchCombos(candidateIds, cat, byId, 24, mp, matchCount);
     const primaryColor = mainColorPool[0];
 
     for (const combo of combos) {
@@ -1635,10 +1668,23 @@ async function generateOutfitImages({ aiConfig, mainProduct, mainColor, matchPro
   };
 }
 
-async function batchPairProducts({ aiConfig, targets, scope, listPids, allProducts, extLibPids, models, bundleCfg, imageMode, totalCount, countPerProduct, nextCodeFn }) {
+function formatTplNameForSetSize(baseTplName, setSize) {
+  const base = String(baseTplName || '運動穿搭三件組').trim() || '運動穿搭三件組';
+  const zhNum = { 2: '兩', 3: '三', 4: '四', 5: '五' }[setSize];
+  if (!zhNum) return base;
+  if (/[二兩两三四五2345]件[組组套]/.test(base)) {
+    return base.replace(/[二兩两三四五2345](件[組组套])/, `${zhNum}$1`);
+  }
+  return base;
+}
+
+async function batchPairProducts({ aiConfig, targets, scope, listPids, allProducts, extLibPids, models, bundleCfg, imageMode, totalCount, countPerProduct, setSize, nextCodeFn }) {
   const byId = new Map(allProducts.map((p) => [Number(p.id), p]));
   const outfitLooks = (bundleCfg && bundleCfg.outfitLooks) || {};
-  const tplName = (bundleCfg && bundleCfg.bundle && bundleCfg.bundle.name) || '運動穿搭三件組';
+  const pieceCount = Math.max(2, Math.min(5, Math.floor(Number(setSize) || 3)));
+  const matchCount = pieceCount - 1;
+  const baseTplName = (bundleCfg && bundleCfg.bundle && bundleCfg.bundle.name) || '運動穿搭三件組';
+  const tplName = formatTplNameForSetSize(baseTplName, pieceCount);
   const rate = (bundleCfg && bundleCfg.bundle && typeof bundleCfg.bundle.rate === 'number') ? bundleCfg.bundle.rate : 0.8;
   const imgMode = (imageMode === 'flatlay' || imageMode === 'model') ? imageMode : 'both';
   const genImages = imgMode === 'both' ? ['flatlay', 'model'] : [imgMode];
@@ -1685,15 +1731,18 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
       const colors = colorOptionsOf(pObj).slice(0, 6).map((c) => `${c.name}(库存${c.stock})`).join('/');
       return `- ID:${id} | 性别:${genderLabelZh(detectProductGender(pObj))} | 品类:${catOf(pObj)} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 颜色:[${colors}]`;
     }).join('\n');
+    const idSlotsExample = Array.from({ length: matchCount }, (_, idx) => `ID${idx + 1}`).join(',');
+    const colorSlotsExample = Array.from({ length: matchCount }, (_, idx) => `"色${idx + 1}"`).join(',');
     const prompt = [
-      `请你从以下商品范围中，按搭配效果最优（性别严格一致、跨品类协调、色彩和谐、库存充足、尽量分散不重复）原则，精选并排序出恰好 ${targetTotal} 套搭配方案。`,
+      `请你从以下商品范围中，按搭配效果最优（性别严格一致、跨品类协调、色彩和谐、库存充足、尽量分散不重复）原则，精选并排序出恰好 ${targetTotal} 套「${pieceCount} 件套」搭配方案。`,
+      `件数硬性约束：每套必须恰好为 ${pieceCount} 件套，即 1 个主商品（mainPid）+ 恰好 ${matchCount} 件互不相同且不同于主商品的搭配品（matchPids 数组长度必须严格等于 ${matchCount}）。`,
       '性别硬性约束：严格区分男装/男款与女装/女款，严禁在同一套中混搭男款与女款！男款主商品只能搭配男款或中性通用单品，女款主商品只能搭配女款或中性通用单品；中性通用主商品所选的搭配单品之间也不得同时出现男款和女款。',
       `可选主商品池（共 ${targets.length} 款）：\n${mainPoolDesc}`,
       `候选搭配单品池（${scope === 'extended' ? '扩展搭配库' : '当前列表'}）：\n${matchPoolDesc}`,
-      '严格只返回 JSON 对象（每套包含 1 个主商品与 1~2 件不同的搭配品）：',
-      '{"plans":[{"mainPid":主ID,"mainColor":"主色","matchPids":[ID1,ID2],"matchColors":["色1","色2"],"name":"套装名(12字内)","styleLabel":"风格标签","reason":"简短理由"}]}'
+      `严格只返回 JSON 对象（每套包含 1 个主商品与恰好 ${matchCount} 件不同的搭配品）：`,
+      `{"plans":[{"mainPid":主ID,"mainColor":"主色","matchPids":[${idSlotsExample}],"matchColors":[${colorSlotsExample}],"name":"套装名(12字内)","styleLabel":"风格标签","reason":"简短理由"}]}`
     ].join('\n\n');
-    const chatRes = await callChatScene(aiConfig, 'batch_pair', prompt, '你是电商服装搭配专家，只能选择给定商品池中的真实 ID，严禁男装女装混搭，只输出合法 JSON 对象。');
+    const chatRes = await callChatScene(aiConfig, 'batch_pair', prompt, '你是电商服装搭配专家，只能选择给定商品池中的真实 ID，严格遵守件数要求且严禁男装女装混搭，只输出合法 JSON 对象。');
     if (chatRes.ok && chatRes.mode === 'live') {
       const parsed = extractJsonFromText(chatRes.content);
       const rawPlans = parsed && Array.isArray(parsed.plans) ? parsed.plans : [];
@@ -1704,9 +1753,9 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
         const mp = targetById.get(mpid);
         const allowedMatch = new Set(candidateIdsFor(mpid));
         const validMatchIds = Array.isArray(pl.matchPids)
-          ? [...new Set(pl.matchPids.map(Number).filter((id) => id !== mpid && allowedMatch.has(id) && byId.has(id)))].slice(0, 2)
+          ? [...new Set(pl.matchPids.map(Number).filter((id) => id !== mpid && allowedMatch.has(id) && byId.has(id)))].slice(0, matchCount)
           : [];
-        if (!validMatchIds.length) continue;
+        if (validMatchIds.length !== matchCount) continue;
         if (!isOutfitGenderConsistent([mp].concat(validMatchIds.map((id) => byId.get(id))))) continue;
         const mOpts = colorOptionsOf(mp);
         const mainColor = (pl.mainColor ? mOpts.find((o) => o.name.includes(pl.mainColor)) : null) || defaultColorOf(mp);
@@ -1734,11 +1783,11 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
           aiMode: 'live',
           pairName: pl.name ? String(pl.name).slice(0, 32) : '',
           styleLabel: pl.styleLabel ? String(pl.styleLabel).slice(0, 24) : '',
-          aiNote: `${chatRes.model} · ${String(pl.reason || 'LLM 全局优选搭配').slice(0, 80)}`
+          aiNote: `${chatRes.model} · ${pieceCount}件套 · ${String(pl.reason || 'LLM 全局优选搭配').slice(0, 80)}`
         });
       }
       if (selectedPlans.length < targetTotal) {
-        warnings.push(`AI 实时返回 ${selectedPlans.length} 套性别一致的有效不重复方案，其余 ${targetTotal - selectedPlans.length} 套已由规则引擎优选补齐`);
+        warnings.push(`AI 实时返回 ${selectedPlans.length} 套性别一致的 ${pieceCount} 件套方案，其余 ${targetTotal - selectedPlans.length} 套已由规则引擎优选补齐`);
       }
     } else {
       warnings.push(`AI 对话失败（${chatRes.error || chatRes.message}），已降级为规则引擎全局优选`);
@@ -1746,7 +1795,7 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
   }
 
   if (selectedPlans.length < targetTotal) {
-    const { baseCandidates, colorVariantCandidates } = buildBestScoredCandidates({ targets, candidateIdsFor, byId });
+    const { baseCandidates, colorVariantCandidates } = buildBestScoredCandidates({ targets, candidateIdsFor, byId, matchCount });
     const rulePicks = selectBestOutfits(
       baseCandidates,
       colorVariantCandidates,
@@ -1766,11 +1815,15 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
         aiMode: 'rule',
         pairName: '',
         styleLabel: '',
-        aiNote: '后端规则引擎按男女装匹配、跨品类、色彩和谐与库存优选搭配'
+        aiNote: `后端规则引擎按 ${pieceCount} 件套、男女装匹配、跨品类、色彩和谐与库存优选搭配`
       });
     }
     if (selectedPlans.length < targetTotal) {
-      warnings.push(`当前商品范围性别一致且不重复的组合已达上限，实际生成 ${selectedPlans.length}/${targetTotal} 套`);
+      warnings.push(
+        selectedPlans.length === 0
+          ? `当前商品范围内同性别不重复商品不足以组成 ${pieceCount} 件套（需至少 ${pieceCount} 款同性别商品）`
+          : `当前商品范围性别一致且不重复的 ${pieceCount} 件套组合已达上限，实际生成 ${selectedPlans.length}/${targetTotal} 套`
+      );
     }
   }
 
@@ -1817,7 +1870,7 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
     }
 
     const colorLabel = (mainColor ? mainColor.name : '') + (matchPids.length ? ' × ' + matchPids.map((id) => (matchColors[id] ? matchColors[id].name : '')).filter(Boolean).join('/') : '');
-    const defaultName = `${mp.title.slice(0, 8)}${mainColor ? '·' + mainColor.name : ''} ${aiMode === 'live' ? 'AI优选' : '优选搭配'}`;
+    const defaultName = `${mp.title.slice(0, 8)}${mainColor ? '·' + mainColor.name : ''} ${pieceCount}件套`;
     created.push({
       id: `ps_${mainPid}_${mainColor ? mainColor.id + '_' : ''}${matchPids.join('_')}_${Date.now().toString(36).slice(-4)}${crypto.randomBytes(2).toString('hex')}`,
       code: nextCodeFn(),
@@ -1834,7 +1887,7 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
       flatlayUrl,
       modelLookUrl,
       matchedModel: mod ? { code: mod.code || '', name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
-      styleLabel: styleLabel || (`${outfitGenderLbl} · ` + (scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色')),
+      styleLabel: styleLabel || (`${outfitGenderLbl} · ${pieceCount}件套 · ` + (scope === 'extended' ? '扩展库 · ' : '当前列表 · ') + (colorLabel || 'SKU配色')),
       enabled: true,
       isLive: false,
       isMock: mp.isMock !== false && aiMode !== 'live',
@@ -1847,14 +1900,15 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
   return {
     ok: true,
     mode: anyLive ? 'live' : 'rule',
+    setSize: pieceCount,
     totalCount: targetTotal,
     created,
     warnings,
     notice: anyLive
       ? ''
       : (!hasRelayAuth
-        ? 'AI 中转站未启用或未填写 API Key，已使用后端规则引擎按跨品类、色彩和谐与库存优选搭配（未调用外部生图模型）'
-        : 'AI 实时调用未产生有效方案或搭配图，已降级为后端规则引擎优选完成搭配')
+        ? `AI 中转站未启用或未填写 API Key，已使用后端规则引擎按 ${pieceCount} 件套、跨品类、色彩和谐与库存优选搭配（未调用外部生图模型）`
+        : `AI 实时调用未产生有效 ${pieceCount} 件套方案或搭配图，已降级为后端规则引擎优选完成搭配`)
   };
 }
 
