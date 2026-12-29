@@ -98,6 +98,19 @@ input, textarea { font-family: inherit; }
 .g-card .btn-row span { font-size: 12px; color: #666; white-space: nowrap; }
 .g-card .btn-row span em { font-style: normal; color: var(--pink); }
 .list-end { text-align: center; color: #999; font-size: 12px; padding: 12px 0 20px; }
+.list-load-more { text-align: center; padding: 12px 12px 22px; }
+.list-load-more button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 210px; height: 38px; padding: 0 20px; border-radius: 19px;
+  background: #fff; color: var(--pink); border: 1px solid rgba(255, 59, 92, .35);
+  font-size: 13px; font-weight: 600; box-shadow: 0 2px 8px rgba(0, 0, 0, .04);
+  cursor: pointer; transition: all .15s ease;
+}
+.list-load-more button:active { transform: scale(.98); background: #fff5f7; }
+.list-load-more button:disabled { opacity: .6; cursor: default; }
+.list-load-more .lm-meta { margin-top: 6px; font-size: 11.5px; color: #999; }
+.shop-loading-box { text-align: center; padding: 56px 20px; color: #888; font-size: 13.5px; }
+.shop-search-meta { padding: 4px 0 10px; font-size: 12px; color: #888; }
 
 /* ---------------- 底部導航 ---------------- */
 .home-page { padding-bottom: calc(68px + env(safe-area-inset-bottom)); }

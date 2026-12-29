@@ -93,6 +93,59 @@
     }
   }
 
+  var nativeShopById = {};
+  function normalizeShopProduct(p, base) {
+    if (!p) return null;
+    var refBase = (base && typeof base === 'object') ? base : nativeShopById[p.id];
+    var skus = (p.productSkus || []).map(function (s) {
+      return Object.assign({}, s, {
+        productAttributeValueId1: s.productAttributeValueId1 || s.attrValId1 || null,
+        productAttributeValueId2: s.productAttributeValueId2 || s.attrValId2 || null,
+        productAttributeValueId3: s.productAttributeValueId3 || s.attrValId3 || null,
+        price: Number(s.price) || Number(p.maxPrice) || Number(p.minPrice) || 0,
+        depletionPrice: Number(s.depletionPrice) || Number(s.appPrice) || Number(p.minPrice) || 0,
+        inventory: s.inventory != null ? Number(s.inventory) : 0
+      });
+    });
+    if (refBase && p.source !== 'woniugou') {
+      var skuMap = {};
+      skus.forEach(function (s) { skuMap[s.id] = s; });
+      var updatedSkus = (refBase.productSkus || []).map(function (bs) {
+        var live = skuMap[bs.id];
+        return live ? Object.assign({}, bs, { inventory: live.inventory, price: live.price || bs.price, depletionPrice: live.depletionPrice || bs.depletionPrice }) : bs;
+      });
+      return Object.assign({}, refBase, { productSkus: updatedSkus, _fullLoaded: true });
+    }
+    var skuImg = '';
+    if (p.source === 'woniugou') {
+      var inStockSku = skus.filter(function (s) { return s && s.productImageUrl && Number(s.inventory) > 0; })[0];
+      var anySku = skus.filter(function (s) { return s && s.productImageUrl; })[0];
+      skuImg = (inStockSku && inStockSku.productImageUrl) || (anySku && anySku.productImageUrl) || '';
+    }
+    var hasRealMain = Boolean(p.productImageUrl && !/placeholder\.png$/i.test(p.productImageUrl));
+    var mainImg = (hasRealMain ? p.productImageUrl : '') || skuImg || (p.carouselImages && p.carouselImages[0]) || (skus[0] && skus[0].productImageUrl) || '../image/placeholder.png';
+    var carImgs = [];
+    var pushCar = function (u) { if (u && carImgs.indexOf(u) < 0 && carImgs.length < 12) carImgs.push(u); };
+    if (p.source === 'woniugou') {
+      pushCar(mainImg);
+      (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
+      skus.forEach(function (s) { pushCar(s.productImageUrl); });
+      pushCar(p.productImageUrl);
+    } else {
+      (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
+      if (!carImgs.length) pushCar(mainImg);
+    }
+    return Object.assign({}, p, {
+      productImageUrl: mainImg,
+      carouselImages: carImgs,
+      detailImages: Array.isArray(p.detailImages) ? p.detailImages : [],
+      productDetailsHtml: p.productDetailsHtml || '',
+      productAttributes: Array.isArray(p.productAttributes) ? p.productAttributes : [],
+      productSkus: skus,
+      _fullLoaded: p._fullLoaded !== false
+    });
+  }
+
   function applyBootstrapToGlobals(data, role) {
     window.GG_BOOTSTRAP = data;
     if (!data) return;
@@ -107,65 +160,18 @@
         window.GG_DATA.freightConfig = { freightRules: data.freightRules };
       }
       if (Array.isArray(data.products)) {
-        var byId = {};
-        (window.GG_DATA.products || []).forEach(function (p) { byId[p.id] = p; });
+        (window.GG_DATA.products || []).forEach(function (p) { if (p && !nativeShopById[p.id]) nativeShopById[p.id] = p; });
         var merged = [];
         var seen = {};
         data.products.forEach(function (p) {
-          if (seen[p.id]) return;
+          if (!p || seen[p.id]) return;
           seen[p.id] = true;
-          var base = byId[p.id];
-          var skus = (p.productSkus || []).map(function (s) {
-            return Object.assign({}, s, {
-              productAttributeValueId1: s.productAttributeValueId1 || s.attrValId1 || null,
-              productAttributeValueId2: s.productAttributeValueId2 || s.attrValId2 || null,
-              productAttributeValueId3: s.productAttributeValueId3 || s.attrValId3 || null,
-              price: Number(s.price) || Number(p.maxPrice) || Number(p.minPrice) || 0,
-              depletionPrice: Number(s.depletionPrice) || Number(s.appPrice) || Number(p.minPrice) || 0,
-              inventory: s.inventory != null ? Number(s.inventory) : 0
-            });
-          });
-          if (base && p.source !== 'woniugou') {
-            // Merge live SKU inventory & prices from SQLite while keeping local rich assets
-            var skuMap = {};
-            skus.forEach(function (s) { skuMap[s.id] = s; });
-            var updatedSkus = (base.productSkus || []).map(function (bs) {
-              var live = skuMap[bs.id];
-              return live ? Object.assign({}, bs, { inventory: live.inventory, price: live.price || bs.price, depletionPrice: live.depletionPrice || bs.depletionPrice }) : bs;
-            });
-            merged.push(Object.assign({}, base, { productSkus: updatedSkus }));
-          } else {
-            var skuImg = '';
-            if (p.source === 'woniugou') {
-              var inStockSku = skus.filter(function (s) { return s && s.productImageUrl && Number(s.inventory) > 0; })[0];
-              var anySku = skus.filter(function (s) { return s && s.productImageUrl; })[0];
-              skuImg = (inStockSku && inStockSku.productImageUrl) || (anySku && anySku.productImageUrl) || '';
-            }
-            var hasRealMain = Boolean(p.productImageUrl && !/placeholder\.png$/i.test(p.productImageUrl));
-            var mainImg = (hasRealMain ? p.productImageUrl : '') || skuImg || (p.carouselImages && p.carouselImages[0]) || (skus[0] && skus[0].productImageUrl) || '../image/placeholder.png';
-            var carImgs = [];
-            var pushCar = function (u) { if (u && carImgs.indexOf(u) < 0 && carImgs.length < 12) carImgs.push(u); };
-            if (p.source === 'woniugou') {
-              pushCar(mainImg);
-              (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
-              skus.forEach(function (s) { pushCar(s.productImageUrl); });
-              pushCar(p.productImageUrl);
-            } else {
-              (Array.isArray(p.carouselImages) ? p.carouselImages : []).forEach(pushCar);
-              if (!carImgs.length) pushCar(mainImg);
-            }
-            merged.push(Object.assign({}, p, {
-              productImageUrl: mainImg,
-              carouselImages: carImgs,
-              detailImages: Array.isArray(p.detailImages) ? p.detailImages : [],
-              productDetailsHtml: p.productDetailsHtml || '',
-              productAttributes: Array.isArray(p.productAttributes) ? p.productAttributes : [],
-              productSkus: skus
-            }));
-          }
+          merged.push(normalizeShopProduct(p, nativeShopById[p.id]));
         });
         window.GG_DATA.products = merged;
       }
+      window.GG_DATA.productsTotal = data.productsTotal != null ? Number(data.productsTotal) : (window.GG_DATA.products || []).length;
+      window.GG_DATA.productsPaginated = Boolean(data.productsPaginated);
     }
   }
 
@@ -407,8 +413,13 @@
     pullWoniugouProducts: function (ids, addToExt) {
       return req('POST', '/api/woniugou/products/pull', { ids: ids, addToExt: Boolean(addToExt) });
     },
+    startWoniugouSync: function (payload) { return req('POST', '/api/woniugou/sync/start', payload || {}); },
+    getWoniugouSyncStatus: function () { return req('GET', '/api/woniugou/sync/status'); },
+    cancelWoniugouSync: function () { return req('POST', '/api/woniugou/sync/cancel', {}); },
     getUpDownLogs: function (query) { return req('GET', '/api/woniugou/updown-logs', undefined, query); },
     // Admin domain data
+    listLocalProducts: function (query) { return req('GET', '/api/products', undefined, query); },
+    getLocalProduct: function (pid) { return req('GET', '/api/products/' + encodeURIComponent(pid)); },
     setExtLib: function (pid, inExtLib) {
       return req('PATCH', '/api/products/' + encodeURIComponent(pid) + '/ext', { inExtLib: Boolean(inExtLib) });
     },
@@ -429,10 +440,18 @@
     deleteModel: function (id) { return req('DELETE', '/api/models/' + encodeURIComponent(id)); },
     saveBundleCfg: function (cfg) { return req('PUT', '/api/bundle-config', cfg); },
     getSyncLogs: function () { return req('GET', '/api/sync-logs'); },
+    listAdminUsers: function () { return req('GET', '/api/admin/users'); },
+    createAdminUser: function (payload) { return req('POST', '/api/admin/users', payload); },
+    updateAdminUser: function (id, payload) { return req('PUT', '/api/admin/users/' + encodeURIComponent(id), payload); },
+    updateAdminUserPassword: function (id, payload) { return req('POST', '/api/admin/users/' + encodeURIComponent(id) + '/password', payload); },
+    kickAdminUser: function (id) { return req('POST', '/api/admin/users/' + encodeURIComponent(id) + '/kick', {}); },
+    deleteAdminUser: function (id) { return req('DELETE', '/api/admin/users/' + encodeURIComponent(id)); },
     getAdminOrders: function (limit) { return req('GET', '/api/admin/orders', undefined, { limit: limit || 100 }); },
     getAdminAnalytics: function () { return req('GET', '/api/admin/analytics'); },
     resetDemoData: function () { return req('POST', '/api/admin/reset', {}); },
     // Public Shop persistence
+    listShopProducts: function (query) { return req('GET', '/api/shop/products', undefined, query); },
+    getShopProduct: function (pid) { return req('GET', '/api/shop/products/' + encodeURIComponent(pid)); },
     getShopState: function () { return req('GET', '/api/shop/state'); },
     saveShopState: function (state) { return req('PUT', '/api/shop/state', state); },
     listShopOrders: function () { return req('GET', '/api/shop/orders'); },
@@ -441,6 +460,7 @@
       return req('POST', '/api/shop/events', { event: event, params: params || {} }).catch(function () {});
     },
     applyBootstrapToGlobals: applyBootstrapToGlobals,
+    normalizeShopProduct: normalizeShopProduct,
     renderAdminLogin: renderAdminLogin,
     renderShopBootSkeleton: renderShopBootSkeleton,
     renderAdminBootSkeleton: renderAdminBootSkeleton,

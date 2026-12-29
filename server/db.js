@@ -422,6 +422,18 @@ function initSchema(d) {
   ensureCol('paired_sets', 'ai_mode', "TEXT DEFAULT ''");
   ensureCol('paired_sets', 'ai_note', "TEXT DEFAULT ''");
   ensureCol('models', 'is_mock', 'INTEGER DEFAULT 1');
+  ensureCol('admin_users', 'display_name', "TEXT DEFAULT ''");
+  ensureCol('admin_users', 'status', "TEXT NOT NULL DEFAULT 'active'");
+  ensureCol('admin_users', 'remark', "TEXT DEFAULT ''");
+  ensureCol('admin_users', 'last_login_at', "TEXT DEFAULT ''");
+
+  d.exec(`
+    CREATE INDEX IF NOT EXISTS idx_products_source_id ON products(source, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_products_cat_path ON products(cat_l1, cat_l2, cat_l3);
+    CREATE INDEX IF NOT EXISTS idx_products_ext ON products(in_ext_lib);
+    CREATE INDEX IF NOT EXISTS idx_products_cat_id ON products(category_id);
+    CREATE INDEX IF NOT EXISTS idx_skus_product_id ON product_skus(product_id);
+  `);
 }
 
 function setSetting(d, key, val) {
@@ -585,6 +597,30 @@ function upsertProduct(p, opts = {}) {
   }
 }
 
+function upsertProductsBatch(products, opts = {}) {
+  const list = Array.isArray(products) ? products : [];
+  if (!list.length) return { savedIds: [], failed: [] };
+  const d = getDb();
+  const savedIds = [];
+  const failed = [];
+  d.exec('BEGIN');
+  try {
+    for (const p of list) {
+      try {
+        upsertProduct(p, opts);
+        savedIds.push(Number(p.id));
+      } catch (err) {
+        failed.push({ id: p && p.id, error: err && err.message ? err.message : String(err) });
+      }
+    }
+    d.exec('COMMIT');
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch (e) {}
+    throw err;
+  }
+  return { savedIds, failed };
+}
+
 function saveDictionaries(dicts) {
   const d = getDb();
   const ts = nowIso();
@@ -671,9 +707,9 @@ function seedIfEmpty(d) {
     const { salt, hash } = auth.hashPassword(initPass);
     const ts = nowIso();
     d.prepare(`
-      INSERT INTO admin_users (username, password_salt, password_hash, role, created_at, updated_at)
-      VALUES (?, ?, ?, 'admin', ?, ?)
-    `).run(initUser, salt, hash, ts, ts);
+      INSERT INTO admin_users (username, display_name, password_salt, password_hash, role, status, remark, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'admin', 'active', ?, ?, ?)
+    `).run(initUser, '超级管理员', salt, hash, '系统默认初始化账号', ts, ts);
   }
 
   const dictCount = d.prepare('SELECT COUNT(*) AS c FROM wn_dictionaries').get().c;
@@ -770,48 +806,72 @@ function seedIfEmpty(d) {
   }
 }
 
-function hydrateProductRow(row, skusByPid) {
-  const skus = (skusByPid[row.id] || []).map((s) => ({
-    id: s.id,
-    productId: s.product_id,
-    code: s.code,
-    barcode: s.barcode,
-    name: s.name,
-    productAttributeValueId1: s.attr_val_id_1,
-    productAttributeValueId2: s.attr_val_id_2,
-    productAttributeValueId3: s.attr_val_id_3 || null,
-    attrVal1: s.attr_val_1,
-    attrVal2: s.attr_val_2,
-    attrVal3: s.attr_val_3 || '',
-    price: s.price,
-    appPrice: s.app_price,
-    depletionPrice: s.depletion_price,
-    beforeDiscountPrice: s.before_discount_price,
-    purchasePrice: s.purchase_price,
-    avgPurchasePrice: s.avg_purchase_price,
-    purchasePriceRatio: s.purchase_price_ratio,
-    appPurchasePriceRatio: s.app_purchase_price_ratio,
-    inventory: s.inventory,
-    shopDelivery: Boolean(s.shop_delivery),
-    weight: s.weight != null ? Number(s.weight) : null,
-    sourceId: s.source_id,
-    sourceName: s.source_name,
-    sourceUrl: s.source_url,
-    productImageUrl: s.product_image_url
-  }));
+function hydrateProductRow(row, skusByPid, opts = {}) {
+  const light = Boolean(opts && opts.light);
+  const rawSkus = skusByPid[row.id] || [];
+  const skus = rawSkus.map((s) => (light
+    ? {
+        id: s.id,
+        productId: s.product_id,
+        code: s.code,
+        name: s.name,
+        productAttributeValueId1: s.attr_val_id_1,
+        productAttributeValueId2: s.attr_val_id_2,
+        productAttributeValueId3: s.attr_val_id_3 || null,
+        attrVal1: s.attr_val_1,
+        attrVal2: s.attr_val_2,
+        attrVal3: s.attr_val_3 || '',
+        price: s.price,
+        appPrice: s.app_price,
+        depletionPrice: s.depletion_price,
+        beforeDiscountPrice: s.before_discount_price,
+        purchasePrice: s.purchase_price,
+        inventory: s.inventory,
+        shopDelivery: Boolean(s.shop_delivery),
+        productImageUrl: s.product_image_url
+      }
+    : {
+        id: s.id,
+        productId: s.product_id,
+        code: s.code,
+        barcode: s.barcode,
+        name: s.name,
+        productAttributeValueId1: s.attr_val_id_1,
+        productAttributeValueId2: s.attr_val_id_2,
+        productAttributeValueId3: s.attr_val_id_3 || null,
+        attrVal1: s.attr_val_1,
+        attrVal2: s.attr_val_2,
+        attrVal3: s.attr_val_3 || '',
+        price: s.price,
+        appPrice: s.app_price,
+        depletionPrice: s.depletion_price,
+        beforeDiscountPrice: s.before_discount_price,
+        purchasePrice: s.purchase_price,
+        avgPurchasePrice: s.avg_purchase_price,
+        purchasePriceRatio: s.purchase_price_ratio,
+        appPurchasePriceRatio: s.app_purchase_price_ratio,
+        inventory: s.inventory,
+        shopDelivery: Boolean(s.shop_delivery),
+        weight: s.weight != null ? Number(s.weight) : null,
+        sourceId: s.source_id,
+        sourceName: s.source_name,
+        sourceUrl: s.source_url,
+        productImageUrl: s.product_image_url
+      }));
+  const carImgs = safeJsonParse(row.carousel_images_json, []);
   return {
     id: row.id,
     source: row.source,
     sourceMall: row.source === 'woniugou' ? '蜗牛购商城' : '',
     outerProductId: row.outer_product_id || '',
     productSn: row.product_sn || '',
-    remark: row.remark || '',
-    adTags: safeJsonParse(row.ad_tags_json, []),
+    remark: light ? '' : (row.remark || ''),
+    adTags: light ? [] : safeJsonParse(row.ad_tags_json, []),
     weight: row.weight != null ? Number(row.weight) : null,
     title: row.title,
-    originalTitle: row.original_title,
-    description: row.description,
-    keywords: row.keywords,
+    originalTitle: light ? '' : row.original_title,
+    description: light ? '' : row.description,
+    keywords: light ? '' : row.keywords,
     currency: row.currency,
     originalPrice: row.original_price,
     minPrice: row.min_price,
@@ -820,15 +880,15 @@ function hydrateProductRow(row, skusByPid) {
     tags: row.tags,
     flag: row.flag,
     gender: row.gender,
-    saleStrategy: row.sale_strategy,
-    scopeIds: row.scope_ids,
-    scopeAdGroupIds: row.scope_ad_group_ids,
-    saleChannel: row.sale_channel,
+    saleStrategy: light ? '' : row.sale_strategy,
+    scopeIds: light ? '' : row.scope_ids,
+    scopeAdGroupIds: light ? '' : row.scope_ad_group_ids,
+    saleChannel: light ? '' : row.sale_channel,
     specialFlag: row.special_flag,
     autoPurchaseStatus: row.auto_purchase_status,
     productType: row.product_type,
     isNew: Boolean(row.is_new),
-    pushAreas: row.push_areas,
+    pushAreas: light ? '' : row.push_areas,
     categoryId: row.category_id,
     categoryIds: safeJsonParse(row.category_ids_json, row.category_id != null ? [row.category_id] : []),
     categoryName: row.category_name,
@@ -837,41 +897,263 @@ function hydrateProductRow(row, skusByPid) {
     organize: row.organize,
     brand: row.brand,
     supplier: row.supplier,
-    sourceProductId: row.source_product_id,
-    sourceUrl: row.source_url,
+    sourceProductId: light ? '' : row.source_product_id,
+    sourceUrl: light ? '' : row.source_url,
     purchaseCurrency: row.purchase_currency,
     purchasePriceCny: row.purchase_price_cny,
     costTwd: row.cost_twd,
-    storehouseIds: row.storehouse_ids,
+    storehouseIds: light ? '' : row.storehouse_ids,
     storageTypeId: row.storage_type_id,
     isPrePurchased: Boolean(row.is_pre_purchased),
     isStockReserve: Boolean(row.is_stock_reserve),
-    paramRows: safeJsonParse(row.product_params_kv_json, []),
-    productDetailsHtml: row.product_details_html,
+    paramRows: light ? [] : safeJsonParse(row.product_params_kv_json, []),
+    productDetailsHtml: light ? '' : row.product_details_html,
     productImageUrl: row.product_image_url,
-    carouselImages: safeJsonParse(row.carousel_images_json, []),
-    detailImages: safeJsonParse(row.detail_images_json, []),
-    productVideos: safeJsonParse(row.product_videos_json, []),
+    carouselImages: light ? carImgs.slice(0, 2) : carImgs,
+    detailImages: light ? [] : safeJsonParse(row.detail_images_json, []),
+    productVideos: light ? [] : safeJsonParse(row.product_videos_json, []),
     productAttributes: safeJsonParse(row.product_attributes_json, []),
-    productSuppliers: safeJsonParse(row.product_suppliers_json, []),
+    productSuppliers: light ? [] : safeJsonParse(row.product_suppliers_json, []),
     productSkus: skus,
     inExtLib: Boolean(row.in_ext_lib),
     isMock: row.is_mock !== 0,
     pulledAt: row.pulled_at,
-    updatedAt: row.updated_at
+    updatedAt: row.updated_at,
+    _fullLoaded: !light
   };
 }
 
-function listAllProducts() {
+function loadSkusByProductIds(d, pids) {
+  const uniq = Array.from(new Set((pids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0)));
+  const byPid = {};
+  if (!uniq.length) return byPid;
+  for (let i = 0; i < uniq.length; i += 400) {
+    const chunk = uniq.slice(i, i + 400);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = d.prepare(`SELECT * FROM product_skus WHERE product_id IN (${placeholders}) ORDER BY id ASC`).all(...chunk);
+    for (const s of rows) {
+      if (!byPid[s.product_id]) byPid[s.product_id] = [];
+      byPid[s.product_id].push(s);
+    }
+  }
+  return byPid;
+}
+
+function listAllProducts(opts = {}) {
   const d = getDb();
-  const rows = d.prepare('SELECT * FROM products ORDER BY CASE WHEN source = \'woniugou\' THEN 0 ELSE 1 END, id DESC').all();
+  const rows = d.prepare("SELECT * FROM products ORDER BY CASE WHEN source = 'woniugou' THEN 0 ELSE 1 END, id DESC").all();
   const skuRows = d.prepare('SELECT * FROM product_skus ORDER BY id ASC').all();
   const byPid = {};
   for (const s of skuRows) {
     if (!byPid[s.product_id]) byPid[s.product_id] = [];
     byPid[s.product_id].push(s);
   }
-  return rows.map((r) => hydrateProductRow(r, byPid));
+  return rows.map((r) => hydrateProductRow(r, byPid, opts));
+}
+
+function getProductStats() {
+  const d = getDb();
+  const row = d.prepare(`
+    SELECT
+      COUNT(*) AS total,
+      SUM(CASE WHEN source = 'woniugou' THEN 1 ELSE 0 END) AS woniugou_count,
+      SUM(CASE WHEN source != 'woniugou' THEN 1 ELSE 0 END) AS native_count,
+      SUM(CASE WHEN in_ext_lib = 1 THEN 1 ELSE 0 END) AS ext_lib_count,
+      SUM(CASE WHEN is_mock != 0 THEN 1 ELSE 0 END) AS mock_count
+    FROM products
+  `).get();
+  return {
+    total: Number(row && row.total) || 0,
+    woniugouCount: Number(row && row.woniugou_count) || 0,
+    nativeCount: Number(row && row.native_count) || 0,
+    extLibCount: Number(row && row.ext_lib_count) || 0,
+    mockCount: Number(row && row.mock_count) || 0
+  };
+}
+
+function listProductCategories() {
+  const d = getDb();
+  const rows = d.prepare(`
+    SELECT DISTINCT cat_l1, cat_l2, cat_l3
+    FROM products
+    ORDER BY cat_l1 ASC, cat_l2 ASC, cat_l3 ASC
+  `).all();
+  return rows.map((r) => [r.cat_l1 || '其他', r.cat_l2 || '其他', r.cat_l3 || '其他']);
+}
+
+function listExtLibPids(limit = 0) {
+  const d = getDb();
+  const sql = limit > 0
+    ? "SELECT id FROM products WHERE in_ext_lib = 1 ORDER BY CASE WHEN source = 'woniugou' THEN 0 ELSE 1 END, id DESC LIMIT ?"
+    : "SELECT id FROM products WHERE in_ext_lib = 1 ORDER BY CASE WHEN source = 'woniugou' THEN 0 ELSE 1 END, id DESC";
+  const rows = limit > 0 ? d.prepare(sql).all(Number(limit)) : d.prepare(sql).all();
+  return rows.map((r) => Number(r.id));
+}
+
+function getPulledIdMap(ids) {
+  const uniq = Array.from(new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0)));
+  const out = {};
+  if (!uniq.length) return out;
+  const d = getDb();
+  for (let i = 0; i < uniq.length; i += 400) {
+    const chunk = uniq.slice(i, i + 400);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = d.prepare(`SELECT id, pulled_at FROM products WHERE id IN (${placeholders})`).all(...chunk);
+    for (const r of rows) {
+      out[Number(r.id)] = String(r.pulled_at || '已入库');
+    }
+  }
+  return out;
+}
+
+function getProductsByIds(ids, opts = {}) {
+  const uniq = Array.from(new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0)));
+  if (!uniq.length) return [];
+  const d = getDb();
+  const rows = [];
+  for (let i = 0; i < uniq.length; i += 400) {
+    const chunk = uniq.slice(i, i + 400);
+    const placeholders = chunk.map(() => '?').join(',');
+    const part = d.prepare(`SELECT * FROM products WHERE id IN (${placeholders})`).all(...chunk);
+    for (const r of part) rows.push(r);
+  }
+  const byPid = loadSkusByProductIds(d, rows.map((r) => r.id));
+  const map = new Map();
+  for (const r of rows) map.set(Number(r.id), hydrateProductRow(r, byPid, opts));
+  return uniq.map((id) => map.get(id)).filter(Boolean);
+}
+
+function getProductById(id) {
+  const pid = Number(id);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const list = getProductsByIds([pid], { light: false });
+  return list[0] || null;
+}
+
+const SHOP_SUB_KEYWORD_GROUPS = [
+  [/長袖t恤/, ['長袖', '长袖', '衛衣', '卫衣', '打底']],
+  [/短袖t恤|t恤/, ['T恤', 't恤', '短袖', 'tee', '上衣']],
+  [/洋裝/, ['洋裝', '洋装', '連衣裙', '连衣裙']],
+  [/套裝/, ['套裝', '套装', '兩件套', '两件套', '三件套']],
+  [/裙裝|褲裝/, ['裙', '褲', '裤']],
+  [/襯衫/, ['襯衫', '衬衫', '恤']],
+  [/外套/, ['外套', '夾克', '夹克', '西裝', '西装', '馬甲', '马甲', '背心', '風衣', '风衣', '羽絨', '羽绒', '衛衣', '卫衣']],
+  [/涼|拖鞋/, ['涼鞋', '凉鞋', '拖鞋']],
+  [/單鞋|豆豆鞋|皮鞋/, ['單鞋', '单鞋', '皮鞋', '樂福', '豆豆']],
+  [/高跟|雨鞋/, ['高跟', '雨鞋']],
+  [/戶外鞋|靴子/, ['戶外', '户外', '工裝', '工装', '靴', '高幫', '高帮']],
+  [/休閒鞋|運動鞋/, ['休閒鞋', '休闲鞋', '運動鞋', '运动鞋', '小白鞋', '飛織', '飞织', '厚底', '板鞋', '慢跑', '球鞋']],
+  [/斜背包|胸包|腰包/, ['斜背', '斜跨', '斜挎', '胸包', '腰包', '月牙包', '休閒包', '休闲包']],
+  [/側肩包|媽媽包/, ['單肩', '单肩', '側肩', '侧肩', '托特', '手提', '媽媽包', '女包']],
+  [/後背包|后背包/, ['後背', '后背', '雙肩', '双肩', '背包']],
+  [/手拿|收納包/, ['手拿', '收納', '收纳', '零錢', '卡包']]
+];
+
+function buildLikeOrClause(cols, keywords, bindParams) {
+  const parts = [];
+  for (const kw of keywords) {
+    const pat = `%${kw}%`;
+    for (const col of cols) {
+      parts.push(`${col} LIKE ?`);
+      bindParams.push(pat);
+    }
+  }
+  return parts.length ? `(${parts.join(' OR ')})` : '1=1';
+}
+
+function queryProducts(params = {}) {
+  const d = getDb();
+  const page = Math.max(1, Math.floor(Number(params.page) || 1));
+  const pageSize = Math.max(1, Math.min(200, Math.floor(Number(params.pageSize) || 24)));
+  const light = params.light !== false;
+  const where = [];
+  const bind = [];
+
+  if (params.source === 'woniugou' || params.source === 'snail') {
+    where.push("source = 'woniugou'");
+  } else if (params.source === 'native') {
+    where.push("source != 'woniugou'");
+  }
+  if (params.cat1 && params.cat1 !== 'all') {
+    where.push('cat_l1 = ?');
+    bind.push(String(params.cat1));
+  }
+  if (params.cat2 && params.cat2 !== 'all') {
+    where.push('cat_l2 = ?');
+    bind.push(String(params.cat2));
+  }
+  if (params.cat3 && params.cat3 !== 'all') {
+    where.push('cat_l3 = ?');
+    bind.push(String(params.cat3));
+  }
+  if (params.inExtLib === true || params.inExtLib === 1 || params.inExtLib === '1' || params.inExtLib === 'true') {
+    where.push('in_ext_lib = 1');
+  }
+
+  const navId = Number(params.shopNavId || 0);
+  if (navId && navId !== 2509 && navId !== 2510) {
+    const textCols = ['cat_l1', 'cat_l2', 'cat_l3', 'organize', 'title'];
+    if (navId === 2511 || navId === 2569) {
+      where.push(buildLikeOrClause(textCols, ['服', '衣', '外套', '夾克', '夹克', '馬甲', '马甲', '褲', '裤', '裙', 'T恤', '西裝', '西装', '襯衫', '衬衫', '衛衣', '卫衣', '毛衣', '針織', '针织', '羽絨', '羽绒', '風衣', '风衣', '背心', '上衣'], bind));
+    } else if (navId === 2537 || navId === 2748) {
+      where.push(buildLikeOrClause(textCols, ['鞋', '靴', '拖'], bind));
+    } else if (navId === 2552 || navId === 2757) {
+      where.push(buildLikeOrClause(textCols, ['包', '袋'], bind));
+    }
+    const isFemaleNav = navId === 2511 || navId === 2537 || navId === 2552;
+    const isMaleNav = navId === 2569 || navId === 2748 || navId === 2757;
+    if (isFemaleNav) {
+      where.push("(gender != 1 AND cat_l2 NOT LIKE '%男%' AND title NOT LIKE '%男士%' AND title NOT LIKE '%男裝%' AND title NOT LIKE '%男鞋%' AND title NOT LIKE '%男包%')");
+    } else if (isMaleNav) {
+      where.push("(gender = 1 OR cat_l2 LIKE '%男%' OR title LIKE '%男%' OR title LIKE '%情侶%' OR title LIKE '%情侣%' OR title LIKE '%男女%')");
+    }
+  }
+
+  const subName = String(params.shopSubName || '').trim();
+  if (subName && subName !== '全部商品') {
+    const subCols = ['cat_l1', 'cat_l2', 'cat_l3', 'title', 'tags'];
+    let matchedKws = null;
+    for (const [re, kws] of SHOP_SUB_KEYWORD_GROUPS) {
+      if (re.test(subName.toLowerCase())) { matchedKws = kws; break; }
+    }
+    if (!matchedKws) {
+      matchedKws = subName.split(/[\/\s]+/).filter(Boolean);
+    }
+    if (matchedKws && matchedKws.length) {
+      where.push(buildLikeOrClause(subCols, matchedKws, bind));
+    }
+  }
+
+  const kw = String(params.kw || '').trim();
+  if (kw) {
+    if (/^[\d,\s，;；]+$/.test(kw)) {
+      const idTokens = kw.split(/[\s,，;；]+/).map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0).slice(0, 200);
+      if (idTokens.length) {
+        where.push(`id IN (${idTokens.map(() => '?').join(',')})`);
+        bind.push(...idTokens);
+      }
+    } else {
+      const pat = `%${kw}%`;
+      where.push('(CAST(id AS TEXT) LIKE ? OR title LIKE ? OR outer_product_id LIKE ? OR product_sn LIKE ? OR brand LIKE ? OR organize LIKE ? OR supplier LIKE ? OR cat_l1 LIKE ? OR cat_l2 LIKE ? OR cat_l3 LIKE ? OR keywords LIKE ?)');
+      bind.push(pat, pat, pat, pat, pat, pat, pat, pat, pat, pat, pat);
+    }
+  }
+
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const total = Number(d.prepare(`SELECT COUNT(*) AS c FROM products ${whereSql}`).get(...bind).c) || 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const offset = (safePage - 1) * pageSize;
+
+  const rows = d.prepare(`
+    SELECT * FROM products
+    ${whereSql}
+    ORDER BY CASE WHEN source = 'woniugou' THEN 0 ELSE 1 END, id DESC
+    LIMIT ? OFFSET ?
+  `).all(...bind, pageSize, offset);
+  const byPid = loadSkusByProductIds(d, rows.map((r) => r.id));
+  const items = rows.map((r) => hydrateProductRow(r, byPid, { light }));
+  return { items, total, page: safePage, pageSize, totalPages };
 }
 
 function setProductExtLib(pid, inExt) {
@@ -1402,14 +1684,50 @@ function saveBundleCfgAndPublish(cfg, fromListId) {
   return getBundleCfg();
 }
 
+const ADMIN_ROLES = new Set(['admin', 'operator', 'viewer']);
+const ADMIN_STATUSES = new Set(['active', 'disabled']);
+const ADMIN_USERNAME_RE = /^[a-zA-Z0-9._-]{3,32}$/;
+
+function formatAdminUserRow(row, activeSessions = 0) {
+  if (!row) return null;
+  const role = ADMIN_ROLES.has(row.role) ? row.role : 'admin';
+  const status = ADMIN_STATUSES.has(row.status) ? row.status : 'active';
+  return {
+    id: Number(row.id),
+    username: String(row.username || ''),
+    displayName: String(row.display_name || '').trim() || (role === 'admin' ? '超级管理员' : String(row.username || '')),
+    role,
+    status,
+    remark: String(row.remark || ''),
+    lastLoginAt: String(row.last_login_at || ''),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+    activeSessions: Number(activeSessions || 0)
+  };
+}
+
 function verifyAdminCredentials(username, password) {
   const d = getDb();
   const uname = String(username || '').trim();
   if (!uname || !password) return null;
-  const user = d.prepare('SELECT id, username, password_salt, password_hash, role FROM admin_users WHERE username = ?').get(uname);
+  const user = d.prepare(`
+    SELECT id, username, display_name, password_salt, password_hash, role, status
+    FROM admin_users WHERE username = ?
+  `).get(uname);
   if (!user) return null;
   if (!auth.verifyPasswordHash(password, user.password_salt, user.password_hash)) return null;
-  return { id: user.id, username: user.username, role: user.role };
+  if (String(user.status || 'active') !== 'active') {
+    return { disabled: true, id: Number(user.id), username: user.username };
+  }
+  const ts = nowIso();
+  d.prepare('UPDATE admin_users SET last_login_at = ? WHERE id = ?').run(ts, user.id);
+  return {
+    id: Number(user.id),
+    username: user.username,
+    displayName: String(user.display_name || '').trim() || (user.role === 'admin' ? '超级管理员' : user.username),
+    role: ADMIN_ROLES.has(user.role) ? user.role : 'admin',
+    status: 'active'
+  };
 }
 
 function pruneExpiredSessions() {
@@ -1431,20 +1749,213 @@ function createAdminSession(user, ttlHours) {
 
 function getAdminSession(rawToken) {
   if (!rawToken) return null;
+  const d = getDb();
   const tokenHash = auth.hashSessionToken(rawToken);
-  const row = getDb().prepare('SELECT token_hash, user_id, username, expires_at FROM admin_sessions WHERE token_hash = ?').get(tokenHash);
+  const row = d.prepare(`
+    SELECT s.token_hash, s.user_id, u.username, u.display_name, u.role, u.status, s.expires_at
+    FROM admin_sessions s
+    JOIN admin_users u ON u.id = s.user_id
+    WHERE s.token_hash = ?
+  `).get(tokenHash);
   if (!row) return null;
-  if (row.expires_at <= Date.now()) {
-    getDb().prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(tokenHash);
+  if (row.expires_at <= Date.now() || String(row.status || 'active') !== 'active') {
+    d.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(tokenHash);
     return null;
   }
-  return { userId: row.user_id, username: row.username, expiresAt: row.expires_at };
+  const role = ADMIN_ROLES.has(row.role) ? row.role : 'admin';
+  return {
+    userId: Number(row.user_id),
+    username: row.username,
+    displayName: String(row.display_name || '').trim() || (role === 'admin' ? '超级管理员' : row.username),
+    role,
+    status: 'active',
+    expiresAt: row.expires_at,
+    tokenHash: row.token_hash
+  };
 }
 
 function deleteAdminSession(rawToken) {
   if (!rawToken) return;
   const tokenHash = auth.hashSessionToken(rawToken);
   getDb().prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(tokenHash);
+}
+
+function countActiveAdmins(d, excludeId) {
+  if (excludeId != null) {
+    return d.prepare("SELECT COUNT(*) AS c FROM admin_users WHERE role = 'admin' AND status = 'active' AND id != ?").get(Number(excludeId)).c;
+  }
+  return d.prepare("SELECT COUNT(*) AS c FROM admin_users WHERE role = 'admin' AND status = 'active'").get().c;
+}
+
+function listAdminUsers() {
+  const d = getDb();
+  pruneExpiredSessions();
+  const rows = d.prepare(`
+    SELECT u.id, u.username, u.display_name, u.role, u.status, u.remark, u.last_login_at, u.created_at, u.updated_at,
+           (SELECT COUNT(*) FROM admin_sessions s WHERE s.user_id = u.id) AS active_sessions
+    FROM admin_users u
+    ORDER BY CASE WHEN u.role = 'admin' THEN 0 WHEN u.role = 'operator' THEN 1 ELSE 2 END, u.id ASC
+  `).all();
+  return rows.map((r) => formatAdminUserRow(r, r.active_sessions));
+}
+
+function getAdminUserById(id) {
+  const uid = Number(id);
+  if (!Number.isInteger(uid) || uid <= 0) return null;
+  const d = getDb();
+  pruneExpiredSessions();
+  const row = d.prepare(`
+    SELECT u.id, u.username, u.display_name, u.role, u.status, u.remark, u.last_login_at, u.created_at, u.updated_at,
+           (SELECT COUNT(*) FROM admin_sessions s WHERE s.user_id = u.id) AS active_sessions
+    FROM admin_users u
+    WHERE u.id = ?
+  `).get(uid);
+  return row ? formatAdminUserRow(row, row.active_sessions) : null;
+}
+
+function createAdminUser(payload = {}) {
+  const d = getDb();
+  const username = String(payload.username || '').trim();
+  const password = String(payload.password || '');
+  const displayName = String(payload.displayName || '').trim().slice(0, 40);
+  const role = ADMIN_ROLES.has(payload.role) ? payload.role : 'operator';
+  const status = ADMIN_STATUSES.has(payload.status) ? payload.status : 'active';
+  const remark = String(payload.remark || '').trim().slice(0, 160);
+
+  if (!ADMIN_USERNAME_RE.test(username)) {
+    const err = new Error('用户名需为 3~32 位字母、数字或 . _ - 字符');
+    err.status = 400;
+    throw err;
+  }
+  if (password.length < 6 || password.length > 128) {
+    const err = new Error('登录密码长度需为 6~128 位');
+    err.status = 400;
+    throw err;
+  }
+  const dup = d.prepare('SELECT id FROM admin_users WHERE LOWER(username) = LOWER(?)').get(username);
+  if (dup) {
+    const err = new Error(`用户名「${username}」已存在`);
+    err.status = 409;
+    throw err;
+  }
+
+  const { salt, hash } = auth.hashPassword(password);
+  const ts = nowIso();
+  const info = d.prepare(`
+    INSERT INTO admin_users (username, display_name, password_salt, password_hash, role, status, remark, last_login_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+  `).run(username, displayName || username, salt, hash, role, status, remark, ts, ts);
+  return getAdminUserById(Number(info.lastInsertRowid));
+}
+
+function updateAdminUser(id, payload = {}, actorUserId = null) {
+  const uid = Number(id);
+  const d = getDb();
+  const cur = d.prepare('SELECT id, username, display_name, role, status, remark FROM admin_users WHERE id = ?').get(uid);
+  if (!cur) {
+    const err = new Error('用户不存在');
+    err.status = 404;
+    throw err;
+  }
+  const nextDisplayName = payload.displayName !== undefined
+    ? String(payload.displayName || '').trim().slice(0, 40)
+    : String(cur.display_name || '');
+  const nextRole = payload.role !== undefined
+    ? (ADMIN_ROLES.has(payload.role) ? payload.role : cur.role)
+    : cur.role;
+  const nextStatus = payload.status !== undefined
+    ? (ADMIN_STATUSES.has(payload.status) ? payload.status : cur.status)
+    : cur.status;
+  const nextRemark = payload.remark !== undefined
+    ? String(payload.remark || '').trim().slice(0, 160)
+    : String(cur.remark || '');
+
+  if (actorUserId != null && uid === Number(actorUserId) && nextStatus !== 'active') {
+    const err = new Error('不能禁用当前登录账号');
+    err.status = 400;
+    throw err;
+  }
+  if (cur.role === 'admin' && cur.status === 'active' && (nextRole !== 'admin' || nextStatus !== 'active')) {
+    if (countActiveAdmins(d, uid) < 1) {
+      const err = new Error('系统至少需保留 1 个启用状态的超级管理员账号');
+      err.status = 400;
+      throw err;
+    }
+  }
+
+  const ts = nowIso();
+  d.prepare(`
+    UPDATE admin_users
+    SET display_name = ?, role = ?, status = ?, remark = ?, updated_at = ?
+    WHERE id = ?
+  `).run(nextDisplayName || cur.username, nextRole, nextStatus, nextRemark, ts, uid);
+
+  if (nextStatus !== 'active') {
+    d.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(uid);
+  }
+  return getAdminUserById(uid);
+}
+
+function updateAdminPassword(id, { newPassword, currentPassword, requireCurrent = false, keepTokenHash = '' } = {}) {
+  const uid = Number(id);
+  const d = getDb();
+  const cur = d.prepare('SELECT id, username, password_salt, password_hash FROM admin_users WHERE id = ?').get(uid);
+  if (!cur) {
+    const err = new Error('用户不存在');
+    err.status = 404;
+    throw err;
+  }
+  const pwd = String(newPassword || '');
+  if (pwd.length < 6 || pwd.length > 128) {
+    const err = new Error('新密码长度需为 6~128 位');
+    err.status = 400;
+    throw err;
+  }
+  if (requireCurrent) {
+    if (!currentPassword || !auth.verifyPasswordHash(currentPassword, cur.password_salt, cur.password_hash)) {
+      const err = new Error('当前密码验证失败');
+      err.status = 400;
+      throw err;
+    }
+  }
+  const { salt, hash } = auth.hashPassword(pwd);
+  const ts = nowIso();
+  d.prepare('UPDATE admin_users SET password_salt = ?, password_hash = ?, updated_at = ? WHERE id = ?').run(salt, hash, ts, uid);
+  const revoked = revokeAdminUserSessions(uid, keepTokenHash);
+  return { ok: true, id: uid, username: cur.username, revokedSessions: revoked };
+}
+
+function revokeAdminUserSessions(id, keepTokenHash = '') {
+  const uid = Number(id);
+  const d = getDb();
+  if (keepTokenHash) {
+    return Number(d.prepare('DELETE FROM admin_sessions WHERE user_id = ? AND token_hash != ?').run(uid, keepTokenHash).changes || 0);
+  }
+  return Number(d.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(uid).changes || 0);
+}
+
+function deleteAdminUser(id, actorUserId = null) {
+  const uid = Number(id);
+  const d = getDb();
+  const cur = d.prepare('SELECT id, username, role, status FROM admin_users WHERE id = ?').get(uid);
+  if (!cur) {
+    const err = new Error('用户不存在');
+    err.status = 404;
+    throw err;
+  }
+  if (actorUserId != null && uid === Number(actorUserId)) {
+    const err = new Error('不能删除当前登录账号');
+    err.status = 400;
+    throw err;
+  }
+  if (cur.role === 'admin' && cur.status === 'active' && countActiveAdmins(d, uid) < 1) {
+    const err = new Error('系统至少需保留 1 个启用状态的超级管理员账号');
+    err.status = 400;
+    throw err;
+  }
+  d.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(uid);
+  d.prepare('DELETE FROM admin_users WHERE id = ?').run(uid);
+  return { id: uid, username: cur.username };
 }
 
 function getFreightRules() {
@@ -1804,7 +2315,15 @@ module.exports = {
   nowIso,
   nowShort,
   upsertProduct,
+  upsertProductsBatch,
   listAllProducts,
+  getProductStats,
+  listProductCategories,
+  listExtLibPids,
+  getPulledIdMap,
+  getProductsByIds,
+  getProductById,
+  queryProducts,
   setProductExtLib,
   deleteProduct,
   saveDictionaries,
@@ -1834,6 +2353,13 @@ module.exports = {
   createAdminSession,
   getAdminSession,
   deleteAdminSession,
+  listAdminUsers,
+  getAdminUserById,
+  createAdminUser,
+  updateAdminUser,
+  updateAdminPassword,
+  revokeAdminUserSessions,
+  deleteAdminUser,
   getFreightRules,
   getShopState,
   saveShopState,
