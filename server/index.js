@@ -556,6 +556,7 @@ async function handleApi(req, res, urlObj) {
     /* ---------- 公开健康检查与鉴权接口 ---------- */
     if (method === 'GET' && pathname === '/api/health') {
       const cfg = db.getWoniugouConfig(false);
+      const stats = db.getProductStats();
       return sendJson(res, 200, {
         ok: true,
         mode: cfg.mode,
@@ -563,7 +564,10 @@ async function handleApi(req, res, urlObj) {
         hasCredentials: cfg.hasToken,
         appKey: cfg.appKey || '',
         apiBase: cfg.apiBase,
-        productCount: db.listAllProducts().length,
+        productCount: stats.total,
+        pairedSetCount: stats.pairedSetCount,
+        legacyCount: stats.legacyCount,
+        legacyCleanup: db.getLegacyCleanupSummary(),
         serverTime: db.nowIso()
       });
     }
@@ -1528,6 +1532,40 @@ async function handleApi(req, res, urlObj) {
       });
     }
 
+    if (method === 'POST' && pathname === '/api/products/bulk-delete') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权删除商品或搭配数据' });
+      }
+      const body = await readBody(req);
+      const mode = String((body && body.mode) || (Array.isArray(body && body.ids) ? 'ids' : '')).trim();
+      if (!['ids', 'legacy', 'native', 'all'].includes(mode)) {
+        return sendJson(res, 400, { ok: false, error: '无效的批量删除模式（支持 ids / legacy / native / all）' });
+      }
+      if (mode === 'all' && adminSession.role && adminSession.role !== 'admin') {
+        return sendJson(res, 403, { ok: false, error: '仅超级管理员可执行全量清空操作' });
+      }
+      const ids = mode === 'ids'
+        ? (Array.isArray(body && body.ids) ? body.ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0)
+        : [];
+      if (mode === 'ids' && !ids.length) {
+        return sendJson(res, 400, { ok: false, error: '请先选择至少 1 款需要删除的商品' });
+      }
+      const delRes = db.deleteProductsCascade({
+        mode,
+        ids,
+        purgeOrphanPairedSets: mode === 'legacy' || mode === 'all'
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        ...delRes,
+        stats: db.getProductStats(),
+        categories: db.listProductCategories(),
+        extLibPids: db.listExtLibPids(500),
+        pairedSets: db.listPairedSets(),
+        bundleCfg: db.getBundleCfg()
+      });
+    }
+
     const extMatch = pathname.match(/^\/api\/products\/(\d+)\/ext$/);
     if (method === 'PATCH' && extMatch) {
       const body = await readBody(req);
@@ -1543,8 +1581,19 @@ async function handleApi(req, res, urlObj) {
         return sendJson(res, 200, { ok: true, product: prod });
       }
       if (method === 'DELETE') {
-        db.deleteProduct(singleProdMatch[1]);
-        return sendJson(res, 200, { ok: true, stats: db.getProductStats() });
+        if (adminSession.role === 'viewer') {
+          return sendJson(res, 403, { ok: false, error: '只读账号无权删除商品或搭配数据' });
+        }
+        const delRes = db.deleteProduct(singleProdMatch[1]);
+        return sendJson(res, 200, {
+          ok: true,
+          ...delRes,
+          stats: db.getProductStats(),
+          categories: db.listProductCategories(),
+          extLibPids: db.listExtLibPids(500),
+          pairedSets: db.listPairedSets(),
+          bundleCfg: db.getBundleCfg()
+        });
       }
     }
 

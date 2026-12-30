@@ -424,6 +424,7 @@
       return req('PATCH', '/api/products/' + encodeURIComponent(pid) + '/ext', { inExtLib: Boolean(inExtLib) });
     },
     deleteProduct: function (pid) { return req('DELETE', '/api/products/' + encodeURIComponent(pid)); },
+    bulkDeleteProducts: function (payload) { return req('POST', '/api/products/bulk-delete', payload || {}); },
     savePairedSet: function (rec, isUpdate) {
       return isUpdate
         ? req('PUT', '/api/paired-sets/' + encodeURIComponent(rec.id), rec)
