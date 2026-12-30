@@ -2838,7 +2838,7 @@ async function batchPairProducts({
   const useLiveModelLook = hasRelayAuth && genImages.includes('model') && Boolean(aiConfig.scenes && aiConfig.scenes.img_model_look && aiConfig.scenes.img_model_look.enabled);
 
   const allowMale = hasEnabledMaleModel(models);
-  const scopeLabelZh = scope === 'all' ? '全库候选池' : (scope === 'extended' ? '扩展搭配库' : '当前列表');
+  const scopeLabelZh = scope === 'list' ? '当前列表' : '全库候选池';
 
   // Build effective candidate pool across the ENTIRE selected scope (no arbitrary 160/30 truncation!)
   let baseRawPool;
@@ -2849,8 +2849,6 @@ async function batchPairProducts({
     const legacyById = new Map(legacyAll.map((p) => [Number(p.id), p]));
     if (scope === 'list' && Array.isArray(listPids) && listPids.length) {
       baseRawPool = listPids.map((id) => legacyById.get(Number(id))).filter(Boolean);
-    } else if (scope === 'extended' && Array.isArray(extLibPids) && extLibPids.length) {
-      baseRawPool = extLibPids.map((id) => legacyById.get(Number(id))).filter(Boolean);
     } else {
       baseRawPool = legacyAll;
     }

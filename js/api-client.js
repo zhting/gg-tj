@@ -438,6 +438,7 @@
     },
     deleteProduct: function (pid) { return req('DELETE', '/api/products/' + encodeURIComponent(pid)); },
     bulkDeleteProducts: function (payload) { return req('POST', '/api/products/bulk-delete', payload || {}); },
+    listPairedSets: function () { return req('GET', '/api/paired-sets'); },
     savePairedSet: function (rec, isUpdate) {
       return isUpdate
         ? req('PUT', '/api/paired-sets/' + encodeURIComponent(rec.id), rec)
