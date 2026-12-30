@@ -1368,9 +1368,28 @@
     return [];
   }
 
+  function seasonCompatSimple(s1, s2) {
+    if (!s1 || !s2 || s1 === 'all_season' || s2 === 'all_season') return true;
+    return !((s1 === 'summer' && s2 === 'winter') || (s1 === 'winter' && s2 === 'summer'));
+  }
+
+  function wearSlotCompatSimple(mainSlot, candSlot) {
+    if (!mainSlot || !candSlot || mainSlot === 'other' || candSlot === 'other') return true;
+    if (candSlot === 'non_wearable') return false;
+    if (mainSlot === 'onepiece' && (candSlot === 'onepiece' || candSlot === 'bottom')) return false;
+    if (mainSlot === 'bottom' && (candSlot === 'bottom' || candSlot === 'onepiece')) return false;
+    if (mainSlot === 'shoes' && candSlot === 'shoes') return false;
+    if (mainSlot === 'bag' && candSlot === 'bag') return false;
+    if (mainSlot === 'outerwear' && candSlot === 'outerwear') return false;
+    if (mainSlot === 'top_inner' && candSlot === 'top_inner') return false;
+    return true;
+  }
+
   function buildDynamicSlots(line, mp, F) {
     var mainCat = catOf(line.pid) || '服裝';
     var mainGender = detectGenderSimple(mp);
+    var mainSlot = (mp && mp.wearSlot) || '';
+    var mainSeason = (mp && mp.season) || 'all_season';
     var baseSlots = (F && Array.isArray(F.slots)) ? F.slots : [];
     var prefByCat = { '服裝': [], '運動鞋': [], '包袋': [249878, 249453] };
     baseSlots.forEach(function (s) {
@@ -1381,21 +1400,34 @@
       });
     });
 
+    function filterByCompat(rawIds) {
+      var genderOk = rawIds.filter(function (id) { return genderCompatible(mainGender, detectGenderSimple(PM[id])); });
+      var base = genderOk.length ? genderOk : rawIds;
+      var fullOk = base.filter(function (id) {
+        var cp = PM[id];
+        return cp && wearSlotCompatSimple(mainSlot, cp.wearSlot || '') && seasonCompatSimple(mainSeason, cp.season || 'all_season');
+      });
+      return fullOk.length ? fullOk : base;
+    }
+
     function poolForCat(targetCat) {
       var rawIds = (prefByCat[targetCat] || []).slice();
       (D.products || []).forEach(function (p) {
         if (catOf(p.id) === targetCat && rawIds.indexOf(p.id) < 0) rawIds.push(p.id);
       });
       rawIds = rawIds.filter(function (id) { return id !== line.pid && !!PM[id]; });
-      var compat = rawIds.filter(function (id) { return genderCompatible(mainGender, detectGenderSimple(PM[id])); });
-      return compat.length ? compat : rawIds;
+      return filterByCompat(rawIds);
     }
 
     var apparelPool = poolForCat('服裝');
     var shoePool = poolForCat('運動鞋');
     var bagPool = poolForCat('包袋');
 
-    var slotApparel = apparelPool.length ? { name: mainCat === '服裝' ? '外套/上裝' : '服裝', cat: '服裝', pool: apparelPool } : null;
+    var apparelSlotName = mainSlot === 'top_inner' ? '下裝/外套'
+      : (mainSlot === 'bottom' ? '上衣/外套'
+      : (mainSlot === 'onepiece' ? '外套/開衫'
+      : (mainCat === '服裝' ? '外套/上裝' : '服裝')));
+    var slotApparel = apparelPool.length ? { name: apparelSlotName, cat: '服裝', pool: apparelPool } : null;
     var slotShoe = shoePool.length ? { name: '運動鞋', cat: '運動鞋', pool: shoePool } : null;
     var slotBag = bagPool.length ? { name: '包袋', cat: '包袋', pool: bagPool } : null;
 

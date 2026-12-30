@@ -8,6 +8,7 @@ const { DatabaseSync } = require('node:sqlite');
 const woniugou = require('./woniugou');
 const auth = require('./auth');
 const ai = require('./ai');
+const outfitEngine = require('./outfit-engine');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DEFAULT_DB_PATH = path.resolve(ROOT_DIR, process.env.DB_PATH || 'data/ggtj.db');
@@ -287,7 +288,260 @@ function recomputeProductGendersOnce(d) {
   }
 }
 
-function getDb() {
+const STYLE_PROFILE_MIGRATION_KEY = `migration_style_profiles_v${outfitEngine.CURRENT_PROFILE_VERSION}`;
+
+function rebuildAllProductStyleProfiles(dArg, opts = {}) {
+  const d = dArg || getDb();
+  const onlyMissing = Boolean(opts.onlyMissing);
+  const whereSql = onlyMissing
+    ? 'WHERE coalesce(profile_version, 0) < ? OR coalesce(wear_slot, \'\') = \'\''
+    : '';
+  const rows = onlyMissing
+    ? d.prepare(`
+        SELECT id, title, original_title, description, keywords, tags,
+               cat_l1, cat_l2, cat_l3, organize, category_name, category_names_json,
+               min_price, max_price, original_price, product_params_kv_json, product_attributes_json
+        FROM products ${whereSql}
+      `).all(outfitEngine.CURRENT_PROFILE_VERSION)
+    : d.prepare(`
+        SELECT id, title, original_title, description, keywords, tags,
+               cat_l1, cat_l2, cat_l3, organize, category_name, category_names_json,
+               min_price, max_price, original_price, product_params_kv_json, product_attributes_json
+        FROM products
+      `).all();
+
+  if (!rows.length) {
+    return { scannedCount: 0, updatedCount: 0, slotCounts: {}, seasonCounts: {} };
+  }
+
+  // Aggregate SKU stock and first in-stock color in one fast SQL query
+  const stockRows = d.prepare(`
+    SELECT product_id,
+           SUM(CASE WHEN inventory > 0 THEN inventory ELSE 0 END) AS total_stock,
+           MAX(CASE WHEN inventory > 0 AND coalesce(attr_val_1, '') != '' THEN attr_val_1 ELSE '' END) AS in_stock_color,
+           MAX(CASE WHEN coalesce(attr_val_1, '') != '' THEN attr_val_1 ELSE '' END) AS any_color
+    FROM product_skus
+    GROUP BY product_id
+  `).all();
+  const stockByPid = new Map();
+  for (const sr of stockRows) {
+    stockByPid.set(Number(sr.product_id), {
+      totalStock: Number(sr.total_stock) || 0,
+      colorHint: sr.in_stock_color || sr.any_color || ''
+    });
+  }
+
+  const upd = d.prepare(`
+    UPDATE products
+    SET wear_slot = ?, season = ?, style_tags_json = ?, pattern = ?, fit_type = ?,
+        primary_color = ?, price_tier = ?, is_basic = ?, total_stock = ?, profile_version = ?
+    WHERE id = ?
+  `);
+
+  const slotCounts = {};
+  const seasonCounts = {};
+  let updatedCount = 0;
+
+  d.exec('BEGIN');
+  try {
+    for (const r of rows) {
+      const pid = Number(r.id);
+      const skuInfo = stockByPid.get(pid) || { totalStock: 0, colorHint: '' };
+      const prodObj = {
+        id: pid,
+        title: r.title,
+        originalTitle: r.original_title,
+        description: r.description,
+        keywords: r.keywords,
+        tags: r.tags,
+        catPath: [r.cat_l1, r.cat_l2, r.cat_l3],
+        organize: r.organize,
+        categoryName: r.category_name,
+        categoryNames: safeJsonParse(r.category_names_json, []),
+        minPrice: r.min_price,
+        maxPrice: r.max_price,
+        originalPrice: r.original_price,
+        paramRows: safeJsonParse(r.product_params_kv_json, []),
+        productAttributes: safeJsonParse(r.product_attributes_json, []),
+        totalStock: skuInfo.totalStock
+      };
+      const prof = outfitEngine.extractStyleProfile(prodObj);
+      const primaryColor = prof.primaryColor || outfitEngine.normalizeColorFamily(skuInfo.colorHint) || '';
+      upd.run(
+        prof.wearSlot,
+        prof.season,
+        JSON.stringify(prof.styleTags || []),
+        prof.pattern,
+        prof.fitType,
+        primaryColor,
+        prof.priceTier,
+        prof.isBasic ? 1 : 0,
+        skuInfo.totalStock,
+        outfitEngine.CURRENT_PROFILE_VERSION,
+        pid
+      );
+      slotCounts[prof.wearSlot] = (slotCounts[prof.wearSlot] || 0) + 1;
+      seasonCounts[prof.season] = (seasonCounts[prof.season] || 0) + 1;
+      updatedCount++;
+    }
+    d.exec('COMMIT');
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch (e) {}
+    throw err;
+  }
+
+  return { scannedCount: rows.length, updatedCount, slotCounts, seasonCounts };
+}
+
+function backfillProductStyleProfilesOnce(dArg) {
+  const d = dArg || getDb();
+  if (getSetting(d, STYLE_PROFILE_MIGRATION_KEY, '')) return null;
+  const summary = rebuildAllProductStyleProfiles(d, { onlyMissing: false });
+  const payload = Object.assign({ ranAt: nowIso() }, summary);
+  setSetting(d, STYLE_PROFILE_MIGRATION_KEY, JSON.stringify(payload));
+  if (summary.updatedCount > 0) {
+    d.prepare(`
+      INSERT INTO sync_logs (action, mode, target, count, status, detail, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      '构建穿搭画像',
+      'local',
+      `全库 ${summary.scannedCount} 款`,
+      summary.updatedCount,
+      'ok',
+      `自动迁移：已为 ${summary.updatedCount} 款商品建立部位槽位/季节/风格/色系画像与库存缓存`,
+      nowIso()
+    );
+  }
+  return payload;
+}
+
+async function backfillProductStyleProfilesOnceAsync(dArg, opts = {}) {
+  const d = dArg || getDb();
+  if (getSetting(d, STYLE_PROFILE_MIGRATION_KEY, '')) return null;
+  const batchSize = Math.max(100, Math.min(2000, Math.floor(Number(opts.batchSize) || 800)));
+  const upd = d.prepare(`
+    UPDATE products
+    SET wear_slot = ?, season = ?, style_tags_json = ?, pattern = ?, fit_type = ?,
+        primary_color = ?, price_tier = ?, is_basic = ?, total_stock = ?, profile_version = ?
+    WHERE id = ?
+  `);
+
+  let afterId = 0;
+  let scannedCount = 0;
+  let updatedCount = 0;
+  const slotCounts = {};
+  const seasonCounts = {};
+
+  while (true) {
+    const rows = d.prepare(`
+      SELECT id, title, original_title, description, keywords, tags,
+             cat_l1, cat_l2, cat_l3, organize, category_name, category_names_json,
+             min_price, max_price, original_price, product_params_kv_json, product_attributes_json
+      FROM products
+      WHERE id > ?
+      ORDER BY id ASC
+      LIMIT ?
+    `).all(afterId, batchSize);
+    if (!rows.length) break;
+
+    afterId = Number(rows[rows.length - 1].id) || afterId;
+    scannedCount += rows.length;
+
+    const pids = rows.map((r) => Number(r.id));
+    const stockByPid = new Map();
+    for (let i = 0; i < pids.length; i += 400) {
+      const sub = pids.slice(i, i + 400);
+      const ph = sub.map(() => '?').join(',');
+      const sRows = d.prepare(`
+        SELECT product_id,
+               SUM(CASE WHEN inventory > 0 THEN inventory ELSE 0 END) AS total_stock,
+               MAX(CASE WHEN inventory > 0 AND coalesce(attr_val_1, '') != '' THEN attr_val_1 ELSE '' END) AS in_stock_color,
+               MAX(CASE WHEN coalesce(attr_val_1, '') != '' THEN attr_val_1 ELSE '' END) AS any_color
+        FROM product_skus
+        WHERE product_id IN (${ph})
+        GROUP BY product_id
+      `).all(...sub);
+      for (const sr of sRows) {
+        stockByPid.set(Number(sr.product_id), {
+          totalStock: Number(sr.total_stock) || 0,
+          colorHint: sr.in_stock_color || sr.any_color || ''
+        });
+      }
+    }
+
+    d.exec('BEGIN');
+    try {
+      for (const r of rows) {
+        const pid = Number(r.id);
+        const skuInfo = stockByPid.get(pid) || { totalStock: 0, colorHint: '' };
+        const prodObj = {
+          id: pid,
+          title: r.title,
+          originalTitle: r.original_title,
+          description: r.description,
+          keywords: r.keywords,
+          tags: r.tags,
+          catPath: [r.cat_l1, r.cat_l2, r.cat_l3],
+          organize: r.organize,
+          categoryName: r.category_name,
+          categoryNames: safeJsonParse(r.category_names_json, []),
+          minPrice: r.min_price,
+          maxPrice: r.max_price,
+          originalPrice: r.original_price,
+          paramRows: safeJsonParse(r.product_params_kv_json, []),
+          productAttributes: safeJsonParse(r.product_attributes_json, []),
+          totalStock: skuInfo.totalStock
+        };
+        const prof = outfitEngine.extractStyleProfile(prodObj);
+        const primaryColor = prof.primaryColor || outfitEngine.normalizeColorFamily(skuInfo.colorHint) || '';
+        upd.run(
+          prof.wearSlot,
+          prof.season,
+          JSON.stringify(prof.styleTags || []),
+          prof.pattern,
+          prof.fitType,
+          primaryColor,
+          prof.priceTier,
+          prof.isBasic ? 1 : 0,
+          skuInfo.totalStock,
+          outfitEngine.CURRENT_PROFILE_VERSION,
+          pid
+        );
+        slotCounts[prof.wearSlot] = (slotCounts[prof.wearSlot] || 0) + 1;
+        seasonCounts[prof.season] = (seasonCounts[prof.season] || 0) + 1;
+        updatedCount++;
+      }
+      d.exec('COMMIT');
+    } catch (err) {
+      try { d.exec('ROLLBACK'); } catch (e) {}
+      throw err;
+    }
+
+    // Yield to event loop so /api/health and live traffic never block during migration
+    await new Promise((resolve) => setTimeout(resolve, 6));
+  }
+
+  const payload = { ranAt: nowIso(), scannedCount, updatedCount, slotCounts, seasonCounts };
+  setSetting(d, STYLE_PROFILE_MIGRATION_KEY, JSON.stringify(payload));
+  if (updatedCount > 0) {
+    d.prepare(`
+      INSERT INTO sync_logs (action, mode, target, count, status, detail, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      '构建穿搭画像',
+      'local',
+      `全库 ${scannedCount} 款`,
+      updatedCount,
+      'ok',
+      `自动迁移：已为 ${updatedCount} 款商品建立部位槽位/季节/风格/色系画像与库存缓存`,
+      nowIso()
+    );
+  }
+  return payload;
+}
+
+function getDb(opts = {}) {
   if (db) return db;
   const dbPath = DEFAULT_DB_PATH;
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -299,6 +553,9 @@ function getDb() {
   purgeLegacyPrototypeOutfitImages(db);
   purgeLegacyPreHmacProductsOnce(db);
   recomputeProductGendersOnce(db);
+  if (!opts || !opts.deferStyleProfileBackfill) {
+    backfillProductStyleProfilesOnce(db);
+  }
   return db;
 }
 
@@ -541,6 +798,18 @@ function initSchema(d) {
   ensureCol('products', 'weight', 'REAL');
   ensureCol('products', 'category_ids_json', "TEXT DEFAULT '[]'");
   ensureCol('products', 'category_names_json', "TEXT DEFAULT '[]'");
+  ensureCol('products', 'wear_slot', "TEXT DEFAULT ''");
+  ensureCol('products', 'season', "TEXT DEFAULT 'all_season'");
+  ensureCol('products', 'style_tags_json', "TEXT DEFAULT '[]'");
+  ensureCol('products', 'pattern', "TEXT DEFAULT 'solid'");
+  ensureCol('products', 'fit_type', "TEXT DEFAULT 'regular'");
+  ensureCol('products', 'primary_color', "TEXT DEFAULT ''");
+  ensureCol('products', 'price_tier', 'INTEGER DEFAULT 2');
+  ensureCol('products', 'is_basic', 'INTEGER DEFAULT 0');
+  ensureCol('products', 'total_stock', 'INTEGER DEFAULT 0');
+  ensureCol('products', 'profile_version', 'INTEGER DEFAULT 0');
+  ensureCol('products', 'embedding_json', "TEXT DEFAULT ''");
+  ensureCol('products', 'embedding_model', "TEXT DEFAULT ''");
   ensureCol('product_skus', 'attr_val_id_3', 'INTEGER');
   ensureCol('product_skus', 'attr_val_3', "TEXT DEFAULT ''");
   ensureCol('product_skus', 'weight', 'REAL');
@@ -561,6 +830,10 @@ function initSchema(d) {
     CREATE INDEX IF NOT EXISTS idx_products_ext ON products(in_ext_lib);
     CREATE INDEX IF NOT EXISTS idx_products_cat_id ON products(category_id);
     CREATE INDEX IF NOT EXISTS idx_products_outer_id ON products(outer_product_id);
+    CREATE INDEX IF NOT EXISTS idx_products_match_pool ON products(status, wear_slot, gender, total_stock);
+    CREATE INDEX IF NOT EXISTS idx_products_season ON products(season);
+    CREATE INDEX IF NOT EXISTS idx_products_ext_slot ON products(in_ext_lib, wear_slot);
+    CREATE INDEX IF NOT EXISTS idx_products_emb_model ON products(embedding_model);
     CREATE INDEX IF NOT EXISTS idx_skus_product_id ON product_skus(product_id);
     CREATE INDEX IF NOT EXISTS idx_paired_sets_audit_en ON paired_sets(audit_status, enabled);
     CREATE INDEX IF NOT EXISTS idx_open_api_logs_created ON open_api_logs(id DESC);
@@ -582,13 +855,35 @@ function getSetting(d, key, fallback) {
 function upsertProduct(p, opts = {}) {
   const d = getDb();
   const inExt = opts.inExtLib != null ? (opts.inExtLib ? 1 : 0) : null;
-  const existing = d.prepare('SELECT in_ext_lib FROM products WHERE id = ?').get(p.id);
+  const existing = d.prepare('SELECT in_ext_lib, total_stock FROM products WHERE id = ?').get(p.id);
   const finalExt = inExt != null ? inExt : (existing ? existing.in_ext_lib : 0);
   const isMock = opts.isMock != null ? (opts.isMock ? 1 : 0) : (p.isMock === false ? 0 : 1);
   const exchangeRate = Number(getSetting(d, 'cny_to_twd_rate', '4.4')) || 4.4;
   const costTwd = p.costTwd != null
     ? Number(p.costTwd)
     : (p.purchasePriceCny ? Math.round(Number(p.purchasePriceCny) * exchangeRate) : (NATIVE_COST_MAP[p.id] || Math.round((p.minPrice || p.originalPrice || 0) * 0.45)));
+
+  const styleProf = outfitEngine.extractStyleProfile({
+    id: Number(p.id),
+    title: p.title || '',
+    originalTitle: p.originalTitle || '',
+    description: p.description || '',
+    keywords: p.keywords || '',
+    tags: p.tags || '',
+    catPath: [p.catL1 || '其他', p.catL2 || '其他', p.catL3 || '其他'],
+    organize: p.organize || '',
+    categoryName: p.categoryName || '',
+    categoryNames: Array.isArray(p.categoryNames) ? p.categoryNames : (p.categoryName ? [p.categoryName] : []),
+    minPrice: Number(p.minPrice) || 0,
+    maxPrice: Number(p.maxPrice) || 0,
+    originalPrice: Number(p.originalPrice) || 0,
+    paramRows: Array.isArray(p.productParamsKv) ? p.productParamsKv : [],
+    productAttributes: Array.isArray(p.productAttributes) ? p.productAttributes : [],
+    skus: Array.isArray(p.skus) ? p.skus : (Array.isArray(p.productSkus) ? p.productSkus : [])
+  });
+  const computedTotalStock = Array.isArray(p.skus)
+    ? p.skus.reduce((sum, s) => sum + Math.max(0, Number(s && s.inventory) || 0), 0)
+    : (existing && existing.total_stock != null ? Number(existing.total_stock) || 0 : styleProf.totalStock);
 
   d.prepare(`
     INSERT INTO products (
@@ -604,7 +899,9 @@ function upsertProduct(p, opts = {}) {
       product_attributes_json, product_suppliers_json, raw_json, in_ext_lib, is_mock,
       created_by, updated_by, created_at, updated_at, pulled_at,
       detail_images_json, outer_product_id, product_sn, remark,
-      ad_tags_json, weight, category_ids_json, category_names_json
+      ad_tags_json, weight, category_ids_json, category_names_json,
+      wear_slot, season, style_tags_json, pattern, fit_type,
+      primary_color, price_tier, is_basic, total_stock, profile_version
     ) VALUES (
       ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?, ?,
@@ -618,7 +915,9 @@ function upsertProduct(p, opts = {}) {
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?,
-      ?, ?, ?, ?
+      ?, ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?
     )
     ON CONFLICT(id) DO UPDATE SET
       source = excluded.source,
@@ -682,7 +981,17 @@ function upsertProduct(p, opts = {}) {
       ad_tags_json = excluded.ad_tags_json,
       weight = excluded.weight,
       category_ids_json = excluded.category_ids_json,
-      category_names_json = excluded.category_names_json
+      category_names_json = excluded.category_names_json,
+      wear_slot = excluded.wear_slot,
+      season = excluded.season,
+      style_tags_json = excluded.style_tags_json,
+      pattern = excluded.pattern,
+      fit_type = excluded.fit_type,
+      primary_color = excluded.primary_color,
+      price_tier = excluded.price_tier,
+      is_basic = excluded.is_basic,
+      total_stock = excluded.total_stock,
+      profile_version = excluded.profile_version
   `).run(
     Number(p.id), p.source || 'woniugou', p.title || '', p.originalTitle || '', p.description || '', p.keywords || '', p.currency || 'TWD',
     Number(p.originalPrice) || 0, Number(p.minPrice) || 0, Number(p.maxPrice) || 0, p.status != null ? Number(p.status) : 10, p.tags || '', p.flag || '', p.gender != null ? Number(p.gender) : 0,
@@ -698,7 +1007,9 @@ function upsertProduct(p, opts = {}) {
     JSON.stringify(Array.isArray(p.detailImages) ? p.detailImages : []), p.outerProductId || '', p.productSn || '', p.remark || '',
     JSON.stringify(Array.isArray(p.adTags) ? p.adTags : []), p.weight != null ? Number(p.weight) : null,
     JSON.stringify(Array.isArray(p.categoryIds) ? p.categoryIds : (p.categoryId != null ? [Number(p.categoryId)] : [])),
-    JSON.stringify(Array.isArray(p.categoryNames) ? p.categoryNames : (p.categoryName ? [p.categoryName] : []))
+    JSON.stringify(Array.isArray(p.categoryNames) ? p.categoryNames : (p.categoryName ? [p.categoryName] : [])),
+    styleProf.wearSlot, styleProf.season, JSON.stringify(styleProf.styleTags || []), styleProf.pattern, styleProf.fitType,
+    styleProf.primaryColor || '', styleProf.priceTier, styleProf.isBasic ? 1 : 0, computedTotalStock, outfitEngine.CURRENT_PROFILE_VERSION
   );
 
   if (Array.isArray(p.skus)) {
@@ -1052,6 +1363,17 @@ function hydrateProductRow(row, skusByPid, opts = {}) {
     productSkus: skus,
     inExtLib: Boolean(row.in_ext_lib),
     isMock: row.is_mock !== 0,
+    wearSlot: row.wear_slot || '',
+    season: row.season || 'all_season',
+    styleTags: safeJsonParse(row.style_tags_json, []),
+    pattern: row.pattern || 'solid',
+    fitType: row.fit_type || 'regular',
+    primaryColor: row.primary_color || '',
+    priceTier: Number(row.price_tier) || 2,
+    isBasic: Boolean(row.is_basic),
+    totalStock: row.total_stock != null ? Number(row.total_stock) : skus.reduce((sum, s) => sum + (Number(s.inventory) || 0), 0),
+    hasEmbedding: Boolean(row.embedding_json && row.embedding_json.length > 4),
+    embeddingModel: row.embedding_model || '',
     pulledAt: row.pulled_at,
     updatedAt: row.updated_at,
     _fullLoaded: !light
@@ -1136,6 +1458,250 @@ function listExtLibPids(limit = 0) {
     : "SELECT id FROM products WHERE in_ext_lib = 1 ORDER BY CASE WHEN source = 'woniugou' THEN 0 ELSE 1 END, id DESC";
   const rows = limit > 0 ? d.prepare(sql).all(Number(limit)) : d.prepare(sql).all();
   return rows.map((r) => Number(r.id));
+}
+
+/**
+ * 全候选池高速拉取（面向 17k+ 全库商品零截断扫描）：
+ * 仅读取轻量标量列与预计算穿搭画像，不回表加载 raw_json / details / 全部 SKU，
+ * 随后由 outfit-engine 在全库范围内完成分槽粗排，仅对入围 Top K 回查完整 SKU。
+ */
+function queryMatchingCandidates(opts = {}) {
+  const d = getDb();
+  const requestedScope = String(opts.scope || 'all').trim();
+  const listPids = Array.isArray(opts.listPids)
+    ? Array.from(new Set(opts.listPids.map(Number).filter((n) => Number.isInteger(n) && n > 0)))
+    : [];
+  const includeEmbedding = Boolean(opts.includeEmbedding);
+
+  const where = [];
+  const bind = [];
+
+  // Default status filter: allow active products (status=10 or status=1)
+  if (opts.onlyActive !== false) {
+    where.push('(status IS NULL OR status IN (1, 10))');
+  }
+  if (opts.excludeNonWearable !== false) {
+    where.push("coalesce(wear_slot, '') != 'non_wearable'");
+  }
+  if (opts.excludePid) {
+    where.push('id != ?');
+    bind.push(Number(opts.excludePid));
+  }
+
+  let effectiveScope = requestedScope;
+  if (requestedScope === 'list' && listPids.length) {
+    const placeholders = listPids.map(() => '?').join(',');
+    where.push(`id IN (${placeholders})`);
+    bind.push(...listPids);
+  } else if (requestedScope === 'extended') {
+    const extCnt = Number(d.prepare('SELECT COUNT(*) AS c FROM products WHERE in_ext_lib = 1').get().c) || 0;
+    if (extCnt > 0) {
+      where.push('in_ext_lib = 1');
+    } else {
+      effectiveScope = 'all_fallback';
+    }
+  }
+
+  const embCol = includeEmbedding ? ', embedding_json, embedding_model' : '';
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const sql = `
+    SELECT id, source, title, original_title, keywords, tags,
+           cat_l1, cat_l2, cat_l3, organize, category_name,
+           gender, status, is_new, in_ext_lib, is_mock,
+           min_price, max_price, original_price, cost_twd, product_image_url,
+           wear_slot, season, style_tags_json, pattern, fit_type,
+           primary_color, price_tier, is_basic, total_stock, profile_version${embCol}
+    FROM products
+    ${whereSql}
+  `;
+
+  const rows = d.prepare(sql).all(...bind);
+  const items = rows.map((r) => ({
+    id: Number(r.id),
+    source: r.source || 'woniugou',
+    title: r.title || '',
+    originalTitle: r.original_title || '',
+    keywords: r.keywords || '',
+    tags: r.tags || '',
+    catPath: [r.cat_l1 || '其他', r.cat_l2 || '其他', r.cat_l3 || '其他'],
+    organize: r.organize || '',
+    categoryName: r.category_name || '',
+    gender: r.gender != null ? Number(r.gender) : 0,
+    status: r.status != null ? Number(r.status) : 10,
+    isNew: Boolean(r.is_new),
+    inExtLib: Boolean(r.in_ext_lib),
+    isMock: r.is_mock !== 0,
+    minPrice: Number(r.min_price) || 0,
+    maxPrice: Number(r.max_price) || 0,
+    originalPrice: Number(r.original_price) || 0,
+    costTwd: Number(r.cost_twd) || 0,
+    productImageUrl: r.product_image_url || '',
+    wearSlot: r.wear_slot || '',
+    season: r.season || 'all_season',
+    styleTags: safeJsonParse(r.style_tags_json, []),
+    pattern: r.pattern || 'solid',
+    fitType: r.fit_type || 'regular',
+    primaryColor: r.primary_color || '',
+    priceTier: Number(r.price_tier) || 2,
+    isBasic: Boolean(r.is_basic),
+    totalStock: Number(r.total_stock) || 0,
+    embedding: includeEmbedding && r.embedding_json ? safeJsonParse(r.embedding_json, null) : null,
+    embeddingModel: includeEmbedding ? (r.embedding_model || '') : ''
+  }));
+
+  return { items, effectiveScope, totalScanned: items.length };
+}
+
+/**
+ * 历史协同加权信号：统计已审核通过搭配中高频被选用的单品及与主品共现的单品
+ */
+function getCoPairBoostMap(mainPid) {
+  const d = getDb();
+  const boost = new Map();
+  const mainId = Number(mainPid) || 0;
+  try {
+    const rows = d.prepare("SELECT main_pid, match_pids_json, is_live FROM paired_sets WHERE audit_status = 'approved' AND enabled = 1").all();
+    for (const r of rows) {
+      const mpid = Number(r.main_pid);
+      const matches = safeJsonParse(r.match_pids_json, []).map(Number).filter(Boolean);
+      const all = [mpid].concat(matches);
+      const includesMain = mainId > 0 && all.includes(mainId);
+      const weight = includesMain ? 2 : 1;
+      for (const pid of all) {
+        if (pid === mainId) continue;
+        boost.set(pid, (boost.get(pid) || 0) + weight);
+      }
+    }
+  } catch (e) {}
+  return boost;
+}
+
+function getProductStyleProfileStats() {
+  const d = getDb();
+  const localModel = outfitEngine.LOCAL_EMBEDDING_MODEL;
+  const total = Number(d.prepare('SELECT COUNT(*) AS c FROM products').get().c) || 0;
+  const profiled = Number(d.prepare("SELECT COUNT(*) AS c FROM products WHERE coalesce(wear_slot, '') != ''").get().c) || 0;
+  const embedded = Number(d.prepare("SELECT COUNT(*) AS c FROM products WHERE length(coalesce(embedding_json, '')) > 4").get().c) || 0;
+  const wearableTotal = Number(d.prepare("SELECT COUNT(*) AS c FROM products WHERE coalesce(wear_slot, '') != 'non_wearable' AND (status IS NULL OR status IN (1, 10))").get().c) || 0;
+  const embeddedWearable = Number(d.prepare("SELECT COUNT(*) AS c FROM products WHERE length(coalesce(embedding_json, '')) > 4 AND coalesce(wear_slot, '') != 'non_wearable' AND (status IS NULL OR status IN (1, 10))").get().c) || 0;
+  const embeddedLive = Number(d.prepare("SELECT COUNT(*) AS c FROM products WHERE length(coalesce(embedding_json, '')) > 4 AND coalesce(embedding_model, '') != '' AND embedding_model != ?").get(localModel).c) || 0;
+  const embeddedLocal = Number(d.prepare("SELECT COUNT(*) AS c FROM products WHERE length(coalesce(embedding_json, '')) > 4 AND (embedding_model = ? OR coalesce(embedding_model, '') = '')").get(localModel).c) || 0;
+  const inStock = Number(d.prepare('SELECT COUNT(*) AS c FROM products WHERE total_stock > 0').get().c) || 0;
+  const slotRows = d.prepare("SELECT coalesce(wear_slot, 'other') AS k, COUNT(*) AS c FROM products GROUP BY k ORDER BY c DESC").all();
+  const seasonRows = d.prepare("SELECT coalesce(season, 'all_season') AS k, COUNT(*) AS c FROM products GROUP BY k ORDER BY c DESC").all();
+  const modelRows = d.prepare("SELECT CASE WHEN coalesce(embedding_model, '') = '' THEN ? ELSE embedding_model END AS k, COUNT(*) AS c FROM products WHERE length(coalesce(embedding_json, '')) > 4 GROUP BY k ORDER BY c DESC").all(localModel);
+  const slotCounts = {};
+  for (const r of slotRows) slotCounts[r.k || 'other'] = Number(r.c) || 0;
+  const seasonCounts = {};
+  for (const r of seasonRows) seasonCounts[r.k || 'all_season'] = Number(r.c) || 0;
+  const embeddingModels = {};
+  for (const r of modelRows) embeddingModels[r.k || localModel] = Number(r.c) || 0;
+  return {
+    total,
+    profiled,
+    wearableTotal,
+    embedded,
+    embeddedWearable,
+    embeddedLive,
+    embeddedLocal,
+    unembeddedWearable: Math.max(0, wearableTotal - embeddedWearable),
+    inStock,
+    slotCounts,
+    seasonCounts,
+    embeddingModels
+  };
+}
+
+function saveProductEmbeddingsBatch(entries, modelName = '') {
+  const list = Array.isArray(entries) ? entries : [];
+  if (!list.length) return 0;
+  const d = getDb();
+  const defaultModel = String(modelName || '').trim();
+  const stmt = d.prepare('UPDATE products SET embedding_json = ?, embedding_model = ? WHERE id = ?');
+  let updated = 0;
+  d.exec('BEGIN');
+  try {
+    for (const item of list) {
+      if (!item || !item.id || !Array.isArray(item.embedding) || !item.embedding.length) continue;
+      // Round to 4 decimals to keep SQLite compact
+      const compact = item.embedding.map((v) => Math.round(Number(v) * 10000) / 10000);
+      const m = String(item.model || defaultModel || '').trim();
+      stmt.run(JSON.stringify(compact), m, Number(item.id));
+      updated++;
+    }
+    d.exec('COMMIT');
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch (e) {}
+    throw err;
+  }
+  return updated;
+}
+
+function buildPendingEmbeddingsClause(opts = {}) {
+  const where = [
+    "coalesce(wear_slot, '') != 'non_wearable'",
+    '(status IS NULL OR status IN (1, 10))'
+  ];
+  const bind = [];
+  const force = Boolean(opts.force);
+  const onlyMissing = Boolean(opts.onlyMissing);
+  const targetModel = String(opts.targetModel || '').trim();
+  const afterId = Math.max(0, Math.floor(Number(opts.afterId) || 0));
+
+  if (!force) {
+    if (onlyMissing || !targetModel) {
+      where.push("length(coalesce(embedding_json, '')) <= 4");
+    } else {
+      where.push("(length(coalesce(embedding_json, '')) <= 4 OR coalesce(embedding_model, '') != ?)");
+      bind.push(targetModel);
+    }
+  }
+  if (afterId > 0) {
+    where.push('id > ?');
+    bind.push(afterId);
+  }
+  return { whereSql: where.join(' AND '), bind };
+}
+
+function countProductsPendingEmbeddings(opts = {}) {
+  const d = getDb();
+  const { whereSql, bind } = buildPendingEmbeddingsClause(opts);
+  const row = d.prepare(`SELECT COUNT(*) AS c FROM products WHERE ${whereSql}`).get(...bind);
+  return Number(row && row.c) || 0;
+}
+
+function listProductsMissingEmbeddings(limit = 100, opts = {}) {
+  const d = getDb();
+  const cap = Math.max(1, Math.min(500, Math.floor(Number(limit) || 100)));
+  const { whereSql, bind } = buildPendingEmbeddingsClause(opts);
+  const orderSql = (opts.force || opts.afterId != null)
+    ? 'ORDER BY id ASC'
+    : 'ORDER BY total_stock DESC, id DESC';
+  return d.prepare(`
+    SELECT id, title, original_title, keywords, tags, organize, category_name,
+           cat_l1, cat_l2, cat_l3,
+           wear_slot, season, style_tags_json, pattern, fit_type, primary_color, embedding_model
+    FROM products
+    WHERE ${whereSql}
+    ${orderSql}
+    LIMIT ?
+  `).all(...bind, cap).map((r) => ({
+    id: Number(r.id),
+    title: r.title || '',
+    originalTitle: r.original_title || '',
+    keywords: r.keywords || '',
+    tags: r.tags || '',
+    organize: r.organize || '',
+    categoryName: r.category_name || '',
+    catPath: [r.cat_l1 || '其他', r.cat_l2 || '其他', r.cat_l3 || '其他'],
+    wearSlot: r.wear_slot || '',
+    season: r.season || 'all_season',
+    styleTags: safeJsonParse(r.style_tags_json, []),
+    pattern: r.pattern || 'solid',
+    fitType: r.fit_type || 'regular',
+    primaryColor: r.primary_color || '',
+    embeddingModel: r.embedding_model || ''
+  }));
 }
 
 function getPulledIdMap(ids) {
@@ -2075,9 +2641,10 @@ function listOpenApiLogs(limit = 50) {
 }
 
 const DEFAULT_AI_SCENES = {
-  batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '为列表商品生成单品组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
-  create_plan: { label: '新建套装 · AI 推荐方案', desc: '根据主商品与风格偏好生成多套搭配建议', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+  batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '全池分槽海选后由大模型精选组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+  create_plan: { label: '新建套装 · AI 推荐方案', desc: '从全候选池分槽召回 Top 候选后由大模型精排（支持视觉看图重排）', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
   model_persona: { label: '模特管理 · AI 生成模特档案', desc: '按受众地区/年龄/职业/兴趣生成模特人设文案', type: 'chat', model: 'gpt-4o-mini', temperature: 0.8, enabled: true },
+  outfit_embedding: { label: '全池召回 · 互补向量检索（可选）', desc: '开启后将商品与槽位互补需求向量化，用于万级商品池语义召回', type: 'embedding', model: 'text-embedding-3-small', temperature: null, enabled: false },
   img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '上传商品真实主图/色图作为参考图，合成为高一致性的平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
   img_model_look: { label: 'AI 图像 · 生成模特上身图', desc: '上传商品真实主图/色图作为参考图，结合选定模特生成高一致性全身试穿图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
   img_model_photo: { label: '模特管理 · AI 生成模特头像', desc: '按人口统计与身材条件生成模特形象照片', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true }
@@ -2109,14 +2676,17 @@ function getAiRelayConfig(includeKey = false) {
   const scenes = {};
   for (const [k, def] of Object.entries(DEFAULT_AI_SCENES)) {
     const ov = (saved.scenes && saved.scenes[k]) || {};
+    const fallbackModel = def.type === 'embedding'
+      ? def.model
+      : (def.type === 'image' ? defaultImageModel : defaultModel);
     scenes[k] = {
       key: k,
       label: def.label,
       desc: def.desc,
       type: def.type,
-      model: typeof ov.model === 'string' && ov.model.trim() ? ov.model.trim() : (def.type === 'image' ? defaultImageModel : defaultModel),
+      model: typeof ov.model === 'string' && ov.model.trim() ? ov.model.trim() : fallbackModel,
       temperature: def.type === 'chat' ? (ov.temperature != null && !Number.isNaN(Number(ov.temperature)) ? Number(ov.temperature) : def.temperature) : null,
-      enabled: ov.enabled !== false
+      enabled: ov.enabled != null ? Boolean(ov.enabled) : def.enabled !== false
     };
   }
   const availableModels = Array.isArray(saved.availableModels) ? saved.availableModels : [];
@@ -2166,10 +2736,13 @@ function updateAiRelayConfig(payload) {
   const inScenes = payload.scenes || {};
   for (const [k, def] of Object.entries(DEFAULT_AI_SCENES)) {
     const p = inScenes[k] || prevScenes[k] || {};
+    const fallbackModel = def.type === 'embedding'
+      ? def.model
+      : (def.type === 'image' ? next.defaultImageModel : next.defaultModel);
     next.scenes[k] = {
-      model: typeof p.model === 'string' && p.model.trim() ? p.model.trim() : (def.type === 'image' ? next.defaultImageModel : next.defaultModel),
+      model: typeof p.model === 'string' && p.model.trim() ? p.model.trim() : fallbackModel,
       temperature: def.type === 'chat' ? (p.temperature != null && !Number.isNaN(Number(p.temperature)) ? Math.max(0, Math.min(2, Number(p.temperature))) : def.temperature) : null,
-      enabled: p.enabled !== false
+      enabled: p.enabled != null ? Boolean(p.enabled) : def.enabled !== false
     };
   }
   setSetting(d, 'ai_relay_config', JSON.stringify(next));
@@ -2860,6 +3433,15 @@ module.exports = {
   getProductStats,
   listProductCategories,
   listExtLibPids,
+  queryMatchingCandidates,
+  getCoPairBoostMap,
+  rebuildAllProductStyleProfiles,
+  backfillProductStyleProfilesOnce,
+  backfillProductStyleProfilesOnceAsync,
+  getProductStyleProfileStats,
+  saveProductEmbeddingsBatch,
+  countProductsPendingEmbeddings,
+  listProductsMissingEmbeddings,
   getPulledIdMap,
   getProductsByIds,
   getProductById,

@@ -404,6 +404,13 @@
     batchPair: function (payload) { return req('POST', '/api/ai/batch-pair', payload); },
     generateOutfitImages: function (payload) { return req('POST', '/api/ai/generate-outfit-images', payload); },
     generateModel: function (payload) { return req('POST', '/api/ai/generate-model', payload); },
+    indexEmbeddings: function (payload) {
+      var body = (payload && typeof payload === 'object') ? payload : { limit: payload || 50 };
+      return req('POST', '/api/ai/index-embeddings', body);
+    },
+    startEmbeddingIndex: function (payload) { return req('POST', '/api/ai/index-embeddings/start', payload || {}); },
+    getEmbeddingIndexStatus: function () { return req('GET', '/api/ai/index-embeddings/status'); },
+    cancelEmbeddingIndex: function () { return req('POST', '/api/ai/index-embeddings/cancel', {}); },
     // Woniugou
     testWoniugouConfig: function (payload) { return req('POST', '/api/woniugou/test', payload || {}); },
     getDictionaries: function () { return req('GET', '/api/woniugou/dictionaries'); },
@@ -420,6 +427,8 @@
     // Admin domain data
     listLocalProducts: function (query) { return req('GET', '/api/products', undefined, query); },
     getLocalProduct: function (pid) { return req('GET', '/api/products/' + encodeURIComponent(pid)); },
+    getProfileStats: function () { return req('GET', '/api/products/profile-stats'); },
+    rebuildProfiles: function () { return req('POST', '/api/products/rebuild-profiles', {}); },
     setExtLib: function (pid, inExtLib) {
       return req('PATCH', '/api/products/' + encodeURIComponent(pid) + '/ext', { inExtLib: Boolean(inExtLib) });
     },

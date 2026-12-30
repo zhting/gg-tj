@@ -9,6 +9,7 @@ const db = require('./db');
 const woniugou = require('./woniugou');
 const auth = require('./auth');
 const ai = require('./ai');
+const outfitEngine = require('./outfit-engine');
 const openApi = require('./open-api');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -234,6 +235,9 @@ function startWoniugouSyncJob({ cfg, categoryTree, query = {}, scopeLabel = '', 
         logStatus,
         `${statusLabel}：写入 SQLite ${job.savedCount}/${job.totalRemote || job.fetchedCount} 款（${job.currentPage}/${job.totalPages || job.currentPage} 页${job.failedPages ? ` · 失败页 ${job.failedPages}` : ''}）${job.addToExt ? '，并加入扩展库' : ''}${job.lastError ? ` · ${job.lastError}` : ''}`
       );
+      if (job.savedCount > 0) {
+        tryStartAutoEmbeddingBackfill('auto-sync');
+      }
     } catch (err) {
       job.status = 'error';
       job.lastError = (err && err.message) || String(err);
@@ -253,6 +257,224 @@ function cancelWoniugouSyncJob() {
     wnSyncState.job.updatedAt = db.nowIso();
   }
   return getSyncJobSnapshot();
+}
+
+/* ---------- 后台异步全库商品向量补建任务管理 ---------- */
+const embIndexState = {
+  job: null,
+  cancelRequested: false
+};
+
+function getEmbeddingJobSnapshot() {
+  return embIndexState.job ? Object.assign({}, embIndexState.job) : null;
+}
+
+function resolveEffectiveEmbeddingTarget(requestedMode, aiConfig) {
+  const reqMode = String(requestedMode || 'auto').toLowerCase();
+  const scene = aiConfig && aiConfig.scenes && aiConfig.scenes.outfit_embedding;
+  const liveReady = Boolean(aiConfig && aiConfig.enabled && aiConfig.apiKey && scene && scene.enabled && scene.model);
+  if (reqMode === 'live') {
+    if (!liveReady) {
+      const err = new Error('外部 AI 向量召回未就绪：请先在「AI 中转站」启用服务、填写 API Key 并开启「全池向量检索」场景');
+      err.status = 400;
+      throw err;
+    }
+    return { mode: 'live', model: scene.model };
+  }
+  if (reqMode === 'local') {
+    return { mode: 'local', model: outfitEngine.LOCAL_EMBEDDING_MODEL };
+  }
+  if (liveReady) {
+    return { mode: 'live', model: scene.model };
+  }
+  return { mode: 'local', model: outfitEngine.LOCAL_EMBEDDING_MODEL };
+}
+
+function startEmbeddingIndexJob({ mode = 'auto', force = false, onlyMissing = false, maxCount = 0, actor = 'admin', silent = false } = {}) {
+  if (embIndexState.job && embIndexState.job.status === 'running') {
+    if (silent) return getEmbeddingJobSnapshot();
+    const err = new Error('当前已有商品向量补建任务正在后台运行，请等待完成或先停止');
+    err.status = 409;
+    throw err;
+  }
+
+  const aiConfig = db.getAiRelayConfig(true);
+  const { mode: effectiveMode, model: targetModel } = resolveEffectiveEmbeddingTarget(mode, aiConfig);
+  const cap = Math.max(0, Math.floor(Number(maxCount) || 0));
+  const useOnlyMissing = Boolean(onlyMissing) || (!force && effectiveMode === 'local');
+  const queryOpts = {
+    force: Boolean(force),
+    onlyMissing: useOnlyMissing,
+    targetModel
+  };
+
+  const totalPending = db.countProductsPendingEmbeddings(queryOpts);
+  const totalTarget = cap > 0 ? Math.min(totalPending, cap) : totalPending;
+  const now = db.nowIso();
+
+  embIndexState.cancelRequested = false;
+  const job = {
+    id: `embidx_${Date.now().toString(36)}`,
+    status: totalTarget === 0 ? 'completed' : 'running',
+    mode: effectiveMode,
+    model: targetModel,
+    force: Boolean(force),
+    onlyMissing: useOnlyMissing,
+    totalTarget,
+    processedCount: 0,
+    indexedCount: 0,
+    failedCount: 0,
+    batchCount: 0,
+    lastError: '',
+    actor: String(actor || 'admin'),
+    startedAt: now,
+    updatedAt: now,
+    finishedAt: totalTarget === 0 ? now : ''
+  };
+  embIndexState.job = job;
+
+  if (totalTarget === 0) {
+    return getEmbeddingJobSnapshot();
+  }
+
+  (async () => {
+    const batchSize = effectiveMode === 'live' ? 40 : 300;
+    let afterId = 0;
+    let consecutiveFails = 0;
+    try {
+      while (job.processedCount < totalTarget) {
+        if (embIndexState.cancelRequested) {
+          job.status = 'cancelled';
+          job.finishedAt = db.nowIso();
+          job.updatedAt = job.finishedAt;
+          break;
+        }
+        const remaining = totalTarget - job.processedCount;
+        const limit = Math.min(batchSize, remaining);
+        const batch = db.listProductsMissingEmbeddings(limit, Object.assign({}, queryOpts, { afterId }));
+        if (!batch.length) break;
+
+        afterId = Number(batch[batch.length - 1].id) || afterId;
+        job.batchCount += 1;
+
+        if (effectiveMode === 'local') {
+          const entries = batch.map((p) => ({
+            id: p.id,
+            embedding: outfitEngine.computeProductLocalVector(p),
+            model: targetModel
+          }));
+          const saved = db.saveProductEmbeddingsBatch(entries, targetModel);
+          job.processedCount += batch.length;
+          job.indexedCount += saved;
+          job.failedCount += Math.max(0, batch.length - saved);
+          job.updatedAt = db.nowIso();
+          // Yield to event loop so HTTP requests stay responsive during 17k+ indexing
+          await sleepMs(8);
+          continue;
+        }
+
+        // Live external AI Relay /embeddings call with retry
+        const texts = batch.map((p) => outfitEngine.buildProductEmbeddingText(p));
+        let embRes = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (embIndexState.cancelRequested) break;
+          embRes = await ai.callEmbeddingScene(aiConfig, texts);
+          if (embRes && embRes.ok) break;
+          if (attempt < 2) await sleepMs(700 * (attempt + 1));
+        }
+
+        if (embIndexState.cancelRequested) {
+          job.status = 'cancelled';
+          job.finishedAt = db.nowIso();
+          job.updatedAt = job.finishedAt;
+          break;
+        }
+
+        if (!embRes || !embRes.ok) {
+          consecutiveFails += 1;
+          job.processedCount += batch.length;
+          job.failedCount += batch.length;
+          job.lastError = (embRes && embRes.error) || 'Embedding 接口请求失败';
+          job.updatedAt = db.nowIso();
+          if (consecutiveFails >= 5) {
+            job.status = 'error';
+            job.finishedAt = job.updatedAt;
+            break;
+          }
+          await sleepMs(400);
+          continue;
+        }
+
+        consecutiveFails = 0;
+        const modelUsed = embRes.model || targetModel;
+        const entries = batch
+          .map((p, idx) => ({ id: p.id, embedding: embRes.embeddings[idx], model: modelUsed }))
+          .filter((e) => Array.isArray(e.embedding) && e.embedding.length);
+        const saved = db.saveProductEmbeddingsBatch(entries, modelUsed);
+        job.processedCount += batch.length;
+        job.indexedCount += saved;
+        job.failedCount += Math.max(0, batch.length - saved);
+        job.updatedAt = db.nowIso();
+        if (job.processedCount < totalTarget) {
+          await sleepMs(150);
+        }
+      }
+
+      if (job.status === 'running') {
+        job.status = embIndexState.cancelRequested ? 'cancelled' : 'completed';
+        job.finishedAt = db.nowIso();
+        job.updatedAt = job.finishedAt;
+      }
+
+      const stats = db.getProductStyleProfileStats();
+      const logStatus = job.status === 'error' ? 'error' : (job.failedCount > 0 ? 'partial' : 'ok');
+      const statusLabel = job.status === 'completed' ? '完成' : (job.status === 'cancelled' ? '手动停止' : '异常中止');
+      const modeZh = effectiveMode === 'live' ? '外部AI向量' : '本地语义向量';
+      db.addSyncLog(
+        '构建商品向量',
+        effectiveMode,
+        targetModel,
+        job.indexedCount,
+        logStatus,
+        `${statusLabel}（${modeZh} · ${job.actor}）：新增/更新 ${job.indexedCount}/${job.totalTarget} 款（全库覆盖 ${stats.embeddedWearable}/${stats.wearableTotal}）${job.lastError ? ` · ${job.lastError}` : ''}`
+      );
+    } catch (err) {
+      job.status = 'error';
+      job.lastError = (err && err.message) || String(err);
+      job.finishedAt = db.nowIso();
+      job.updatedAt = job.finishedAt;
+      db.addSyncLog('构建商品向量', effectiveMode, targetModel, job.indexedCount, 'error', job.lastError);
+    }
+  })();
+
+  return getEmbeddingJobSnapshot();
+}
+
+function cancelEmbeddingIndexJob() {
+  if (!embIndexState.job) return null;
+  if (embIndexState.job.status === 'running') {
+    embIndexState.cancelRequested = true;
+    embIndexState.job.updatedAt = db.nowIso();
+  }
+  return getEmbeddingJobSnapshot();
+}
+
+function tryStartAutoEmbeddingBackfill(actor = 'startup') {
+  try {
+    if (embIndexState.job && embIndexState.job.status === 'running') return null;
+    const pending = db.countProductsPendingEmbeddings({ onlyMissing: true });
+    if (pending <= 0) return null;
+    return startEmbeddingIndexJob({
+      mode: 'auto',
+      force: false,
+      onlyMissing: true,
+      actor,
+      silent: true
+    });
+  } catch (err) {
+    console.warn(`[EMBEDDING AUTO-BACKFILL] ${actor} skipped:`, err && err.message ? err.message : err);
+    return null;
+  }
 }
 
 function toPublicShopProduct(p) {
@@ -307,6 +529,10 @@ function toPublicShopProduct(p) {
     organize: p.organize || '',
     catPath: p.catPath,
     brand: p.brand,
+    wearSlot: p.wearSlot || '',
+    season: p.season || 'all_season',
+    styleTags: Array.isArray(p.styleTags) ? p.styleTags : [],
+    pattern: p.pattern || 'solid',
     paramRows: Array.isArray(p.paramRows) ? p.paramRows : [],
     productImageUrl: mainImg,
     carouselImages,
@@ -389,12 +615,14 @@ function buildBootstrapPayload(adminSession) {
     openApiConfig: db.getOpenApiConfig(false),
     woniugouSamples: sampleCatalog,
     woniugouSyncJob: getSyncJobSnapshot(),
+    embeddingJob: getEmbeddingJobSnapshot(),
     dictionaries: dictWrap.dictionaries,
     dictSyncedAt: dictWrap.syncedAt,
     products,
     productsTotal: productStats.total,
     productsPaginated: true,
     productStats,
+    styleProfileStats: db.getProductStyleProfileStats(),
     productCategories,
     categories,
     brands,
@@ -1070,6 +1298,20 @@ async function handleApi(req, res, urlObj) {
           clearTimeout(timer);
           return sendJson(res, 200, imgRes);
         }
+        if (scene.type === 'embedding') {
+          const embRes = await ai.callEmbeddingScene(cfg, [prompt]);
+          clearTimeout(timer);
+          const dim = embRes.ok && embRes.embeddings && embRes.embeddings[0] ? embRes.embeddings[0].length : 0;
+          return sendJson(res, 200, {
+            ok: embRes.ok,
+            mode: embRes.mode,
+            scene: sceneKey,
+            model: scene.model,
+            latencyMs: embRes.latencyMs || (Date.now() - t0),
+            content: embRes.ok ? `Embedding 连通正常（向量维度：${dim}）` : '',
+            error: embRes.error || ''
+          });
+        }
         const resp = await fetch(`${cfg.baseUrl}/chat/completions`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json' },
@@ -1099,79 +1341,91 @@ async function handleApi(req, res, urlObj) {
       const body = await readBody(req);
       const mainPid = Number(body.mainPid);
       let mainProduct = mainPid ? db.getProductById(mainPid) : null;
-      const recentPool = db.queryProducts({ page: 1, pageSize: 120, light: true }).items;
-      if (!mainProduct) mainProduct = recentPool[0] || null;
-      if (!mainProduct) return sendJson(res, 404, { ok: false, error: '未找到主商品' });
-      const extIds = db.listExtLibPids(120);
-      const poolMap = new Map();
-      poolMap.set(Number(mainProduct.id), mainProduct);
-      for (const p of recentPool) if (!poolMap.has(Number(p.id))) poolMap.set(Number(p.id), p);
-      const extraExtIds = extIds.filter((id) => !poolMap.has(id));
-      if (extraExtIds.length) {
-        for (const p of db.getProductsByIds(extraExtIds, { light: true })) poolMap.set(Number(p.id), p);
+      if (!mainProduct) {
+        const firstItems = db.queryProducts({ page: 1, pageSize: 1, light: false }).items;
+        mainProduct = firstItems[0] || null;
       }
-      const allProducts = Array.from(poolMap.values());
+      if (!mainProduct) return sendJson(res, 404, { ok: false, error: '未找到主商品' });
+
+      const scope = body.scope === 'extended' ? 'extended' : (body.scope === 'list' ? 'list' : 'all');
+      const setSize = Math.max(2, Math.min(5, Math.floor(Number(body.setSize) || 3)));
       const aiConfig = db.getAiRelayConfig(true);
+      const profileStats = db.getProductStyleProfileStats();
+      const hasAnyEmbeddings = profileStats.embedded > 0;
+
+      // Full-pool SQL scan (zero 120/40 truncation; supports 17k+ catalog in milliseconds)
+      const poolQuery = db.queryMatchingCandidates({
+        scope,
+        listPids: Array.isArray(body.listPids) ? body.listPids : [],
+        excludePid: mainProduct.id,
+        onlyActive: true,
+        excludeNonWearable: !outfitEngine.isNonWearableProduct(mainProduct),
+        includeEmbedding: hasAnyEmbeddings
+      });
+      const coPairCounts = db.getCoPairBoostMap(mainProduct.id);
       const bundleCfg = db.getBundleCfg();
       const models = db.listModels();
+
       const result = await ai.recommendPlans({
         aiConfig,
         mainProduct,
         mainColor: body.mainColor || null,
-        allProducts,
+        candidatePool: poolQuery.items,
+        hydrateByIdsFn: (ids) => db.getProductsByIds(ids, { light: true }),
+        coPairCounts,
         models,
         bundleCfg,
         style: String(body.style || 'commute'),
         rate: Number(body.rate) || (bundleCfg && bundleCfg.bundle && Number(bundleCfg.bundle.rate)) || 0.8,
+        setSize,
+        scope: poolQuery.effectiveScope,
         skipSoldOut: body.skipSoldOut !== false,
-        matchPrefSize: body.matchPrefSize !== false
+        matchPrefSize: body.matchPrefSize !== false,
+        useVision: Boolean(body.useVision)
       });
-      db.addSyncLog('AI推荐套装方案', result.mode, `#${mainProduct.id}`, (result.plans || []).length, 'ok', result.notice || `模型 ${result.model || 'rule'} 生成 ${(result.plans || []).length} 套方案`);
+      const embBadge = result.embeddingUsed
+        ? (result.embeddingMode === 'live' ? '+AI向量' : '+语义向量')
+        : '';
+      const statSummary = result.recallStats
+        ? `全池 ${result.recallStats.scannedCount} 款 → 分槽召回 ${result.recallStats.recalledCount} 款 → 生成 ${(result.plans || []).length} 套`
+        : `生成 ${(result.plans || []).length} 套方案`;
+      db.addSyncLog('AI推荐套装方案', result.mode, `#${mainProduct.id}`, (result.plans || []).length, 'ok', result.notice || `${result.model || 'rule'}${result.visionUsed ? '+视觉' : ''}${embBadge} · ${statSummary}`);
       return sendJson(res, 200, result);
     }
 
     if (method === 'POST' && pathname === '/api/ai/batch-pair') {
       const body = await readBody(req);
-      const scope = body.scope === 'extended' ? 'extended' : 'list';
+      const scope = body.scope === 'all' ? 'all' : (body.scope === 'extended' ? 'extended' : 'list');
       const setSize = Math.max(2, Math.min(5, Math.floor(Number(body.setSize) || 3)));
       const rawTargetIds = Array.isArray(body.productIds)
         ? body.productIds.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 40)
         : [];
       const rawListPids = Array.isArray(body.listPids)
-        ? body.listPids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 160)
+        ? body.listPids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 400)
         : [];
-      const extLibPids = db.listExtLibPids(160);
 
-      const loadIdSet = new Set(rawTargetIds);
-      if (scope === 'list') {
-        rawListPids.forEach((id) => loadIdSet.add(id));
-      } else {
-        extLibPids.forEach((id) => loadIdSet.add(id));
-      }
-      let allProducts = db.getProductsByIds(Array.from(loadIdSet), { light: true });
-      if (allProducts.length < setSize) {
-        const fallbackPool = db.queryProducts({ page: 1, pageSize: 80, light: true }).items;
-        const seenIds = new Set(allProducts.map((p) => Number(p.id)));
-        for (const fp of fallbackPool) {
-          if (!seenIds.has(Number(fp.id))) {
-            seenIds.add(Number(fp.id));
-            allProducts.push(fp);
-          }
-        }
-      }
-      const byId = new Map(allProducts.map((p) => [Number(p.id), p]));
-      const targetIds = rawTargetIds.filter((id) => byId.has(id));
-      const targets = targetIds.map((id) => byId.get(id)).slice(0, 40);
+      const targets = db.getProductsByIds(rawTargetIds, { light: true }).slice(0, 40);
       if (!targets.length) return sendJson(res, 400, { ok: false, error: '请选择至少 1 款待搭配商品' });
 
       const rawTotal = body.totalCount != null
         ? Number(body.totalCount)
         : (body.countPerProduct != null ? targets.length * Math.max(1, Number(body.countPerProduct)) : 3);
       const totalCount = Math.max(1, Math.min(30, Math.floor(rawTotal || 3)));
-      const listPids = rawListPids.length ? rawListPids.filter((id) => byId.has(id)) : allProducts.map((p) => Number(p.id));
-      if (scope === 'list' && listPids.length < setSize) {
-        return sendJson(res, 400, { ok: false, error: `「当前列表商品」仅 ${listPids.length} 款，不足以组成 ${setSize} 件套，请放宽筛选、调小件数或切换为「扩展搭配库」` });
+
+      if (scope === 'list' && rawListPids.length > 0 && rawListPids.length < setSize) {
+        return sendJson(res, 400, { ok: false, error: `「当前列表商品」仅 ${rawListPids.length} 款，不足以组成 ${setSize} 件套，请放宽筛选、调小件数或切换为「扩展搭配库 / 全库候选」` });
       }
+
+      const hasAnyEmbeddings = db.getProductStyleProfileStats().embedded > 0;
+      // Full-pool SQL scan across the selected scope (zero 160-item truncation!)
+      const poolQuery = db.queryMatchingCandidates({
+        scope,
+        listPids: rawListPids,
+        onlyActive: true,
+        excludeNonWearable: false,
+        includeEmbedding: hasAnyEmbeddings
+      });
+      const coPairCounts = db.getCoPairBoostMap(0);
       const models = db.listModels();
       const bundleCfg = db.getBundleCfg();
       const aiConfig = db.getAiRelayConfig(true);
@@ -1182,10 +1436,11 @@ async function handleApi(req, res, urlObj) {
       const result = await ai.batchPairProducts({
         aiConfig,
         targets,
-        scope,
-        listPids,
-        allProducts,
-        extLibPids,
+        scope: poolQuery.effectiveScope === 'all_fallback' ? 'all' : scope,
+        listPids: rawListPids,
+        candidatePool: poolQuery.items,
+        hydrateByIdsFn: (ids) => db.getProductsByIds(ids, { light: true }),
+        coPairCounts,
         models,
         bundleCfg,
         imageMode: body.imageMode || 'both',
@@ -1197,17 +1452,146 @@ async function handleApi(req, res, urlObj) {
       for (const rec of result.created) {
         db.upsertPairedSet(rec);
       }
+      const scopeLogLbl = scope === 'all' ? '全库候选池' : (scope === 'extended' ? '扩展搭配库' : '当前列表');
+      const batchEmbTag = result.embeddingUsed
+        ? (result.embeddingMode === 'live' ? ' · AI向量召回' : ' · 本地语义向量')
+        : '';
       db.addSyncLog(
         '批量生成搭配',
         result.mode,
-        `${scope === 'extended' ? '扩展搭配库' : '当前列表'} · ${setSize}件套`,
+        `${scopeLogLbl} · ${setSize}件套`,
         result.created.length,
         result.warnings.length ? 'partial' : 'ok',
-        result.notice || (result.warnings.length ? result.warnings.slice(0, 2).join('；') : `已写入 SQLite ${result.created.length} 套 ${setSize} 件套待审核搭配（目标 ${totalCount} 套）`)
+        result.notice || (result.warnings.length ? result.warnings.slice(0, 2).join('；') : `从${scopeLogLbl}（${poolQuery.totalScanned} 款${batchEmbTag}）分槽海选并写入 ${result.created.length} 套 ${setSize} 件套（目标 ${totalCount} 套）`)
       );
       return sendJson(res, 200, {
         ...result,
         pairedSets: db.listPairedSets()
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/products/profile-stats') {
+      return sendJson(res, 200, { ok: true, stats: db.getProductStyleProfileStats(), job: getEmbeddingJobSnapshot() });
+    }
+
+    if (method === 'POST' && pathname === '/api/products/rebuild-profiles') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权执行重建操作' });
+      }
+      const summary = db.rebuildAllProductStyleProfiles(null, { onlyMissing: false });
+      db.addSyncLog('重建穿搭画像', 'local', `全库 ${summary.scannedCount} 款`, summary.updatedCount, 'ok', `已刷新 ${summary.updatedCount} 款商品部位/季节/风格/色系画像与库存缓存`);
+      return sendJson(res, 200, {
+        ok: true,
+        summary,
+        stats: db.getProductStyleProfileStats()
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/ai/index-embeddings/start') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权启动向量补建任务' });
+      }
+      const body = await readBody(req);
+      const job = startEmbeddingIndexJob({
+        mode: String((body && body.mode) || 'auto'),
+        force: Boolean(body && body.force),
+        onlyMissing: Boolean(body && body.onlyMissing),
+        maxCount: body && body.maxCount ? Number(body.maxCount) : 0,
+        actor: adminSession.username,
+        silent: false
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        job,
+        stats: db.getProductStyleProfileStats()
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/ai/index-embeddings/status') {
+      return sendJson(res, 200, {
+        ok: true,
+        job: getEmbeddingJobSnapshot(),
+        stats: db.getProductStyleProfileStats()
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/ai/index-embeddings/cancel') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权停止向量补建任务' });
+      }
+      const job = cancelEmbeddingIndexJob();
+      return sendJson(res, 200, {
+        ok: true,
+        job,
+        stats: db.getProductStyleProfileStats()
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/ai/index-embeddings') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权执行向量索引构建' });
+      }
+      const body = await readBody(req);
+      const batchLimit = Math.max(1, Math.min(300, Math.floor(Number(body && body.limit) || 50)));
+      const reqMode = String((body && body.mode) || 'auto').toLowerCase();
+      const force = Boolean(body && body.force);
+      const aiConfig = db.getAiRelayConfig(true);
+      const { mode: effectiveMode, model: targetModel } = resolveEffectiveEmbeddingTarget(reqMode, aiConfig);
+      const queryOpts = {
+        force,
+        onlyMissing: !force && effectiveMode === 'local',
+        targetModel
+      };
+      const pending = db.listProductsMissingEmbeddings(batchLimit, queryOpts);
+      if (!pending.length) {
+        return sendJson(res, 200, {
+          ok: true,
+          mode: effectiveMode,
+          model: targetModel,
+          indexedCount: 0,
+          remainingEstimate: 0,
+          stats: db.getProductStyleProfileStats(),
+          message: '全库穿戴商品已完成向量索引'
+        });
+      }
+      const t0 = Date.now();
+      let entries = [];
+      let modelUsed = targetModel;
+      let latencyMs = 0;
+      if (effectiveMode === 'local') {
+        entries = pending.map((p) => ({
+          id: p.id,
+          embedding: outfitEngine.computeProductLocalVector(p),
+          model: targetModel
+        }));
+        latencyMs = Date.now() - t0;
+      } else {
+        const texts = pending.map((p) => outfitEngine.buildProductEmbeddingText(p));
+        const embRes = await ai.callEmbeddingScene(aiConfig, texts);
+        if (!embRes.ok) {
+          return sendJson(res, 200, {
+            ok: false,
+            mode: 'live',
+            error: embRes.error || '向量化失败',
+            stats: db.getProductStyleProfileStats()
+          });
+        }
+        modelUsed = embRes.model || targetModel;
+        latencyMs = embRes.latencyMs || (Date.now() - t0);
+        entries = pending.map((p, idx) => ({ id: p.id, embedding: embRes.embeddings[idx], model: modelUsed })).filter((e) => Array.isArray(e.embedding));
+      }
+      const saved = db.saveProductEmbeddingsBatch(entries, modelUsed);
+      const stats = db.getProductStyleProfileStats();
+      const remainingEstimate = db.countProductsPendingEmbeddings(queryOpts);
+      db.addSyncLog('构建商品向量', effectiveMode, modelUsed, saved, 'ok', `已为 ${saved} 款商品生成互补召回向量（累计 ${stats.embeddedWearable}/${stats.wearableTotal}）`);
+      return sendJson(res, 200, {
+        ok: true,
+        mode: effectiveMode,
+        model: modelUsed,
+        latencyMs,
+        indexedCount: saved,
+        remainingEstimate,
+        stats
       });
     }
 
@@ -1455,6 +1839,9 @@ async function handleApi(req, res, urlObj) {
           ? `成功 ${pulled.length}，未命中/失败 ${failed.length}: ${failed[0].error}`
           : `成功写入 SQLite ${pulled.length} 款（含 SKU、规格、详情图与采购价）${addToExt ? '，并加入扩展库' : ''}`
       );
+      if (pulled.length > 0) {
+        tryStartAutoEmbeddingBackfill('auto-pull');
+      }
       return sendJson(res, 200, {
         ok: pulled.length > 0 || failed.length === 0,
         mode: effectiveMode,
@@ -1791,7 +2178,7 @@ async function handleApi(req, res, urlObj) {
   }
 }
 
-db.initDb();
+db.initDb({ deferStyleProfileBackfill: true });
 
 const server = http.createServer((req, res) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -1804,11 +2191,29 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, HOST, () => {
   const cfg = db.getWoniugouConfig(false);
+  const pStats = db.getProductStyleProfileStats();
   console.log(`========================================================`);
   console.log(`  逛逛运动 · 老客套装搭配生产系统 已在本地启动`);
   console.log(`  SQLite 数据库 : ${path.relative(ROOT_DIR, db.dbPath)}`);
   console.log(`  蜗牛购 API    : ${cfg.apiBase} (${cfg.mode === 'live' ? `实时直连 HMAC · ${cfg.appKey}` : '样本调试模式'})`);
+  console.log(`  向量检索覆盖  : ${pStats.embeddedWearable}/${pStats.wearableTotal} 款穿戴品（AI向量 ${pStats.embeddedLive} · 本地语义 ${pStats.embeddedLocal}）`);
   console.log(`  管理后台地址  : http://127.0.0.1:${PORT}/admin/index.html`);
   console.log(`  前台商城地址  : http://127.0.0.1:${PORT}/shop/index.html`);
   console.log(`========================================================`);
+  setTimeout(async () => {
+    try {
+      const profRes = await db.backfillProductStyleProfilesOnceAsync();
+      if (profRes && profRes.updatedCount > 0) {
+        console.log(`[STYLE PROFILE] 后台迁移完成：已为 ${profRes.updatedCount} 款商品建立穿搭画像`);
+      }
+    } catch (err) {
+      console.warn('[STYLE PROFILE] 后台迁移异常:', err && err.message ? err.message : err);
+    }
+    if (process.env.DISABLE_AUTO_EMBEDDING_BACKFILL !== '1') {
+      const started = tryStartAutoEmbeddingBackfill('startup');
+      if (started && started.status === 'running') {
+        console.log(`[VECTOR INDEX] 已自动启动后台补建任务：${started.totalTarget} 款（引擎: ${started.mode} / ${started.model}）`);
+      }
+    }
+  }, 300);
 });
