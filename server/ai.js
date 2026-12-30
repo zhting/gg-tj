@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const woniugou = require('./woniugou');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const IMAGE_DIR = path.join(ROOT_DIR, 'image');
@@ -351,38 +352,45 @@ function catOf(p) {
   return (p && p.catPath && p.catPath[0]) || '其他';
 }
 
-const UNISEX_RE = /情侶|情侣|男女同款|男女通用|男女款|男女皆宜|男女适用|男女適用|中性款?|通用款|unisex/i;
-const FEMALE_CAT_RE = /女裝|女装|女鞋|女包|女士|女款|女童|連衣裙|连衣裙|半身裙|短裙|長裙|长裙|高跟|淑女|women|ladies|female/i;
-const MALE_CAT_RE = /男裝|男装|男鞋|男包|男士|男款|男童|men'?s|male/i;
-const FEMALE_TITLE_RE = /女士|女款|女裝|女装|女鞋|女包|女生|少女|淑女|連衣裙|连衣裙|半身裙|百褶裙|A字裙|短裙|長裙|长裙|小香風|小香风|露臍|露脐|吊帶|吊带|女(?!友|伴|神节|神節)/i;
-const MALE_TITLE_RE = /男士|男款|男裝|男装|男鞋|男包|男生|紳士|绅士|型男|男(?!友|女)/i;
+const NON_WEARABLE_CAT_RE = /家居|家纺|家紡|美妝|美妆|電子|电子|日用|清潔|清洁|洗護|洗护|個護|个护|廚房|厨房|餐具|食品|零食|寵物|宠物|母嬰用品|母婴用品|數碼|数码|家電|家电|文具/i;
+const NON_WEARABLE_TITLE_RE = /肥皂|香皂|手工皂|潔面皂|洁面皂|硫磺皂|裸皂|冷製皂|冷制皂|除蟎皂|除螨皂|皂$|洗衣液|洗衣凝珠|洗髮水|洗发水|沐浴露|護髮素|护发素|牙膏|牙刷|紙巾|纸巾|濕巾|湿巾|垃圾袋|拖把|抹布|刷子|清潔劑|清洁剂|洗碗|水杯|保溫杯|保温杯|馬克杯|马克杯|數據線|数据线|充電器|充电器|充電寶|充电宝|耳機|耳机|收納盒|收纳盒|掛鉤|挂钩|擺件|摆件|香薰|精油|面膜|口紅|口红|粉底|防曬霜|防晒霜|乳液|面霜|精華|精华|卸妝|卸妆/i;
 
-function detectProductGender(p) {
-  if (!p) return 'unisex';
-  // 1. Structured Woniugou gender field (1 = male, 2 = female, 0 = unspecified/unisex)
-  if (p.gender === 1 || p.gender === '1' || p.gender === '男' || p.gender === 'male') return 'male';
-  if (p.gender === 2 || p.gender === '2' || p.gender === '女' || p.gender === 'female') return 'female';
-
-  // 2. Category path & organize
+function isNonWearableConsumable(p) {
+  if (!p) return false;
   const catText = [
     ...(Array.isArray(p.catPath) ? p.catPath : []),
     p.organize || '',
-    p.categoryName || ''
+    p.categoryName || '',
+    ...(Array.isArray(p.categoryNames) ? p.categoryNames : [])
   ].join(' ');
-  if (UNISEX_RE.test(catText)) return 'unisex';
-  const catF = FEMALE_CAT_RE.test(catText);
-  const catM = MALE_CAT_RE.test(catText);
-  if (catF && !catM) return 'female';
-  if (catM && !catF) return 'male';
+  const titleText = `${p.title || ''} ${p.originalTitle || ''}`.trim();
+  if (/服裝|服装|運動鞋|运动鞋|包袋|鞋|靴|襪|袜|帽|圍巾|围巾|腰帶|腰带|皮帶|皮带|墨鏡|墨镜|眼鏡|眼镜|項鏈|项链|耳環|耳环|手鏈|手链|戒指|手錶|手表|髮夾|发夹|髮圈|发圈|鑰匙扣|钥匙扣/.test(titleText)) {
+    return false;
+  }
+  if (NON_WEARABLE_TITLE_RE.test(titleText)) return true;
+  if (NON_WEARABLE_CAT_RE.test(catText) && !/服裝|服装|運動鞋|运动鞋|包袋/.test(catOf(p))) return true;
+  return false;
+}
 
-  // 3. Title, originalTitle & keywords
-  const text = `${p.title || ''} ${p.originalTitle || ''} ${p.keywords || ''}`;
-  if (UNISEX_RE.test(text)) return 'unisex';
-  const titleF = FEMALE_TITLE_RE.test(text);
-  const titleM = MALE_TITLE_RE.test(text);
-  if (titleF && !titleM) return 'female';
-  if (titleM && !titleF) return 'male';
-  return 'unisex';
+function hasEnabledMaleModel(models) {
+  return (Array.isArray(models) ? models : []).some((m) => m && m.enabled && m.gender === '男');
+}
+
+function detectProductGender(p) {
+  if (!p) return 'unisex';
+  const catText = [
+    ...(Array.isArray(p.catPath) ? p.catPath : []),
+    p.organize || '',
+    p.categoryName || '',
+    ...(Array.isArray(p.categoryNames) ? p.categoryNames : [])
+  ].filter(Boolean).join(' ');
+  return woniugou.inferGenderLabel({
+    catText,
+    title: p.title || '',
+    originalTitle: p.originalTitle || '',
+    keywords: p.keywords || '',
+    explicitGender: p.gender
+  });
 }
 
 function genderLabelZh(g) {
@@ -403,7 +411,9 @@ function genderChar(g) {
   return '中性';
 }
 
-function isGenderCompatible(g1, g2) {
+function isGenderCompatible(g1, g2, opts = {}) {
+  const allowMale = opts.allowMale !== false;
+  if (!allowMale && g1 !== 'male' && g2 === 'male') return false;
   if (!g1 || !g2 || g1 === 'unisex' || g2 === 'unisex') return true;
   return g1 === g2;
 }
@@ -959,16 +969,34 @@ function computeRulePlans({ mainProduct, mainColor, candidates, style, rate, ski
   return combos.slice(0, 3);
 }
 
-async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, bundleCfg, style, rate, skipSoldOut, matchPrefSize }) {
+function sanitizeOutfitName(name, outfitGender, allowMale) {
+  let s = String(name || '').trim();
+  if (!s) return '';
+  if (outfitGender === 'female' || !allowMale) {
+    s = s.replace(/男士|男装|男裝|型男|男款/g, '女士');
+  }
+  return s.slice(0, 40);
+}
+
+async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, models, bundleCfg, style, rate, skipSoldOut, matchPrefSize }) {
   const justSoldOut = new Set((bundleCfg && Array.isArray(bundleCfg.justSoldOut) ? bundleCfg.justSoldOut : []).map(Number));
   const sizePref = bundleCfg && bundleCfg.user && bundleCfg.user.sizePref;
   const outfitLooks = (bundleCfg && bundleCfg.outfitLooks) || {};
   const effectiveRate = Number(rate) || (bundleCfg && bundleCfg.bundle && Number(bundleCfg.bundle.rate)) || 0.8;
   const mc = mainColor || defaultColorOf(mainProduct);
   const mainGender = detectProductGender(mainProduct);
+  const allowMale = Array.isArray(models) && models.length ? hasEnabledMaleModel(models) : false;
+  const mainWearable = !isNonWearableConsumable(mainProduct);
 
-  const genderCompatibleAll = allProducts.filter((p) => p.id !== mainProduct.id && isGenderCompatible(mainGender, detectProductGender(p)));
-  const candidates = genderCompatibleAll.filter((p) => {
+  const genderCompatibleAll = allProducts.filter((p) => (
+    p.id !== mainProduct.id && isGenderCompatible(mainGender, detectProductGender(p), { allowMale })
+  ));
+  const wearableCompatible = mainWearable
+    ? genderCompatibleAll.filter((p) => !isNonWearableConsumable(p))
+    : genderCompatibleAll;
+  const baseCompatible = wearableCompatible.length >= 2 ? wearableCompatible : genderCompatibleAll;
+
+  const candidates = baseCompatible.filter((p) => {
     if (p.status != null && Number(p.status) !== 10 && Number(p.status) !== 1) return false;
     if (skipSoldOut && (justSoldOut.has(Number(p.id)) || totalStockOf(p) <= 0)) return false;
     if (matchPrefSize && !hasPrefSizeStock(p, sizePref)) return false;
@@ -977,7 +1005,7 @@ async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, b
 
   const effectiveCandidates = candidates.length >= 2
     ? candidates
-    : (genderCompatibleAll.length >= 2 ? genderCompatibleAll : allProducts.filter((p) => p.id !== mainProduct.id));
+    : (baseCompatible.length >= 2 ? baseCompatible : (genderCompatibleAll.length >= 2 ? genderCompatibleAll : allProducts.filter((p) => p.id !== mainProduct.id)));
 
   const rulePlans = computeRulePlans({
     mainProduct,
@@ -1010,14 +1038,23 @@ async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, b
       return `- ID:${p.id} | 性别:${genderLabelZh(detectProductGender(p))} | 品类:${catOf(p)}/${(p.catPath || [])[2] || ''} | 标题:${p.title} | 售价:${sellPriceOf(p)} | 成本:${p.costTwd || 0} | 颜色:[${colors}]`;
     }).join('\n');
 
+  const genderPromptRule = allowMale
+    ? '性别约束（必须严格遵守）：严禁混搭男装/男款与女装/女款！男款主商品只能搭配男款或中性通用单品，女款主商品只能搭配女款或中性通用单品；中性通用主商品所选搭配单品之间也不得同时包含男款与女款。'
+    : '性别约束（必须严格遵守）：本店当前以女装为主营（模特库仅配置女模），严禁混入男款单品，也严禁将方案命名为「男士/男装/型男」套装！女款与中性单品应统一按女装/百搭穿搭风格搭配与命名。';
+
+  const wearableRule = mainWearable
+    ? '穿戴协调约束：主商品为服装/鞋袜/包袋/配饰类穿戴单品，优先搭配同类或互补的穿戴时尚单品，避免把香皂、洗护清洁、厨具等非穿戴日用消耗品混入穿搭套装。'
+    : '';
+
   const prompt = [
     `主商品：ID:${mainProduct.id}，性别:${genderLabelZh(mainGender)}，标题:${mainProduct.title}，主选颜色:${mc ? mc.name : '默认'}，品类:${catOf(mainProduct)}`,
     `风格目标：${style}，折扣率：${effectiveRate}，跳过售完：${skipSoldOut ? '是' : '否'}，匹配老客尺码：${matchPrefSize ? JSON.stringify(sizePref || {}) : '否'}`,
-    '性别约束（必须严格遵守）：严禁混搭男装/男款与女装/女款！男款主商品只能搭配男款或中性通用单品，女款主商品只能搭配女款或中性通用单品；中性通用主商品所选搭配单品之间也不得同时包含男款与女款。',
+    genderPromptRule,
+    wearableRule,
     `可选商品池：\n${catalogLines}`,
     '请从可选商品池中选择 2 件不同的互补商品，组成 3 套推荐套装方案。严格只输出 JSON 数组，不要输出任何额外解释：',
     '[{"name":"方案名","matchPids":[商品ID1,商品ID2],"matchColors":["颜色1","颜色2"],"tags":["标签1","标签2"],"score":95,"reason":"简短搭配理由"}]'
-  ].join('\n\n');
+  ].filter(Boolean).join('\n\n');
 
   const res = await callChatScene(aiConfig, 'create_plan', prompt, '你是电商服装穿搭顾问，只返回合法 JSON 数组，只能使用给定商品池中的真实 ID，严禁男装女装混搭。');
   if (!res.ok || res.mode !== 'live') {
@@ -1035,7 +1072,7 @@ async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, b
   if (Array.isArray(parsed)) {
     for (const item of parsed) {
       const mIds = Array.isArray(item.matchPids)
-        ? item.matchPids.map(Number).filter((id) => id !== mainProduct.id && byId.has(id) && isGenderCompatible(mainGender, detectProductGender(byId.get(id))))
+        ? item.matchPids.map(Number).filter((id) => id !== mainProduct.id && byId.has(id) && isGenderCompatible(mainGender, detectProductGender(byId.get(id)), { allowMale }))
         : [];
       const uniq = [...new Set(mIds)].slice(0, 2);
       if (uniq.length < 2) continue;
@@ -1055,7 +1092,7 @@ async function recommendPlans({ aiConfig, mainProduct, mainColor, allProducts, b
       const look = resolveLookUrl(outfitLooks, [mainProduct.id, p1.id, p2.id]);
       plans.push({
         id: `${mainProduct.id}_${mc ? mc.id + '_' : ''}${p1.id}_${p2.id}`,
-        name: String(item.name || `${mc ? mc.name + ' · ' : ''}${p1.title.slice(0, 6)}套装`).slice(0, 40),
+        name: sanitizeOutfitName(item.name || `${mc ? mc.name + ' · ' : ''}${p1.title.slice(0, 6)}套装`, outfitGender, allowMale),
         score: Math.max(60, Math.min(99, Number(item.score) || 90)),
         tags: Array.isArray(item.tags) && item.tags.length ? item.tags.slice(0, 3).map(String) : [genderOutfitLabelZh(outfitGender), 'AI 推荐'],
         reason: String(item.reason || 'AI 根据性别、品类与配色协调度推荐'),
@@ -1113,21 +1150,24 @@ function pickModelForProduct(models, mainProduct, matchProducts = []) {
     return { code: '', name: '女装默认模特', region: '台湾', gender: '女', ageGroup: '25-34岁', bodyType: '标准修身', photo: '' };
   }
   if (outfitGender === 'male') {
+    // 严格遵守模特库配置：仅当模特库中明确启用了男模时才使用男模，绝不凭空编造男模
     const hitEnabled = enabledModels.find((m) => m.gender === '男');
     if (hitEnabled) return hitEnabled;
-    const hitAny = allModels.find((m) => m && m.gender === '男');
-    if (hitAny) return hitAny;
+    const fallbackFemale = enabledModels.find((m) => m.gender === '女') || allModels.find((m) => m && m.gender === '女');
+    if (fallbackFemale) return fallbackFemale;
     const neutral = enabledModels.find((m) => m.gender === '中性') || allModels.find((m) => m && m.gender === '中性');
-    if (neutral) return { ...neutral, gender: '男' };
-    return { code: '', name: '男装默认模特', region: '台湾', gender: '男', ageGroup: '25-34岁', bodyType: '标准修身', photo: '' };
+    if (neutral) return { ...neutral, gender: '女' };
+    return { code: '', name: '女装默认模特', region: '台湾', gender: '女', ageGroup: '25-34岁', bodyType: '标准修身', photo: '' };
   }
 
-  // Unisex outfit: prefer female or unisex model first (store catalog is womenswear-first)
+  // Unisex outfit: always prefer enabled female model (store catalog is womenswear-first)
   const femaleHit = enabledModels.find((m) => m.gender === '女');
   if (femaleHit) return femaleHit;
+  const anyFemale = allModels.find((m) => m && m.gender === '女');
+  if (anyFemale) return anyFemale;
   const neutralHit = enabledModels.find((m) => m.gender === '中性');
-  if (neutralHit) return neutralHit;
-  return enabledModels[0] || allModels.find((m) => m && m.gender === '女') || allModels[0] || null;
+  if (neutralHit) return { ...neutralHit, gender: '女' };
+  return { code: '', name: '女装默认模特', region: '台湾', gender: '女', ageGroup: '25-34岁', bodyType: '标准修身', photo: '' };
 }
 
 async function generateModelProfile({ aiConfig, input, existingModels }) {
@@ -1256,6 +1296,15 @@ function scoreOutfitCandidate(mp, mainColor, matchPids, matchColors, byId, targe
     for (const mpid of matchPids) {
       const pObj = byId.get(mpid);
       if (pObj && detectProductGender(pObj) === mainG) score += 6;
+    }
+  }
+
+  // Penalize mixing non-wearable household/personal-care consumables (e.g. soap) into wearable fashion outfits
+  const mainWearable = !isNonWearableConsumable(mp);
+  if (mainWearable) {
+    for (const mpid of matchPids) {
+      const pObj = byId.get(mpid);
+      if (pObj && isNonWearableConsumable(pObj)) score -= 80;
     }
   }
 
@@ -1528,19 +1577,21 @@ function buildModelLookReferencePrompt(productRefs, modelProfile, hasModelPortra
   const refLines = productRefs
     .map((r, i) => `- Reference Image ${i + 1}: ${r.enLabel}`)
     .join('\n');
-  const effectiveGender = outfitGender === 'female'
-    ? 'female'
-    : (outfitGender === 'male'
-      ? 'male'
-      : (modelProfile && modelProfile.gender === '女'
-        ? 'female'
-        : (modelProfile && modelProfile.gender === '男' ? 'male' : 'stylish East Asian')));
-  const genderWord = effectiveGender === 'female' ? 'female' : (effectiveGender === 'male' ? 'male' : 'East Asian');
-  const genderRule = effectiveGender === 'female'
-    ? 'GENDER & FIT REQUIREMENT: This is a WOMENSWEAR outfit. The model MUST be a female fashion model (woman) with natural feminine proportions and womenswear styling.'
-    : (effectiveGender === 'male'
-      ? 'GENDER & FIT REQUIREMENT: This is a MENSWEAR outfit. The model MUST be a male fashion model (man) with natural masculine proportions and menswear styling.'
-      : 'GENDER & FIT REQUIREMENT: Style naturally as a coordinated unisex athletic-casual outfit.');
+  // 优先遵循已选定模特档案的性别（当店铺模特库仅启用女模时，杜绝生图模型误出男模）；仅当明确选用男模或男装且未指定女模时才用男模；中性/未指定默认女模
+  let effectiveGender = 'female';
+  if (modelProfile && modelProfile.gender === '女') {
+    effectiveGender = 'female';
+  } else if (modelProfile && modelProfile.gender === '男') {
+    effectiveGender = outfitGender === 'female' ? 'female' : 'male';
+  } else if (outfitGender === 'male') {
+    effectiveGender = 'male';
+  } else {
+    effectiveGender = 'female';
+  }
+  const genderWord = effectiveGender === 'male' ? 'male' : 'female';
+  const genderRule = effectiveGender === 'male'
+    ? 'GENDER & FIT REQUIREMENT: This is a MENSWEAR outfit. The model MUST be a male fashion model (man) with natural masculine proportions and menswear styling.'
+    : 'GENDER & FIT REQUIREMENT: This is a WOMENSWEAR outfit. The model MUST be a female fashion model (woman) with natural feminine proportions and womenswear styling. NEVER depict a male model or man.';
   const modelDesc = modelProfile
     ? `${modelProfile.region || 'East Asian'} ${genderWord} fashion model, age ${modelProfile.ageGroup || '25-34'}, ${modelProfile.bodyType || 'well-proportioned build'}`
     : `East Asian ${genderWord} fashion model`;
@@ -1568,7 +1619,10 @@ async function generateOutfitImages({ aiConfig, mainProduct, mainColor, matchPro
 
   const outfitGender = resolveOutfitGender(mainProduct, matchProducts);
   const outfitGenderLabel = genderOutfitLabelZh(outfitGender);
-  const modelGenderChar = outfitGender === 'female' ? '女' : (outfitGender === 'male' ? '男' : ((modelProfile && modelProfile.gender) || '中性'));
+  const effectiveModelGender = (modelProfile && modelProfile.gender === '女')
+    ? '女'
+    : ((modelProfile && modelProfile.gender === '男' && outfitGender !== 'female') ? '男' : '女');
+  const modelGenderChar = effectiveModelGender;
   const productRefs = collectOutfitReferenceImages(mainProduct, mainColor, matchProducts, matchColors);
   const notes = [];
   const warnings = [];
@@ -1617,10 +1671,8 @@ async function generateOutfitImages({ aiConfig, mainProduct, mainColor, matchPro
   }
 
   if (wantModelLook) {
-    // Only pass model photo as identity reference if it is a dedicated portrait (not an old preset outfit look) AND its gender does not conflict with the outfit's gender
-    const modelGenderConflict =
-      (outfitGender === 'female' && modelProfile && modelProfile.gender === '男') ||
-      (outfitGender === 'male' && modelProfile && modelProfile.gender === '女');
+    // Only pass model photo as identity reference if it is a dedicated portrait (not an old preset outfit look) AND its gender does not conflict with a female outfit
+    const modelGenderConflict = outfitGender === 'female' && modelProfile && modelProfile.gender === '男';
     const modelPhotoUrl = (!modelGenderConflict && modelProfile && modelProfile.photo && !isPresetOutfitLookPath(modelProfile.photo))
       ? String(modelProfile.photo).trim()
       : '';
@@ -1696,10 +1748,12 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
   const useLiveFlatlay = hasRelayAuth && genImages.includes('flatlay') && Boolean(aiConfig.scenes.img_flatlay && aiConfig.scenes.img_flatlay.enabled);
   const useLiveModelLook = hasRelayAuth && genImages.includes('model') && Boolean(aiConfig.scenes.img_model_look && aiConfig.scenes.img_model_look.enabled);
 
+  const allowMale = hasEnabledMaleModel(models);
   const targetById = new Map(targets.map((p) => [Number(p.id), p]));
   const candidateIdsFor = (mainPid) => {
     const mainProd = byId.get(mainPid);
     const mainGender = detectProductGender(mainProd);
+    const mainWearable = !isNonWearableConsumable(mainProd);
     let rawIds;
     if (scope === 'list') {
       rawIds = (listPids || []).map(Number).filter((id) => id !== mainPid && byId.has(id));
@@ -1707,7 +1761,12 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
       const extPool = (extLibPids || []).map(Number).filter((id) => id !== mainPid && byId.has(id));
       rawIds = extPool.length ? extPool : allProducts.map((p) => Number(p.id)).filter((id) => id !== mainPid);
     }
-    return rawIds.filter((id) => isGenderCompatible(mainGender, detectProductGender(byId.get(id))));
+    const genderMatched = rawIds.filter((id) => isGenderCompatible(mainGender, detectProductGender(byId.get(id)), { allowMale }));
+    if (mainWearable) {
+      const wearableMatched = genderMatched.filter((id) => !isNonWearableConsumable(byId.get(id)));
+      if (wearableMatched.length >= matchCount) return wearableMatched;
+    }
+    return genderMatched;
   };
 
   const warnings = [];
@@ -1733,10 +1792,14 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
     }).join('\n');
     const idSlotsExample = Array.from({ length: matchCount }, (_, idx) => `ID${idx + 1}`).join(',');
     const colorSlotsExample = Array.from({ length: matchCount }, (_, idx) => `"色${idx + 1}"`).join(',');
+    const genderRuleText = allowMale
+      ? '性别硬性约束：严格区分男装/男款与女装/女款，严禁在同一套中混搭男款与女款！男款主商品只能搭配男款或中性通用单品，女款主商品只能搭配女款或中性通用单品；中性通用主商品所选的搭配单品之间也不得同时出现男款和女款。'
+      : '性别硬性约束：本店当前以女装为主营（模特库仅启用女模），严禁混入男款单品，也严禁将套装命名为「男士/男装/型男」等男装名称！所有女款与中性单品均应按女装/百搭穿搭逻辑组合与命名。';
     const prompt = [
       `请你从以下商品范围中，按搭配效果最优（性别严格一致、跨品类协调、色彩和谐、库存充足、尽量分散不重复）原则，精选并排序出恰好 ${targetTotal} 套「${pieceCount} 件套」搭配方案。`,
       `件数硬性约束：每套必须恰好为 ${pieceCount} 件套，即 1 个主商品（mainPid）+ 恰好 ${matchCount} 件互不相同且不同于主商品的搭配品（matchPids 数组长度必须严格等于 ${matchCount}）。`,
-      '性别硬性约束：严格区分男装/男款与女装/女款，严禁在同一套中混搭男款与女款！男款主商品只能搭配男款或中性通用单品，女款主商品只能搭配女款或中性通用单品；中性通用主商品所选的搭配单品之间也不得同时出现男款和女款。',
+      genderRuleText,
+      '穿戴协调约束：服装/鞋靴/袜子/包袋/配饰类穿戴主商品必须优先搭配穿戴时尚单品，避免把香皂/裸皂/日化清洁/家居日杂等非穿戴消耗品混入穿搭套装。',
       `可选主商品池（共 ${targets.length} 款）：\n${mainPoolDesc}`,
       `候选搭配单品池（${scope === 'extended' ? '扩展搭配库' : '当前列表'}）：\n${matchPoolDesc}`,
       `严格只返回 JSON 对象（每套包含 1 个主商品与恰好 ${matchCount} 件不同的搭配品）：`,
@@ -1871,6 +1934,7 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
 
     const colorLabel = (mainColor ? mainColor.name : '') + (matchPids.length ? ' × ' + matchPids.map((id) => (matchColors[id] ? matchColors[id].name : '')).filter(Boolean).join('/') : '');
     const defaultName = `${mp.title.slice(0, 8)}${mainColor ? '·' + mainColor.name : ''} ${pieceCount}件套`;
+    const safePairName = sanitizeOutfitName(pairName, outfitGender, allowMale);
     created.push({
       id: `ps_${mainPid}_${mainColor ? mainColor.id + '_' : ''}${matchPids.join('_')}_${Date.now().toString(36).slice(-4)}${crypto.randomBytes(2).toString('hex')}`,
       code: nextCodeFn(),
@@ -1879,7 +1943,7 @@ async function batchPairProducts({ aiConfig, targets, scope, listPids, allProduc
       mainColor,
       matchPids,
       matchColors,
-      name: pairName || defaultName,
+      name: safePairName || defaultName,
       tplName,
       rate,
       source: aiMode === 'live' ? 'ai' : 'rule',
@@ -2036,6 +2100,8 @@ module.exports = {
   totalStockOf,
   catOf,
   detectProductGender,
+  isNonWearableConsumable,
+  hasEnabledMaleModel,
   genderLabelZh,
   genderOutfitLabelZh,
   isGenderCompatible,
@@ -2047,6 +2113,7 @@ module.exports = {
   loadReferenceImage,
   loadReferenceImages,
   collectOutfitReferenceImages,
+  buildModelLookReferencePrompt,
   callChatScene,
   callImageScene,
   generateOutfitImages,

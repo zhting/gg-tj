@@ -177,21 +177,67 @@ function mapToAllowedTopCat(catPath, organize, title) {
   return l1 || '其他';
 }
 
-function inferGenderFromProduct(catPath, title, explicitGender) {
+const GENDER_UNISEX_RE = /情侶|情侣|男女同款|男女通用|男女款|男女皆宜|男女适用|男女適用|中性款?|通用款|\bunisex\b/i;
+const GENDER_STRIP_BOTH_RE = /男女同款|男女通用|男女款|男女皆宜|男女適用|男女适用|男女/g;
+const GENDER_FEMALE_CAT_RE = /女裝|女装|女鞋|女包|女襪|女袜|女士|女款|女童|女帽|女飾|女饰|女表|女錶|女內衣|女内衣|內衣女|内衣女|文胸|胸罩|絲襪|丝袜|打底褲|打底裤|洋裝|洋装|連衣裙|连衣裙|半身裙|短裙|長裙|长裙|高跟|淑女|\bwomen'?s?\b|\bladies\b|\bfemale\b/i;
+const GENDER_MALE_CAT_RE = /男裝|男装|男鞋|男包|男襪|男袜|男士|男款|男童|男帽|男飾|男饰|男表|男錶|男內衣|男内衣|\bmen'?s?\b|\bmale\b/i;
+const GENDER_FEMALE_TITLE_RE = /女士|女款|女裝|女装|女鞋|女包|女襪|女袜|襪子女|袜子女|短襪女|短袜女|中筒襪女|中筒袜女|長襪女|长袜女|船襪女|船袜女|絲襪|丝袜|褲襪|裤袜|打底褲|打底裤|女生|少女|淑女|女神|辣妹|御姐|名媛|媽媽|妈妈|孕婦|孕妇|洋裝|洋装|連衣裙|连衣裙|半身裙|百褶裙|A字裙|短裙|長裙|长裙|碎花裙|吊帶裙|吊带裙|高跟鞋|瑪麗珍|玛丽珍|芭蕾鞋|小香風|小香风|露臍|露脐|吊帶|吊带|文胸|胸罩|抹胸|雪紡|雪纺|蕾絲|蕾丝|花邊|花边|顯瘦|显瘦|高腰|打底衫|減齡|减龄|女(?!友|伴|神节|神節)|\bwomen'?s?\b|\bladies\b|\bfemale\b/i;
+const GENDER_MALE_TITLE_RE = /男士|男款|男裝|男装|男鞋|男包|男襪|男袜|襪子男|袜子男|男生|紳士|绅士|型男|男(?!友|女)|\bmen'?s?\b|\bmale\b/i;
+
+function inferGenderLabel({ catText = '', title = '', originalTitle = '', keywords = '', explicitGender = 0 } = {}) {
+  const cat = String(catText || '');
+  if (cat && !GENDER_UNISEX_RE.test(cat)) {
+    const catF = GENDER_FEMALE_CAT_RE.test(cat);
+    const catM = GENDER_MALE_CAT_RE.test(cat);
+    if (catF && !catM) return 'female';
+    if (catM && !catF) return 'male';
+  }
+
+  const primaryTitle = `${title || ''} ${originalTitle || ''}`.trim();
+  const fullText = `${primaryTitle} ${keywords || ''}`.trim();
+  const cleanPrimary = primaryTitle.replace(GENDER_STRIP_BOTH_RE, ' ');
+  const headTitle = cleanPrimary.slice(0, 12);
+  const headF = GENDER_FEMALE_TITLE_RE.test(headTitle);
+  const headM = GENDER_MALE_TITLE_RE.test(headTitle);
+  if (headF && !headM) return 'female';
+  if (headM && !headF) return 'male';
+
+  if (GENDER_UNISEX_RE.test(primaryTitle)) return 'unisex';
+
+  const cleanFull = fullText.replace(GENDER_STRIP_BOTH_RE, ' ');
+  const fullF = GENDER_FEMALE_TITLE_RE.test(cleanFull);
+  const fullM = GENDER_MALE_TITLE_RE.test(cleanFull);
+  if (fullF && !fullM) return 'female';
+  if (fullM && !fullF) return 'male';
+  if (fullF && fullM) {
+    const idxF = cleanFull.search(GENDER_FEMALE_TITLE_RE);
+    const idxM = cleanFull.search(GENDER_MALE_TITLE_RE);
+    if (idxF >= 0 && (idxM < 0 || idxF < idxM)) return 'female';
+    if (idxM >= 0 && (idxF < 0 || idxM < idxF)) return 'male';
+  }
+
   const g = Number(explicitGender);
-  if (g === 1 || g === 2) return g;
-  const cp = Array.isArray(catPath) ? catPath.join(' ') : '';
-  const hasCatF = /女裝|女装|女鞋|女包|女士|女款|女童|內衣|内衣|洋裝|洋装|連衣裙|连衣裙|半身裙|短裙|文胸/.test(cp);
-  const hasCatM = /男裝|男装|男鞋|男包|男士|男款|男童/.test(cp);
-  if (hasCatF && !hasCatM) return 2;
-  if (hasCatM && !hasCatF) return 1;
-  const t = String(title || '');
-  if (/情侶|情侣|男女通用|男女同款|中性/.test(t)) return 0;
-  const hasTF = /女士|女款|女裝|女装|女鞋|女包|女生|女$|女\s|洋裝|洋装|連衣裙|连衣裙|半身裙|小西裝|小西装|打底衫|顯瘦|显瘦|高腰|雪紡|雪纺|蕾絲|蕾丝/.test(t);
-  const hasTM = /男士|男款|男裝|男装|男鞋|男包|男生|男$|男\s/.test(t);
-  if (hasTF && !hasTM) return 2;
-  if (hasTM && !hasTF) return 1;
-  return 0;
+  if (g === 2 || explicitGender === '女' || explicitGender === 'female') return 'female';
+  if (g === 1 || explicitGender === '男' || explicitGender === 'male') return 'male';
+  return 'unisex';
+}
+
+function inferGenderFromProduct(catPath, title, explicitGender, extra = {}) {
+  const cp = Array.isArray(catPath) ? catPath.join(' ') : String(catPath || '');
+  const catText = [
+    cp,
+    extra && extra.organize ? extra.organize : '',
+    extra && extra.categoryName ? extra.categoryName : '',
+    Array.isArray(extra && extra.categoryNames) ? extra.categoryNames.join(' ') : ''
+  ].filter(Boolean).join(' ');
+  const label = inferGenderLabel({
+    catText,
+    title: String(title || ''),
+    originalTitle: String((extra && extra.originalTitle) || ''),
+    keywords: String((extra && extra.keywords) || ''),
+    explicitGender
+  });
+  return label === 'female' ? 2 : (label === 'male' ? 1 : 0);
 }
 
 /* ---------- 实测样本与本地调试数据集（无 AppKey/AppSecret 时用于本地联调） ---------- */
@@ -763,7 +809,13 @@ function normalizeProductDetail(body, categoryTree) {
   const rawPath = resolveCategoryPath(primaryCatId, primaryCatName, categoryTree, ext.organize);
   const topCat = mapToAllowedTopCat(rawPath, ext.organize || rawPath[0], body.title);
   const catPath = [topCat, rawPath[1] || rawPath[0], rawPath[2] || rawPath[1] || rawPath[0]];
-  const gender = inferGenderFromProduct(rawPath, body.title, body.gender);
+  const gender = inferGenderFromProduct(rawPath, body.title, body.gender, {
+    organize: ext.organize || '',
+    categoryName: primaryCatName,
+    categoryNames,
+    originalTitle: ext.originalTitle || '',
+    keywords: body.keywords || ''
+  });
 
   const rawSkus = Array.isArray(body.skus)
     ? body.skus
@@ -1173,6 +1225,8 @@ module.exports = {
   buildSignedHeaders,
   unwrapExternalResponse,
   parseProductParamsHtml,
+  inferGenderLabel,
+  inferGenderFromProduct,
   normalizeProductDetail,
   pickBestSkuImage,
   getEffectiveMode,

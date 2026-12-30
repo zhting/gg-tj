@@ -568,6 +568,7 @@ async function handleApi(req, res, urlObj) {
         pairedSetCount: stats.pairedSetCount,
         legacyCount: stats.legacyCount,
         legacyCleanup: db.getLegacyCleanupSummary(),
+        genderRecompute: db.getGenderRecomputeSummary(),
         serverTime: db.nowIso()
       });
     }
@@ -1112,11 +1113,13 @@ async function handleApi(req, res, urlObj) {
       const allProducts = Array.from(poolMap.values());
       const aiConfig = db.getAiRelayConfig(true);
       const bundleCfg = db.getBundleCfg();
+      const models = db.listModels();
       const result = await ai.recommendPlans({
         aiConfig,
         mainProduct,
         mainColor: body.mainColor || null,
         allProducts,
+        models,
         bundleCfg,
         style: String(body.style || 'commute'),
         rate: Number(body.rate) || (bundleCfg && bundleCfg.bundle && Number(bundleCfg.bundle.rate)) || 0.8,
@@ -1228,11 +1231,12 @@ async function handleApi(req, res, urlObj) {
 
       const models = db.listModels();
       const outfitGender = ai.resolveOutfitGender(mainProduct, matchProducts);
+      const allowMale = ai.hasEnabledMaleModel(models);
       const isModelGenderMatch = (m) => {
-        if (!m) return false;
+        if (!m || !m.enabled) return false;
         if (outfitGender === 'female') return m.gender === '女';
-        if (outfitGender === 'male') return m.gender === '男';
-        return true;
+        if (outfitGender === 'male') return allowMale ? m.gender === '男' : m.gender === '女';
+        return m.gender === '女' || m.gender === '中性';
       };
       let modelProfile = null;
       if (body.modelId) modelProfile = models.find((m) => m.id === String(body.modelId)) || null;

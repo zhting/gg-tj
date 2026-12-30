@@ -5482,33 +5482,53 @@
     '</div>';
   }
 
-  var UNISEX_RE = /情侶|情侣|男女同款|男女通用|男女款|男女皆宜|男女适用|男女適用|中性款?|通用款|unisex/i;
-  var FEMALE_CAT_RE = /女裝|女装|女鞋|女包|女士|女款|女童|連衣裙|连衣裙|半身裙|短裙|長裙|长裙|高跟|淑女|women|ladies|female/i;
-  var MALE_CAT_RE = /男裝|男装|男鞋|男包|男士|男款|男童|men'?s|male/i;
-  var FEMALE_TITLE_RE = /女士|女款|女裝|女装|女鞋|女包|女生|少女|淑女|連衣裙|连衣裙|半身裙|百褶裙|A字裙|短裙|長裙|长裙|小香風|小香风|露臍|露脐|吊帶|吊带|女(?!友|伴|神节|神節)/i;
-  var MALE_TITLE_RE = /男士|男款|男裝|男装|男鞋|男包|男生|紳士|绅士|型男|男(?!友|女)/i;
+  var UNISEX_RE = /情侶|情侣|男女同款|男女通用|男女款|男女皆宜|男女适用|男女適用|中性款?|通用款|\bunisex\b/i;
+  var STRIP_BOTH_GENDER_RE = /男女同款|男女通用|男女款|男女皆宜|男女適用|男女适用|男女/g;
+  var FEMALE_CAT_RE = /女裝|女装|女鞋|女包|女襪|女袜|女士|女款|女童|女帽|女飾|女饰|女表|女錶|女內衣|女内衣|內衣女|内衣女|文胸|胸罩|絲襪|丝袜|打底褲|打底裤|洋裝|洋装|連衣裙|连衣裙|半身裙|短裙|長裙|长裙|高跟|淑女|\bwomen'?s?\b|\bladies\b|\bfemale\b/i;
+  var MALE_CAT_RE = /男裝|男装|男鞋|男包|男襪|男袜|男士|男款|男童|男帽|男飾|男饰|男表|男錶|男內衣|男内衣|\bmen'?s?\b|\bmale\b/i;
+  var FEMALE_TITLE_RE = /女士|女款|女裝|女装|女鞋|女包|女襪|女袜|襪子女|袜子女|短襪女|短袜女|中筒襪女|中筒袜女|長襪女|长袜女|船襪女|船袜女|絲襪|丝袜|褲襪|裤袜|打底褲|打底裤|女生|少女|淑女|女神|辣妹|御姐|名媛|媽媽|妈妈|孕婦|孕妇|洋裝|洋装|連衣裙|连衣裙|半身裙|百褶裙|A字裙|短裙|長裙|长裙|碎花裙|吊帶裙|吊带裙|高跟鞋|瑪麗珍|玛丽珍|芭蕾鞋|小香風|小香风|露臍|露脐|吊帶|吊带|文胸|胸罩|抹胸|雪紡|雪纺|蕾絲|蕾丝|花邊|花边|顯瘦|显瘦|高腰|打底衫|減齡|减龄|女(?!友|伴|神节|神節)|\bwomen'?s?\b|\bladies\b|\bfemale\b/i;
+  var MALE_TITLE_RE = /男士|男款|男裝|男装|男鞋|男包|男襪|男袜|襪子男|袜子男|男生|紳士|绅士|型男|男(?!友|女)|\bmen'?s?\b|\bmale\b/i;
 
   function detectProductGender(pOrId) {
     var p = (pOrId && typeof pOrId === 'object') ? pOrId : PM[pOrId];
     if (!p) return 'unisex';
-    if (p.gender === 1 || p.gender === '1' || p.gender === '男' || p.gender === 'male') return 'male';
-    if (p.gender === 2 || p.gender === '2' || p.gender === '女' || p.gender === 'female') return 'female';
     var catPath = (Array.isArray(p.catPath) && p.catPath.length) ? p.catPath : catPathOf(p.id);
-    var catText = (catPath || []).concat([p.organize || '', p.categoryName || '']).join(' ');
-    if (UNISEX_RE.test(catText)) return 'unisex';
-    var catF = FEMALE_CAT_RE.test(catText);
-    var catM = MALE_CAT_RE.test(catText);
-    if (catF && !catM) return 'female';
-    if (catM && !catF) return 'male';
-    var text = (p.title || '') + ' ' + (p.originalTitle || '') + ' ' + (p.keywords || '');
-    if (UNISEX_RE.test(text)) return 'unisex';
-    var titleF = FEMALE_TITLE_RE.test(text);
-    var titleM = MALE_TITLE_RE.test(text);
+    var catText = (catPath || []).concat([p.organize || '', p.categoryName || '']).concat(Array.isArray(p.categoryNames) ? p.categoryNames : []).join(' ');
+    if (catText && !UNISEX_RE.test(catText)) {
+      var catF = FEMALE_CAT_RE.test(catText);
+      var catM = MALE_CAT_RE.test(catText);
+      if (catF && !catM) return 'female';
+      if (catM && !catF) return 'male';
+    }
+    var primaryTitle = ((p.title || '') + ' ' + (p.originalTitle || '')).trim();
+    var fullText = (primaryTitle + ' ' + (p.keywords || '')).trim();
+    var cleanPrimary = primaryTitle.replace(STRIP_BOTH_GENDER_RE, ' ');
+    var headTitle = cleanPrimary.slice(0, 12);
+    var headF = FEMALE_TITLE_RE.test(headTitle);
+    var headM = MALE_TITLE_RE.test(headTitle);
+    if (headF && !headM) return 'female';
+    if (headM && !headF) return 'male';
+    if (UNISEX_RE.test(primaryTitle)) return 'unisex';
+    var cleanFull = fullText.replace(STRIP_BOTH_GENDER_RE, ' ');
+    var titleF = FEMALE_TITLE_RE.test(cleanFull);
+    var titleM = MALE_TITLE_RE.test(cleanFull);
     if (titleF && !titleM) return 'female';
     if (titleM && !titleF) return 'male';
+    if (titleF && titleM) {
+      var idxF = cleanFull.search(FEMALE_TITLE_RE);
+      var idxM = cleanFull.search(MALE_TITLE_RE);
+      if (idxF >= 0 && (idxM < 0 || idxF < idxM)) return 'female';
+      if (idxM >= 0 && (idxF < 0 || idxM < idxF)) return 'male';
+    }
+    if (p.gender === 2 || p.gender === '2' || p.gender === '女' || p.gender === 'female') return 'female';
+    if (p.gender === 1 || p.gender === '1' || p.gender === '男' || p.gender === 'male') return 'male';
     return 'unisex';
   }
+  function hasEnabledMaleModel() {
+    return (ST.models || []).some(function (m) { return m && m.enabled && m.gender === '男'; });
+  }
   function isGenderCompatible(g1, g2) {
+    if (!hasEnabledMaleModel() && g1 !== 'male' && g2 === 'male') return false;
     if (!g1 || !g2 || g1 === 'unisex' || g2 === 'unisex') return true;
     return g1 === g2;
   }
@@ -5564,16 +5584,18 @@
       return { code: '', name: '女装默认模特', region: '台湾', gender: '女', ageGroup: '25-34岁', photo: '' };
     }
     if (outfitG === 'male') {
-      var mHit = active.filter(function (m) { return m.gender === '男'; })[0] || allModels.filter(function (m) { return m && m.gender === '男'; })[0];
+      var mHit = active.filter(function (m) { return m.gender === '男'; })[0];
       if (mHit) return mHit;
+      var fFallback = active.filter(function (m) { return m.gender === '女'; })[0] || allModels.filter(function (m) { return m && m.gender === '女'; })[0];
+      if (fFallback) return fFallback;
       var mn = active.filter(function (m) { return m.gender === '中性'; })[0];
-      if (mn) return Object.assign({}, mn, { gender: '男' });
-      return { code: '', name: '男装默认模特', region: '台湾', gender: '男', ageGroup: '25-34岁', photo: '' };
+      if (mn) return Object.assign({}, mn, { gender: '女' });
+      return { code: '', name: '女装默认模特', region: '台湾', gender: '女', ageGroup: '25-34岁', photo: '' };
     }
-    var fUnisex = active.filter(function (m) { return m.gender === '女'; })[0];
+    var fUnisex = active.filter(function (m) { return m.gender === '女'; })[0] || allModels.filter(function (m) { return m && m.gender === '女'; })[0];
     if (fUnisex) return fUnisex;
     var nHit = active.filter(function (m) { return m.gender === '中性'; })[0];
-    return nHit || active[0] || allModels.filter(function (m) { return m && m.gender === '女'; })[0] || allModels[0] || null;
+    return nHit ? Object.assign({}, nHit, { gender: '女' }) : { code: '', name: '女装默认模特', region: '台湾', gender: '女', ageGroup: '25-34岁', photo: '' };
   }
 
   function buildAiPairForProduct(mainPid, scope, listPids, imageMode, variantOpts) {
