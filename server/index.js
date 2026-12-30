@@ -233,7 +233,7 @@ function startWoniugouSyncJob({ cfg, categoryTree, query = {}, scopeLabel = '', 
         job.scopeLabel,
         job.savedCount,
         logStatus,
-        `${statusLabel}：写入 SQLite ${job.savedCount}/${job.totalRemote || job.fetchedCount} 款（${job.currentPage}/${job.totalPages || job.currentPage} 页${job.failedPages ? ` · 失败页 ${job.failedPages}` : ''}）${job.addToExt ? '，并加入扩展库' : ''}${job.lastError ? ` · ${job.lastError}` : ''}`
+        `${statusLabel}：写入 SQLite ${job.savedCount}/${job.totalRemote || job.fetchedCount} 款（${job.currentPage}/${job.totalPages || job.currentPage} 页${job.failedPages ? ` · 失败页 ${job.failedPages}` : ''}）${job.lastError ? ` · ${job.lastError}` : ''}`
       );
       if (job.savedCount > 0) {
         tryStartAutoEmbeddingBackfill('auto-sync');
@@ -672,6 +672,86 @@ function toPublicShopProduct(p) {
   };
 }
 
+function loadPairedSetsWithProducts() {
+  const pairedSets = db.listPairedSets();
+  const idSet = new Set();
+  for (const ps of pairedSets) {
+    const mp = Number(ps && ps.mainPid);
+    if (Number.isInteger(mp) && mp > 0) idSet.add(mp);
+    if (Array.isArray(ps && ps.matchPids)) {
+      for (const rawId of ps.matchPids) {
+        const n = Number(rawId);
+        if (Number.isInteger(n) && n > 0) idSet.add(n);
+      }
+    }
+  }
+  const pids = Array.from(idSet);
+  const referencedProducts = pids.length ? db.getProductsByIds(pids, { light: true }) : [];
+  return { pairedSets, referencedProducts };
+}
+
+function pickFullCatalogTargetIds(poolItems, { usageMap, allowMale, desiredCount = 48 } = {}) {
+  const itemUsed = (usageMap && usageMap.itemUsed) || {};
+  const eligible = (Array.isArray(poolItems) ? poolItems : []).filter((p) => {
+    if (!p || !p.id) return false;
+    if (outfitEngine.isNonGarmentListing(p) || outfitEngine.isNonWearableProduct(p)) return false;
+    if (!allowMale && ai.detectProductGender(p) === 'male') return false;
+    return true;
+  });
+  if (!eligible.length) return [];
+
+  const slotOrder = ['outerwear', 'top_mid', 'top_inner', 'onepiece', 'bottom', 'footwear', 'bag', 'accessory', 'other'];
+  const buckets = new Map();
+  for (const s of slotOrder) buckets.set(s, []);
+  for (const p of eligible) {
+    const prof = outfitEngine.getProfileFromProduct(p);
+    const slot = buckets.has(prof.wearSlot) ? prof.wearSlot : 'other';
+    buckets.get(slot).push({
+      id: Number(p.id),
+      used: Number(itemUsed[Number(p.id)] || 0),
+      inStock: Number(p.totalStock || 0) > 0 ? 1 : 0,
+      jitter: Math.random()
+    });
+  }
+  for (const list of buckets.values()) {
+    list.sort((a, b) => {
+      if (a.used !== b.used) return a.used - b.used;
+      if (a.inStock !== b.inStock) return b.inStock - a.inStock;
+      return a.jitter - b.jitter;
+    });
+  }
+
+  const limit = Math.max(12, Math.min(60, Number(desiredCount) || 48));
+  const picked = [];
+  const seen = new Set();
+  const primarySlots = ['outerwear', 'top_mid', 'top_inner', 'onepiece', 'bottom'];
+  const secondarySlots = ['footwear', 'bag', 'accessory', 'other'];
+
+  const takeRoundRobin = (slots) => {
+    let idx = 0;
+    let progressed = true;
+    while (picked.length < limit && progressed) {
+      progressed = false;
+      for (const s of slots) {
+        if (picked.length >= limit) break;
+        const arr = buckets.get(s) || [];
+        if (idx < arr.length) {
+          progressed = true;
+          const id = arr[idx].id;
+          if (!seen.has(id)) {
+            seen.add(id);
+            picked.push(id);
+          }
+        }
+      }
+      idx++;
+    }
+  };
+  takeRoundRobin(primarySlots);
+  if (picked.length < limit) takeRoundRobin(secondarySlots);
+  return picked;
+}
+
 function buildBootstrapPayload(adminSession) {
   const productStats = db.getProductStats();
   const productCategories = db.listProductCategories();
@@ -772,44 +852,27 @@ function buildBootstrapPayload(adminSession) {
 }
 
 function buildShopBootstrapPayload(visitorId) {
-  const productStats = db.getProductStats();
-  const pairedSets = db.listPairedSets()
-    .filter((r) => r.auditStatus === 'approved' && r.enabled)
-    .sort((a, b) => (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0));
-  const bundleCfg = db.getBundleCfg();
+  const { approvedSets: pairedSets, productIds: approvedProductIds, productIdSet } = db.listApprovedShopProductIds();
+  const rawBundleCfg = db.getBundleCfg();
+  const bundleCfg = rawBundleCfg ? Object.assign({}, rawBundleCfg) : null;
+  if (bundleCfg && bundleCfg.bundle && Array.isArray(bundleCfg.bundle.slots)) {
+    bundleCfg.bundle = Object.assign({}, bundleCfg.bundle, {
+      slots: bundleCfg.bundle.slots.map((s) => Object.assign({}, s, {
+        pool: (Array.isArray(s.pool) ? s.pool : []).filter((id) => productIdSet.has(Number(id)))
+      }))
+    });
+  }
   const shopState = visitorId ? db.getShopState(visitorId) : null;
 
-  const mustIds = [];
-  const mustSeen = new Set();
-  const addMust = (id) => {
-    const n = Number(id);
-    if (Number.isInteger(n) && n > 0 && !mustSeen.has(n)) {
-      mustSeen.add(n);
-      mustIds.push(n);
-    }
-  };
-  for (const ps of pairedSets) {
-    addMust(ps.mainPid);
-    (Array.isArray(ps.matchPids) ? ps.matchPids : []).forEach(addMust);
-  }
-  if (bundleCfg && bundleCfg.bundle && Array.isArray(bundleCfg.bundle.slots)) {
-    for (const s of bundleCfg.bundle.slots) {
-      (Array.isArray(s.pool) ? s.pool : []).forEach(addMust);
-    }
-  }
-  if (shopState) {
-    (Array.isArray(shopState.cart) ? shopState.cart : []).forEach((c) => c && addMust(c.pid));
-    (Array.isArray(shopState.bundles) ? shopState.bundles : []).forEach((b) => {
-      if (b && Array.isArray(b.items)) b.items.forEach((it) => it && addMust(it.pid));
-    });
-    (Array.isArray(shopState.favs) ? shopState.favs : []).forEach(addMust);
-    (Array.isArray(shopState.footprints) ? shopState.footprints : []).forEach(addMust);
-  }
-
-  const useLight = productStats.total > 40;
+  const useLight = approvedProductIds.length > 40;
   const pageSize = 24;
-  const firstPage = db.queryProducts({ page: 1, pageSize, light: useLight });
-  const missingMust = mustIds.filter((id) => !firstPage.items.some((p) => Number(p.id) === id));
+  const firstPage = db.queryProducts({
+    page: 1,
+    pageSize,
+    onlyIds: approvedProductIds,
+    light: useLight
+  });
+  const missingMust = approvedProductIds.filter((id) => !firstPage.items.some((p) => Number(p.id) === id));
   const extraMust = missingMust.length ? db.getProductsByIds(missingMust, { light: useLight }) : [];
   const mergedRaw = firstPage.items.concat(extraMust);
 
@@ -826,9 +889,9 @@ function buildShopBootstrapPayload(visitorId) {
   return {
     serverTime: db.nowIso(),
     products: publicProducts,
-    productsTotal: productStats.total,
+    productsTotal: firstPage.total,
     productsPageSize: pageSize,
-    productsPaginated: productStats.total > pageSize,
+    productsPaginated: firstPage.total > pageSize,
     categories,
     brands,
     catTreeMap,
@@ -1010,9 +1073,11 @@ async function handleApi(req, res, urlObj) {
     if (method === 'GET' && pathname === '/api/shop/products') {
       const page = Math.max(1, Math.floor(Number(query.page) || 1));
       const pageSize = Math.max(1, Math.min(60, Math.floor(Number(query.pageSize) || 24)));
+      const { productIds: approvedProductIds } = db.listApprovedShopProductIds();
       const resPage = db.queryProducts({
         page,
         pageSize,
+        onlyIds: approvedProductIds,
         shopNavId: query.navId || 0,
         shopSubName: query.subName || '',
         kw: query.q || query.kw || '',
@@ -1031,7 +1096,12 @@ async function handleApi(req, res, urlObj) {
 
     const shopProdMatch = pathname.match(/^\/api\/shop\/products\/(\d+)$/);
     if (method === 'GET' && shopProdMatch) {
-      const prod = db.getProductById(shopProdMatch[1]);
+      const pid = Number(shopProdMatch[1]);
+      const { productIdSet } = db.listApprovedShopProductIds();
+      if (!productIdSet.has(pid)) {
+        return sendJson(res, 404, { ok: false, error: '商品未上架或尚未審核通過' });
+      }
+      const prod = db.getProductById(pid);
       if (!prod) return sendJson(res, 404, { ok: false, error: '商品不存在或已下架' });
       return sendJson(res, 200, { ok: true, product: toPublicShopProduct(prod) });
     }
@@ -1476,7 +1546,7 @@ async function handleApi(req, res, urlObj) {
       }
       if (!mainProduct) return sendJson(res, 404, { ok: false, error: '未找到主商品' });
 
-      const scope = body.scope === 'extended' ? 'extended' : (body.scope === 'list' ? 'list' : 'all');
+      const scope = body.scope === 'list' ? 'list' : 'all';
       const strategy = ai.normalizeStrategy(body.strategy);
       const mode = ['hero', 'scope', 'manual', 'catalog'].includes(String(body.mode || '')) ? String(body.mode) : 'hero';
       const setSize = Math.max(2, Math.min(5, Math.floor(Number(body.setSize) || 3)));
@@ -1533,33 +1603,26 @@ async function handleApi(req, res, urlObj) {
 
     if (method === 'POST' && pathname === '/api/ai/batch-pair') {
       const body = await readBody(req);
-      const scope = body.scope === 'all' ? 'all' : (body.scope === 'extended' ? 'extended' : 'list');
+      const scope = body.scope === 'list' ? 'list' : 'all';
       const strategy = ai.normalizeStrategy(body.strategy);
-      const mode = ['hero', 'scope', 'manual', 'catalog'].includes(String(body.mode || ''))
-        ? String(body.mode)
-        : (scope === 'all' ? 'catalog' : 'scope');
-      const setSize = Math.max(2, Math.min(5, Math.floor(Number(body.setSize) || 3)));
       const rawTargetIds = Array.isArray(body.productIds)
         ? body.productIds.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 40)
         : [];
+      const useFullCatalogTargets = Boolean(body.fullCatalogTargets) || !rawTargetIds.length;
+      const mode = ['hero', 'scope', 'manual', 'catalog'].includes(String(body.mode || ''))
+        ? String(body.mode)
+        : (useFullCatalogTargets || scope === 'all' ? 'catalog' : 'scope');
+      const setSize = Math.max(2, Math.min(5, Math.floor(Number(body.setSize) || 3)));
       const rawListPids = Array.isArray(body.listPids)
         ? body.listPids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 400)
         : [];
 
-      const targets = db.getProductsByIds(rawTargetIds, { light: true }).slice(0, 40);
-      if (!targets.length) return sendJson(res, 400, { ok: false, error: '请选择至少 1 款待搭配商品' });
-
-      const rawTotal = body.totalCount != null
-        ? Number(body.totalCount)
-        : (body.countPerProduct != null ? targets.length * Math.max(1, Number(body.countPerProduct)) : 3);
-      const totalCount = Math.max(1, Math.min(30, Math.floor(rawTotal || 3)));
-
       if (scope === 'list' && rawListPids.length > 0 && rawListPids.length < 2) {
-        return sendJson(res, 400, { ok: false, error: `「当前列表商品」仅 ${rawListPids.length} 款，不足以组成搭配套装，请放宽筛选或切换为「扩展搭配库 / 全库候选」` });
+        return sendJson(res, 400, { ok: false, error: `「当前列表商品」仅 ${rawListPids.length} 款，不足以组成搭配套装，请放宽筛选或使用全库搭配` });
       }
 
       const hasAnyEmbeddings = db.getProductStyleProfileStats().embedded > 0;
-      // Full-pool SQL scan across the selected scope (zero 160-item truncation!)
+      // Full-pool SQL scan across the entire catalog (zero per-page / 160-item truncation)
       const poolQuery = db.queryMatchingCandidates({
         scope,
         listPids: rawListPids,
@@ -1572,6 +1635,27 @@ async function handleApi(req, res, urlObj) {
       const models = db.listModels();
       const bundleCfg = db.getBundleCfg();
       const aiConfig = db.getAiRelayConfig(true);
+
+      const rawTotal = body.totalCount != null
+        ? Number(body.totalCount)
+        : (body.countPerProduct != null ? Math.max(1, rawTargetIds.length) * Math.max(1, Number(body.countPerProduct)) : 3);
+      const totalCount = Math.max(1, Math.min(30, Math.floor(rawTotal || 3)));
+
+      let targets = [];
+      if (!useFullCatalogTargets && rawTargetIds.length) {
+        targets = db.getProductsByIds(rawTargetIds, { light: true }).slice(0, 40);
+      } else {
+        const allowMale = ai.hasEnabledMaleModel(models);
+        const pickedTargetIds = pickFullCatalogTargetIds(poolQuery.items, {
+          usageMap,
+          allowMale,
+          desiredCount: Math.max(36, Math.min(60, totalCount * 4))
+        });
+        targets = pickedTargetIds.length ? db.getProductsByIds(pickedTargetIds, { light: true }) : [];
+      }
+      if (!targets.length) {
+        return sendJson(res, 400, { ok: false, error: '当前商品库暂无可参与穿搭搭配的商品，请先同步商品入库' });
+      }
 
       let seqOffset = 0;
       const baseCode = db.nextPairCode();
@@ -1611,7 +1695,7 @@ async function handleApi(req, res, urlObj) {
         });
         savedCreated.push(saved);
       }
-      const scopeLogLbl = scope === 'all' ? '全库候选池' : (scope === 'extended' ? '扩展搭配库' : '当前列表');
+      const scopeLogLbl = scope === 'list' ? '当前列表' : '全库商品';
       const batchEmbTag = result.embeddingUsed
         ? (result.embeddingMode === 'live' ? ' · AI向量召回' : ' · 本地语义向量')
         : '';
@@ -1627,7 +1711,7 @@ async function handleApi(req, res, urlObj) {
         ...result,
         batchId,
         created: savedCreated,
-        pairedSets: db.listPairedSets()
+        ...loadPairedSetsWithProducts()
       });
     }
 
@@ -1680,7 +1764,7 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, {
         ...renRes,
         record: updatedRec,
-        pairedSets: existingRec && body.persist !== false ? db.listPairedSets() : undefined
+        ...(existingRec && body.persist !== false ? loadPairedSetsWithProducts() : {})
       });
     }
 
@@ -1946,7 +2030,7 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, {
         ...genRes,
         record: updatedRec,
-        pairedSets: db.listPairedSets()
+        ...loadPairedSetsWithProducts()
       });
     }
 
@@ -2095,7 +2179,7 @@ async function handleApi(req, res, urlObj) {
         failed.length ? (pulled.length ? 'partial' : 'error') : 'ok',
         failed.length
           ? `成功 ${pulled.length}，未命中/失败 ${failed.length}: ${failed[0].error}`
-          : `成功写入 SQLite ${pulled.length} 款（含 SKU、规格、详情图与采购价）${addToExt ? '，并加入扩展库' : ''}`
+          : `成功写入 SQLite ${pulled.length} 款（含 SKU、规格、详情图与采购价）`
       );
       if (pulled.length > 0) {
         tryStartAutoEmbeddingBackfill('auto-pull');
@@ -2210,7 +2294,7 @@ async function handleApi(req, res, urlObj) {
         stats: db.getProductStats(),
         categories: db.listProductCategories(),
         extLibPids: db.listExtLibPids(500),
-        pairedSets: db.listPairedSets(),
+        ...loadPairedSetsWithProducts(),
         bundleCfg: db.getBundleCfg()
       });
     }
@@ -2240,28 +2324,28 @@ async function handleApi(req, res, urlObj) {
           stats: db.getProductStats(),
           categories: db.listProductCategories(),
           extLibPids: db.listExtLibPids(500),
-          pairedSets: db.listPairedSets(),
+          ...loadPairedSetsWithProducts(),
           bundleCfg: db.getBundleCfg()
         });
       }
     }
 
     if (method === 'GET' && pathname === '/api/paired-sets') {
-      return sendJson(res, 200, { pairedSets: db.listPairedSets() });
+      return sendJson(res, 200, { ok: true, ...loadPairedSetsWithProducts() });
     }
     if (method === 'POST' && pathname === '/api/paired-sets') {
       const body = await readBody(req);
       if (body && body.strictUnique) {
         const saved = db.savePairedSetWithBatchDisambiguation(body, { strictUnique: true });
-        return sendJson(res, 200, { ok: true, id: saved.id, canonicalKey: saved.canonicalKey });
+        return sendJson(res, 200, { ok: true, id: saved.id, canonicalKey: saved.canonicalKey, ...loadPairedSetsWithProducts() });
       }
       db.upsertPairedSet(body);
-      return sendJson(res, 200, { ok: true, id: body.id });
+      return sendJson(res, 200, { ok: true, id: body.id, ...loadPairedSetsWithProducts() });
     }
     if (method === 'POST' && pathname === '/api/paired-sets/bulk-approve') {
       const body = await readBody(req);
       db.bulkApprovePending(body.ids);
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true, ...loadPairedSetsWithProducts() });
     }
     if (method === 'POST' && pathname === '/api/paired-sets/bulk-rate') {
       const body = await readBody(req);
@@ -2269,7 +2353,7 @@ async function handleApi(req, res, urlObj) {
         scope: body && body.scope,
         updateDefaultRate: Boolean(body && body.updateDefaultRate)
       });
-      return sendJson(res, 200, { ok: true, ...result });
+      return sendJson(res, 200, { ok: true, ...result, ...loadPairedSetsWithProducts() });
     }
     const pairMatch = pathname.match(/^\/api\/paired-sets\/([^/]+)$/);
     if (pairMatch) {
@@ -2277,7 +2361,7 @@ async function handleApi(req, res, urlObj) {
         const body = await readBody(req);
         body.id = decodeURIComponent(pairMatch[1]);
         db.upsertPairedSet(body);
-        return sendJson(res, 200, { ok: true });
+        return sendJson(res, 200, { ok: true, ...loadPairedSetsWithProducts() });
       }
       if (method === 'DELETE') {
         db.deletePairedSet(decodeURIComponent(pairMatch[1]));
@@ -2328,7 +2412,7 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, {
         ok: true,
         bundleCfg: saved,
-        pairedSets: db.listPairedSets(),
+        ...loadPairedSetsWithProducts(),
         publishedAt: db.getPublishedAt()
       });
     }

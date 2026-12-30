@@ -34,8 +34,36 @@
   var ALLOWED_NAV = { 2509: 1, 2510: 1, 2511: 1, 2537: 1, 2552: 1, 2569: 1, 2748: 1, 2757: 1 };
   var CATS_MAP = (window.GG_BUNDLE && window.GG_BUNDLE.categories) || {};
   var HAS_SERVER_CATALOG = Boolean(window.GG_BOOTSTRAP && Array.isArray(window.GG_BOOTSTRAP.products));
+  var APPROVED_PID_SET = null;
+  (function initApprovedPidSet() {
+    var srcPairs = null;
+    if (window.GG_BOOTSTRAP && Array.isArray(window.GG_BOOTSTRAP.pairedSets)) {
+      srcPairs = window.GG_BOOTSTRAP.pairedSets;
+    } else {
+      try {
+        var rawLocalPairs = localStorage.getItem('gg_admin_paired_sets_v1');
+        if (rawLocalPairs) {
+          var parsedPairs = JSON.parse(rawLocalPairs);
+          if (Array.isArray(parsedPairs)) srcPairs = parsedPairs;
+        }
+      } catch (e) {}
+    }
+    if (!Array.isArray(srcPairs)) return;
+    APPROVED_PID_SET = {};
+    srcPairs.forEach(function (r) {
+      if (!r || r.auditStatus !== 'approved' || r.enabled === false) return;
+      var mp = Number(r.mainPid);
+      if (mp > 0) APPROVED_PID_SET[mp] = true;
+      (Array.isArray(r.matchPids) ? r.matchPids : []).forEach(function (id) {
+        var n = Number(id);
+        if (n > 0) APPROVED_PID_SET[n] = true;
+      });
+    });
+  })();
   D.products = (D.products || []).filter(function (p) {
-    if (p && p.source === 'woniugou') return true;
+    if (!p) return false;
+    if (APPROVED_PID_SET) return !!APPROVED_PID_SET[Number(p.id)];
+    if (p.source === 'woniugou') return true;
     if (HAS_SERVER_CATALOG) return true;
     return !!ALLOWED_CATS[CATS_MAP[p.id]];
   });
@@ -188,6 +216,9 @@
   if (!Array.isArray(S.orders)) S.orders = [];
   if (!S.orders.length && S.lastOrder) S.orders = [S.lastOrder];
   S.cart = (S.cart || []).filter(function (c) { return !!PM[c.pid]; });
+  S.bundles = (S.bundles || []).filter(function (b) {
+    return b && Array.isArray(b.items) && b.items.length > 0 && b.items.every(function (it) { return it && !!PM[it.pid]; });
+  });
   S.footprints = (S.footprints || []).filter(function (id) { return !!PM[id]; });
   S.favs = (S.favs || []).filter(function (id) { return !!PM[id]; });
   function syncShopStateToServer() {
@@ -481,7 +512,7 @@
         isLoadingTab = true;
       }
     } else {
-      var staticIds = (D.categoryProductIds && D.categoryProductIds[cur.id]) || [];
+      var staticIds = HAS_SERVER_CATALOG ? [] : ((D.categoryProductIds && D.categoryProductIds[cur.id]) || []);
       var staticSet = {};
       staticIds.forEach(function (id) { staticSet[id] = true; });
       var dynamicIds = D.products.filter(function (p) {
@@ -497,11 +528,14 @@
       totalCount = list.length;
     }
 
+    var emptyMsg = (!activeSubObj && (cur.id === 2509 || cur.id === 2510))
+      ? '暫無已審核上架商品，請先於後台審核通過搭配方案'
+      : '「' + esc(activeSubObj ? activeSubObj.name : cur.name) + '」暫無已審核上架商品';
     var gridContent = isLoadingTab
       ? '<div class="sub-empty">正在載入「' + esc(activeSubObj ? activeSubObj.name : cur.name) + '」商品…</div>'
       : (list.length
           ? list.map(goodsCard).join('')
-          : '<div class="sub-empty">「' + esc(activeSubObj ? activeSubObj.name : cur.name) + '」暫無對應在售商品' +
+          : '<div class="sub-empty">' + emptyMsg +
             (activeSubObj ? '<div><button type="button" data-act="sub-reset">查看「' + esc(cur.name) + '」全部商品</button></div>' : '') + '</div>');
 
     var footerHtml = '';
@@ -861,7 +895,7 @@
     if (!hasAny) {
       body =
         '<div class="empty-cart"><img src="' + img('../image/icon-cart-empty-210421.png') + '"><div>購物車空空如也～</div><button data-act="tab" data-v="home">去逛逛選購商品</button></div>' +
-        '<div class="ct-card" style="padding:12px"><div class="sec-title">猜你喜歡</div><div class="rec-grid">' + D.products.slice(0, 12).map(recCard).join('') + '</div></div>';
+        (D.products.length ? '<div class="ct-card" style="padding:12px"><div class="sec-title">猜你喜歡</div><div class="rec-grid">' + D.products.slice(0, 12).map(recCard).join('') + '</div></div>' : '');
     } else {
       // 順手買：排除購物車 / 套裝中已有的商品
       var used = usedPids();

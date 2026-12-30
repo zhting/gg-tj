@@ -1553,18 +1553,11 @@ function queryMatchingCandidates(opts = {}) {
     bind.push(Number(opts.excludePid));
   }
 
-  let effectiveScope = requestedScope;
-  if (requestedScope === 'list' && listPids.length) {
+  let effectiveScope = requestedScope === 'extended' ? 'all' : requestedScope;
+  if (effectiveScope === 'list' && listPids.length) {
     const placeholders = listPids.map(() => '?').join(',');
     where.push(`id IN (${placeholders})`);
     bind.push(...listPids);
-  } else if (requestedScope === 'extended') {
-    const extCnt = Number(d.prepare('SELECT COUNT(*) AS c FROM products WHERE in_ext_lib = 1').get().c) || 0;
-    if (extCnt > 0) {
-      where.push('in_ext_lib = 1');
-    } else {
-      effectiveScope = 'all_fallback';
-    }
   }
 
   const embCol = includeEmbedding ? ', embedding_json, embedding_model' : '';
@@ -2037,6 +2030,26 @@ function buildLikeOrClause(cols, keywords, bindParams) {
   return parts.length ? `(${parts.join(' OR ')})` : '1=1';
 }
 
+function listApprovedShopProductIds() {
+  const approvedSets = listPairedSets()
+    .filter((r) => r && r.auditStatus === 'approved' && r.enabled !== false)
+    .sort((a, b) => (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0));
+  const productIds = [];
+  const productIdSet = new Set();
+  const addId = (raw) => {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0 && !productIdSet.has(n)) {
+      productIdSet.add(n);
+      productIds.push(n);
+    }
+  };
+  for (const ps of approvedSets) {
+    addId(ps.mainPid);
+    if (Array.isArray(ps.matchPids)) ps.matchPids.forEach(addId);
+  }
+  return { approvedSets, productIds, productIdSet };
+}
+
 function queryProducts(params = {}) {
   const d = getDb();
   const page = Math.max(1, Math.floor(Number(params.page) || 1));
@@ -2044,6 +2057,15 @@ function queryProducts(params = {}) {
   const light = params.light !== false;
   const where = [];
   const bind = [];
+
+  if (Array.isArray(params.onlyIds)) {
+    const cleanOnly = Array.from(new Set(params.onlyIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)));
+    if (!cleanOnly.length) {
+      return { items: [], total: 0, page: 1, pageSize, totalPages: 1 };
+    }
+    where.push('id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))');
+    bind.push(JSON.stringify(cleanOnly));
+  }
 
   if (params.source === 'woniugou' || params.source === 'snail') {
     where.push("source = 'woniugou'");
@@ -3858,6 +3880,7 @@ module.exports = {
   getPulledIdMap,
   getProductsByIds,
   getProductById,
+  listApprovedShopProductIds,
   queryProducts,
   setProductExtLib,
   deleteProduct,
