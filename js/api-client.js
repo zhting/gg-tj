@@ -402,6 +402,7 @@
     },
     recommendPlans: function (payload) { return req('POST', '/api/ai/recommend-plans', payload); },
     batchPair: function (payload) { return req('POST', '/api/ai/batch-pair', payload); },
+    renameOutfit: function (payload) { return req('POST', '/api/ai/rename-outfit', payload || {}); },
     generateOutfitImages: function (payload) { return req('POST', '/api/ai/generate-outfit-images', payload); },
     generateModel: function (payload) { return req('POST', '/api/ai/generate-model', payload); },
     indexEmbeddings: function (payload) {
@@ -411,6 +412,9 @@
     startEmbeddingIndex: function (payload) { return req('POST', '/api/ai/index-embeddings/start', payload || {}); },
     getEmbeddingIndexStatus: function () { return req('GET', '/api/ai/index-embeddings/status'); },
     cancelEmbeddingIndex: function () { return req('POST', '/api/ai/index-embeddings/cancel', {}); },
+    startVisualProfiles: function (payload) { return req('POST', '/api/ai/visual-profiles/start', payload || {}); },
+    getVisualProfilesStatus: function () { return req('GET', '/api/ai/visual-profiles/status'); },
+    cancelVisualProfiles: function () { return req('POST', '/api/ai/visual-profiles/cancel', {}); },
     // Woniugou
     testWoniugouConfig: function (payload) { return req('POST', '/api/woniugou/test', payload || {}); },
     getDictionaries: function () { return req('GET', '/api/woniugou/dictionaries'); },

@@ -242,10 +242,14 @@ async function loadReferenceImages(refSpecs, maxCount = 6) {
 }
 
 function shortColorLabel(val) {
-  const s = String(val || '').trim().split(/[\s【（(]/)[0];
-  return s || String(val || '').trim();
+  return outfitEngine.shortColorLabel(val);
 }
 
+/**
+ * Spec §3.3 SKU 颜色聚合并清洗：
+ * - 空值或纯尺码词（XXS/XS/S/M/L/XL/2XL/3XL/均码）归一为 "主色"
+ * - 按清洗后颜色名聚合库存，保留首个非空规格图，按库存降序排列
+ */
 function colorOptionsOf(p) {
   if (!p) return [];
   const attrs = Array.isArray(p.productAttributes) ? p.productAttributes : [];
@@ -253,12 +257,36 @@ function colorOptionsOf(p) {
   let ci = attrs.findIndex((a) => /顏色|颜色|color|colour|色/i.test(a.name || ''));
   if (ci < 0) ci = 0;
   const attr = attrs[ci];
+  const merged = new Map();
+
+  const addEntry = (entry) => {
+    const cleanName = outfitEngine.cleanSkuColorLabel(entry.rawName || entry.name);
+    const key = cleanName;
+    if (!merged.has(key)) {
+      merged.set(key, {
+        id: entry.id,
+        name: cleanName,
+        rawName: String(entry.rawName || cleanName).trim(),
+        image: entry.image || p.productImageUrl || '',
+        skuId: entry.skuId || null,
+        price: Number(entry.price) || Number(p.minPrice) || Number(p.originalPrice) || 0,
+        stock: Number(entry.stock) || 0
+      });
+    } else {
+      const cur = merged.get(key);
+      cur.stock += Number(entry.stock) || 0;
+      if (!cur.image && entry.image) cur.image = entry.image;
+      if ((!cur.skuId || cur.stock === Number(entry.stock)) && entry.skuId) cur.skuId = entry.skuId;
+      if (!cur.price && entry.price) cur.price = Number(entry.price);
+    }
+  };
+
   if (attr && Array.isArray(attr.productAttributeValues) && attr.productAttributeValues.length) {
-    return attr.productAttributeValues.map((v) => {
+    for (const v of attr.productAttributeValues) {
       const matchSkus = skus.filter((s) => (ci === 0 ? s.productAttributeValueId1 : s.productAttributeValueId2) === v.id);
       const inStockSku = matchSkus.find((s) => Number(s.inventory) > 0) || matchSkus[0] || skus[0] || null;
       const stock = matchSkus.reduce((sum, s) => sum + (Number(s.inventory) || 0), 0);
-      return {
+      addEntry({
         id: v.id,
         name: shortColorLabel(v.value),
         rawName: String(v.value || '').trim(),
@@ -266,27 +294,24 @@ function colorOptionsOf(p) {
         skuId: inStockSku ? inStockSku.id : null,
         price: Number(inStockSku && (inStockSku.depletionPrice || inStockSku.appPrice || inStockSku.price)) || Number(p.minPrice) || Number(p.originalPrice) || 0,
         stock
-      };
-    });
-  }
-  const seen = new Map();
-  for (const s of skus) {
-    const label = shortColorLabel(s.attrVal1 || s.name || '默认色');
-    if (!seen.has(label)) {
-      seen.set(label, {
+      });
+    }
+  } else {
+    for (const s of skus) {
+      const raw = String(s.attrVal1 || s.name || '').trim();
+      addEntry({
         id: s.attrValId1 || s.id,
-        name: label,
-        rawName: s.attrVal1 || s.name || '默认色',
+        name: shortColorLabel(raw),
+        rawName: raw,
         image: s.productImageUrl || p.productImageUrl || '',
         skuId: s.id,
         price: Number(s.depletionPrice || s.appPrice || s.price) || Number(p.minPrice) || 0,
         stock: Number(s.inventory) || 0
       });
-    } else {
-      seen.get(label).stock += Number(s.inventory) || 0;
     }
   }
-  return Array.from(seen.values());
+
+  return Array.from(merged.values()).sort((a, b) => (Number(b.stock) || 0) - (Number(a.stock) || 0));
 }
 
 function defaultColorOf(p) {
@@ -320,10 +345,30 @@ function pickHarmoniousColor(targetProduct, mainColorName) {
   return pool[0];
 }
 
+/**
+ * Spec §6.4 SKU 颜色 3 阶模糊绑定：
+ * 精确匹配 → 候选包含目标 → 目标包含候选 → 和谐色/最高库存首色回退
+ */
+function bindColorByFuzzyName(product, wantedColorName, fallbackMainColorName = '') {
+  const opts = colorOptionsOf(product);
+  if (!opts.length) return null;
+  const wanted = String(wantedColorName || '').trim();
+  if (wanted) {
+    const cleanWanted = outfitEngine.cleanSkuColorLabel(wanted);
+    const exact = opts.find((o) => o.name === wanted || o.rawName === wanted || o.name === cleanWanted);
+    if (exact) return exact;
+    const fwd = opts.find((o) => o.name.includes(wanted) || o.rawName.includes(wanted) || (cleanWanted !== '主色' && o.name.includes(cleanWanted)));
+    if (fwd) return fwd;
+    const rev = opts.find((o) => o.name && o.name !== '主色' && (wanted.includes(o.name) || cleanWanted.includes(o.name)));
+    if (rev) return rev;
+  }
+  return (fallbackMainColorName ? pickHarmoniousColor(product, fallbackMainColorName) : null) || opts[0];
+}
+
 function totalStockOf(p) {
   const skus = Array.isArray(p && p.productSkus) ? p.productSkus : [];
-  if (!skus.length) return 0;
-  return skus.reduce((sum, s) => sum + (Number(s.inventory) || 0), 0);
+  if (skus.length) return skus.reduce((sum, s) => sum + (Number(s.inventory) || 0), 0);
+  return Number(p && p.totalStock) || 0;
 }
 
 function hasPrefSizeStock(p, sizePref) {
@@ -358,6 +403,7 @@ const NON_WEARABLE_TITLE_RE = /肥皂|香皂|手工皂|潔面皂|洁面皂|硫�
 
 function isNonWearableConsumable(p) {
   if (!p) return false;
+  if (outfitEngine.isNonWearableProduct(p)) return true;
   const catText = [
     ...(Array.isArray(p.catPath) ? p.catPath : []),
     p.organize || '',
@@ -1094,6 +1140,30 @@ function summarizeScoreHighlights(mainProf, matchProfiles, matchProducts, mainPr
   return notes.slice(0, 4);
 }
 
+const STRATEGY_HINTS = {
+  balanced: '均衡覆盖 2-3 件套，兼顾风格美感与连带转化',
+  threePiece: '优先组合 3 件套（外套+中层/内搭+下装），拉高连带客单价',
+  spotOnly: '优先选择库存 > 0 的全现货可秒发组合',
+  clearanceBoost: '优先用高库存/清仓款与主推款组合，实现顺带清库存'
+};
+
+function normalizeStrategy(val) {
+  const s = String(val || '').trim();
+  return STRATEGY_HINTS[s] ? s : 'balanced';
+}
+
+function applyStylePreferenceToTitle(title, stylePreference) {
+  const pref = String(stylePreference || '').trim();
+  const t = String(title || '').trim();
+  if (!pref || !t) return t;
+  if (t.includes('｜')) {
+    const rest = t.split('｜').slice(1).join('｜').trim();
+    return `${pref}｜${rest}`.slice(0, 28);
+  }
+  if (t.startsWith(pref)) return t.slice(0, 28);
+  return `${pref}｜${t}`.slice(0, 28);
+}
+
 function buildPlanObject({
   mainProduct,
   mainColor,
@@ -1107,11 +1177,16 @@ function buildPlanObject({
   rawScore,
   name,
   tags,
+  styleTag,
+  sceneTag,
   reason,
   recipeLabel,
   aiMode,
   model,
   style,
+  strategy = 'balanced',
+  stylePreference = '',
+  usedTitleCounts = null,
   scoreBreakdown
 }) {
   const mc = mainColor || defaultColorOf(mainProduct);
@@ -1129,6 +1204,13 @@ function buildPlanObject({
       color: cObj
     };
   });
+
+  const allItems = [mainProduct].concat(matchProducts);
+  const fullColorMap = Object.assign({ [mainProduct.id]: mc }, matchColorMap);
+  const canonicalKey = outfitEngine.buildCanonicalKey([mainProduct.id].concat(matchPids));
+  const stockInfo = outfitEngine.computeStockSummary(allItems);
+  const visualColors = outfitEngine.extractOutfitVisualColors(allItems, fullColorMap);
+  const specScore = outfitEngine.scoreOutfitSpec(allItems);
 
   const listTotal = Math.round(
     sellPriceOf(mainProduct, mc) +
@@ -1155,36 +1237,64 @@ function buildPlanObject({
     style
   );
 
-  // Normalize combo score into 62..99 display range
-  let displayScore = Number(rawScore);
-  if (!Number.isFinite(displayScore)) displayScore = 88;
+  // Spec §6.4: live AI score trusted only inside [70, 99], else fallback to rule score
+  let ruleDisplayScore = Number(rawScore);
+  if (!Number.isFinite(ruleDisplayScore)) ruleDisplayScore = specScore;
   if (style === 'margin' && aiMode === 'rule') {
-    displayScore = Math.round(58 + marginPct * 0.72 + Math.min(10, Math.max(0, (displayScore - 60) * 0.2)));
+    ruleDisplayScore = Math.round(58 + marginPct * 0.72 + Math.min(10, Math.max(0, (ruleDisplayScore - 60) * 0.2)));
   } else if (aiMode === 'rule') {
-    displayScore = Math.round(58 + Math.min(39, Math.max(0, (displayScore - 35) * 0.45)));
+    ruleDisplayScore = Math.round(58 + Math.min(39, Math.max(0, (ruleDisplayScore - 35) * 0.45)));
   }
-  displayScore = Math.max(62, Math.min(99, displayScore));
+  let displayScore;
+  if (aiMode === 'live') {
+    const aiNum = Number(rawScore);
+    displayScore = (Number.isFinite(aiNum) && aiNum >= 70 && aiNum <= 99) ? Math.round(aiNum) : specScore;
+  } else {
+    displayScore = Math.max(62, Math.min(99, Math.round(ruleDisplayScore)));
+  }
+
+  const meta = outfitEngine.deriveOutfitMeta(allItems, stylePreference || styleTag || '', fullColorMap);
+  const finalStyleTag = String(stylePreference || styleTag || meta.styleTag || '温柔气质').trim().slice(0, 12);
+  const finalSceneTag = outfitEngine.sanitizeConsumerSceneTag(sceneTag, meta.sceneTag);
+  const cleanTitleBase = outfitEngine.sanitizeConsumerLookTitle(name || meta.lookTitle, allItems, finalStyleTag, {
+    allowMale,
+    outfitGender,
+    colorMap: fullColorMap
+  });
+  const prefTitle = stylePreference ? applyStylePreferenceToTitle(cleanTitleBase, stylePreference) : cleanTitleBase;
+  const finalTitle = outfitEngine.disambiguateLookTitle(prefTitle, allItems, usedTitleCounts, fullColorMap);
 
   const colorPair = [mc && mc.name].concat(matchItems.map((it) => it.color && it.color.name)).filter(Boolean).join(' + ');
   const finalRecipeLabel = recipeLabel || outfitEngine.formatRecipeLabel(mainProfile.wearSlot, matchItems.map((it) => it.slot));
-  const defaultTitle = `${mcName ? mcName + ' · ' : ''}${matchProducts.slice(0, 2).map((p) => p.title.slice(0, 6)).join('×')}套装`;
-  const finalReason = reason ||
-    `全池分槽优选（${finalRecipeLabel}）：${highlights.join(' · ') || genderOutfitLabelZh(outfitGender)}，配色「${colorPair || '默认'}」，毛利 ${marginPct.toFixed(1)}%，省 NT$${saving}。`;
+  const finalReason = String(reason || '').trim() ||
+    `${meta.styleTag} · ${finalSceneTag}（${finalRecipeLabel}）：${highlights.join(' · ') || genderOutfitLabelZh(outfitGender)}，配色「${colorPair || '默认'}」，${stockInfo.stockSummary}，毛利 ${marginPct.toFixed(1)}%，省 NT$${saving}。`;
 
   const firstItem = matchItems[0] || null;
   const secondItem = matchItems[1] || null;
 
   return {
     id: `${mainProduct.id}_${mc ? mc.id + '_' : ''}${matchPids.join('_')}`,
-    name: sanitizeOutfitName(name || defaultTitle, outfitGender, allowMale),
+    canonicalKey,
+    name: finalTitle,
+    styleTag: finalStyleTag,
+    sceneTag: finalSceneTag,
+    stylingNote: finalReason,
     score: displayScore,
+    specScore,
     tags: Array.isArray(tags) && tags.length
       ? tags.slice(0, 3).map(String)
-      : [genderOutfitLabelZh(outfitGender)].concat(highlights.slice(0, 2)).slice(0, 3),
+      : [finalStyleTag, finalSceneTag].concat(highlights.slice(0, 1)).filter(Boolean).slice(0, 3),
     highlights,
     recipeLabel: finalRecipeLabel,
     reason: finalReason,
     outfitGender,
+    stockSummary: stockInfo.stockSummary,
+    allSpot: stockInfo.allSpot,
+    topColor: visualColors.topColor,
+    innerColor: visualColors.innerColor,
+    bottomColor: visualColors.bottomColor,
+    bottomStyle: visualColors.bottomStyle,
+    strategy: normalizeStrategy(strategy),
     mainPid: Number(mainProduct.id),
     mainColor: mc,
     mainSlot: mainProfile.wearSlot,
@@ -1244,8 +1354,12 @@ function computeRulePlans({
   recall,
   hydratedById,
   style,
+  strategy = 'balanced',
+  stylePreference = '',
+  disabledKeys = null,
   rate,
   matchCount = 2,
+  desiredCount = 3,
   allowMale = false,
   outfitLooks = {}
 }) {
@@ -1260,10 +1374,13 @@ function computeRulePlans({
     recalledFlat: recall.recalledFlat,
     matchCount,
     maxCombos: 48,
-    allowMale
+    allowMale,
+    strategy,
+    disabledKeys
   });
 
-  const diverse = selectDiverseTopCombos(combos, 3);
+  const diverse = selectDiverseTopCombos(combos, desiredCount);
+  const usedTitleCounts = new Map();
   return diverse.map((combo) => {
     const matchProducts = combo.matchPids.map((id) => hydratedById.get(id)).filter(Boolean);
     if (matchProducts.length !== matchCount) return null;
@@ -1282,6 +1399,9 @@ function computeRulePlans({
       recipeLabel: combo.recipeLabel,
       aiMode: 'rule',
       style,
+      strategy,
+      stylePreference,
+      usedTitleCounts,
       scoreBreakdown: combo.matchEntries.map((e) => ({
         pid: e.id,
         slot: e.slot,
@@ -1309,13 +1429,88 @@ function formatSlotCatalogForPrompt(recalledBySlot, hydratedById, perSlotCap = 1
     const lines = entries.slice(0, perSlotCap).map((e) => {
       const p = hydratedById.get(e.id) || e.product;
       const prof = e.profile;
-      const colors = colorOptionsOf(p).slice(0, 6).map((c) => `${c.name}(库存${c.stock})`).join('/');
+      const colors = colorOptionsOf(p).slice(0, 5).map((c) => `${c.name}(库存${c.stock})`).join('/');
       const stylesZh = (prof.styleTags || []).map((t) => outfitEngine.STYLE_LABELS[t] || t).join('/');
-      return `- ID:${p.id} | 粗排:${e.score} | 性别:${genderLabelZh(detectProductGender(p))} | 季节:${outfitEngine.SEASON_LABELS[prof.season] || prof.season} | 风格:${stylesZh} | 图案:${outfitEngine.PATTERN_LABELS[prof.pattern] || prof.pattern} | 版型:${outfitEngine.FIT_LABELS[prof.fitType] || prof.fitType} | 标题:${p.title} | 售价:${sellPriceOf(p)} | 成本:${p.costTwd || 0} | 颜色:[${colors}]`;
+      const visNote = prof.visualSummary ? ` | 视觉:${prof.visualSummary}` : '';
+      return `- ID:${p.id}${p.outerProductId ? '(' + p.outerProductId + ')' : ''} | 粗排:${e.score} | 性别:${genderLabelZh(detectProductGender(p))} | 季节:${outfitEngine.SEASON_LABELS[prof.season] || prof.season} | 厚薄:${prof.thicknessZh || '中等'} | 风格:${stylesZh} | 图案:${outfitEngine.PATTERN_LABELS[prof.pattern] || prof.pattern} | 版型:${prof.silhouette || outfitEngine.FIT_LABELS[prof.fitType] || prof.fitType} | 主色:${prof.colorName || prof.primaryColor || '通用'} | 标题:${p.title} | 售价:${sellPriceOf(p)} | 库存:${totalStockOf(p)} | 颜色:[${colors}]${visNote}`;
     });
     blocks.push(`【${slotZh}（全池海选 Top ${lines.length}）】\n${lines.join('\n')}`);
   }
   return blocks.join('\n\n');
+}
+
+function buildUnconventionalFallbackPlans({
+  mainProduct,
+  mainColor,
+  mainProfile,
+  filteredPool,
+  hydratedById,
+  disabledKeys,
+  rate,
+  outfitLooks,
+  allowMale,
+  style,
+  strategy,
+  stylePreference,
+  desiredCount = 3
+}) {
+  const mainId = Number(mainProduct.id);
+  const mainGender = detectProductGender(mainProduct);
+  const disabledSet = disabledKeys instanceof Set ? disabledKeys : null;
+  const mc = mainColor || defaultColorOf(mainProduct);
+  const mcName = mc ? mc.name : '';
+
+  const peers = filteredPool
+    .filter((p) => p && Number(p.id) !== mainId && !outfitEngine.isNonWearableProduct(p))
+    .filter((p) => isGenderCompatible(mainGender, detectProductGender(p), { allowMale }))
+    .map((p) => hydratedById.get(Number(p.id)) || p)
+    .sort((a, b) => totalStockOf(b) - totalStockOf(a));
+
+  if (!peers.length) return [];
+
+  const plans = [];
+  const usedKeys = new Set();
+  const usedTitleCounts = new Map();
+
+  // Spec §5.3: if pool <= 4 items total, assemble all together as 1 look first; if > 4, anchor pairwise
+  const totalItems = 1 + peers.length;
+  const candidateGroups = [];
+  if (totalItems <= 4 && peers.length >= 2) {
+    candidateGroups.push(peers.slice(0, 3));
+  }
+  for (const peer of peers.slice(0, Math.max(desiredCount * 2, 8))) {
+    candidateGroups.push([peer]);
+  }
+
+  for (const group of candidateGroups) {
+    if (plans.length >= desiredCount) break;
+    const mPids = group.map((p) => Number(p.id));
+    const cKey = outfitEngine.buildCanonicalKey([mainId].concat(mPids));
+    if (usedKeys.has(cKey)) continue;
+    if (disabledSet && disabledSet.has(cKey)) continue;
+    usedKeys.add(cKey);
+    const matchColors = group.map((p) => pickHarmoniousColor(p, mcName) || defaultColorOf(p));
+    const matchSlots = group.map((p) => outfitEngine.getProfileFromProduct(p).wearSlot);
+    plans.push(buildPlanObject({
+      mainProduct,
+      mainColor: mc,
+      mainProfile,
+      matchProducts: group,
+      matchColors,
+      matchSlots,
+      rate,
+      outfitLooks,
+      allowMale,
+      rawScore: outfitEngine.scoreOutfitSpec([mainProduct].concat(group)),
+      recipeLabel: outfitEngine.formatRecipeLabel(mainProfile.wearSlot, matchSlots),
+      aiMode: 'rule',
+      style,
+      strategy,
+      stylePreference,
+      usedTitleCounts
+    }));
+  }
+  return plans;
 }
 
 async function recommendPlans({
@@ -1329,15 +1524,28 @@ async function recommendPlans({
   models,
   bundleCfg,
   style = 'commute',
+  strategy = 'balanced',
+  attributeFilter = null,
+  stylePreference = '',
+  disabledKeys = null,
+  mode = 'hero',
+  count = 3,
   rate,
   setSize = 3,
   scope = 'all',
   skipSoldOut = true,
   matchPrefSize = true,
-  useVision = false
+  useVision = false,
+  llmCallFn = null
 }) {
-  const pieceCount = Math.max(2, Math.min(5, Math.floor(Number(setSize) || 3)));
-  const matchCount = pieceCount - 1;
+  const effectiveStrategy = normalizeStrategy(strategy);
+  const rawSetSize = setSize != null ? Number(setSize) : (effectiveStrategy === 'threePiece' ? 3 : 3);
+  const pieceCount = Math.max(2, Math.min(5, Math.floor(rawSetSize || 3)));
+  let effectiveMatchCount = pieceCount - 1;
+  const desiredCount = mode === 'hero'
+    ? Math.max(1, Math.min(5, Math.floor(Number(count) || 3)))
+    : Math.max(1, Math.min(15, Math.floor(Number(count) || 3)));
+
   const justSoldOut = new Set((bundleCfg && Array.isArray(bundleCfg.justSoldOut) ? bundleCfg.justSoldOut : []).map(Number));
   const sizePref = bundleCfg && bundleCfg.user && bundleCfg.user.sizePref;
   const outfitLooks = (bundleCfg && bundleCfg.outfitLooks) || {};
@@ -1347,10 +1555,20 @@ async function recommendPlans({
   const mainGender = detectProductGender(mainProduct);
   const allowMale = Array.isArray(models) && models.length ? hasEnabledMaleModel(models) : false;
   const mainProfile = outfitEngine.getProfileFromProduct(mainProduct);
-  const rawPool = Array.isArray(candidatePool) ? candidatePool : (Array.isArray(allProducts) ? allProducts : []);
+  const baseRawPool = Array.isArray(candidatePool) ? candidatePool : (Array.isArray(allProducts) ? allProducts : []);
+  const disabledSet = disabledKeys instanceof Set ? disabledKeys : null;
+
+  // Spec §3.1 & §4: Hard-exclude non-garment marketing listings & apply 18-dim attribute filter (exempting hero product)
+  const rawPool = baseRawPool.filter((p) => {
+    if (!p) return false;
+    if (Number(p.id) === Number(mainProduct.id)) return true;
+    if (outfitEngine.isNonGarmentListing(p) || outfitEngine.isNonWearableProduct(p)) return false;
+    if (attributeFilter && !outfitEngine.matchesProductAttributeFilter(p, attributeFilter, { exemptPid: mainProduct.id })) return false;
+    return true;
+  });
 
   // Complementary embedding recall (live AI embedding if pool & scene ready, else zero-cost local fashion semantic vectors)
-  const targetSlots = outfitEngine.getAllTargetSlotsForMain(mainProfile.wearSlot, matchCount);
+  const targetSlots = outfitEngine.getAllTargetSlotsForMain(mainProfile.wearSlot, effectiveMatchCount);
   const embTarget = resolvePoolEmbeddingTarget(rawPool, aiConfig);
   const embQuery = await buildSlotQueryEmbeddings(aiConfig, mainProduct, mainProfile, targetSlots, mcName, style, embTarget);
   const slotQueryEmbeddings = embQuery.embeddings;
@@ -1358,49 +1576,57 @@ async function recommendPlans({
   const embeddingModel = slotQueryEmbeddings ? embQuery.model : '';
   const embeddingUsed = Boolean(slotQueryEmbeddings);
 
-  // Stage 1 + 2: Full-pool hard filtering & per-slot multi-factor recall (zero truncation!)
-  let recall = outfitEngine.recallCandidatesBySlot({
+  const runRecallFor = (mCount, strictSpot) => outfitEngine.recallCandidatesBySlot({
     mainProduct,
     mainColorName: mcName,
     poolProducts: rawPool,
-    matchCount,
+    matchCount: mCount,
     targetStyle: style,
+    strategy: effectiveStrategy,
+    stylePreference,
     allowMale,
-    skipSoldOut,
-    justSoldOut,
+    skipSoldOut: strictSpot,
+    justSoldOut: strictSpot ? justSoldOut : new Set(),
     perSlotLimit: 14,
     coPairCounts,
     slotQueryEmbeddings,
     expectedEmbeddingModel: embeddingModel
   });
 
-  // Relax stock constraint only if full-pool hard filter returned fewer items than needed
-  if (recall.recalledFlat.length < matchCount && skipSoldOut) {
-    recall = outfitEngine.recallCandidatesBySlot({
-      mainProduct,
-      mainColorName: mcName,
-      poolProducts: rawPool,
-      matchCount,
-      targetStyle: style,
-      allowMale,
-      skipSoldOut: false,
-      justSoldOut: new Set(),
-      perSlotLimit: 14,
-      coPairCounts,
-      slotQueryEmbeddings,
-      expectedEmbeddingModel: embeddingModel
-    });
+  // Stage 1 + 2: Full-pool hard filtering & per-slot multi-factor recall (zero truncation!)
+  let recall = runRecallFor(effectiveMatchCount, skipSoldOut || effectiveStrategy === 'spotOnly');
+
+  // Relax stock constraint if full-pool hard filter returned fewer items than needed (Spec §5.2 & §6.1 auto-fallback)
+  if (recall.recalledFlat.length < effectiveMatchCount && (skipSoldOut || effectiveStrategy === 'spotOnly')) {
+    recall = runRecallFor(effectiveMatchCount, false);
   }
 
-  // Hydrate full SKU & color data ONLY for the recalled shortlist
+  // Spec T3: If 3-piece (or k-piece) cannot be formed due to missing mid/inner layer, auto-fallback to 2-piece!
+  let strategyFallbackUsed = false;
+  if (recall.recalledFlat.length < effectiveMatchCount && effectiveMatchCount >= 2) {
+    const downRecall = runRecallFor(effectiveMatchCount - 1, skipSoldOut || effectiveStrategy === 'spotOnly');
+    const finalDown = (downRecall.recalledFlat.length < effectiveMatchCount - 1 && (skipSoldOut || effectiveStrategy === 'spotOnly'))
+      ? runRecallFor(effectiveMatchCount - 1, false)
+      : downRecall;
+    if (finalDown.recalledFlat.length >= effectiveMatchCount - 1) {
+      effectiveMatchCount = effectiveMatchCount - 1;
+      recall = finalDown;
+      strategyFallbackUsed = true;
+    }
+  }
+
+  // Hydrate full SKU & color data ONLY for the recalled shortlist (plus small fallback pool if needed)
   const hydratedById = new Map();
   hydratedById.set(Number(mainProduct.id), mainProduct);
-  if (typeof hydrateByIdsFn === 'function' && recall.recalledIds.length) {
-    const fullShortlist = hydrateByIdsFn(recall.recalledIds);
+  const hydrateIds = recall.recalledIds.length
+    ? recall.recalledIds
+    : rawPool.slice(0, 12).map((p) => Number(p.id)).filter((id) => id && id !== Number(mainProduct.id));
+  if (typeof hydrateByIdsFn === 'function' && hydrateIds.length) {
+    const fullShortlist = hydrateByIdsFn(hydrateIds);
     for (const p of fullShortlist) hydratedById.set(Number(p.id), p);
   } else {
     for (const p of rawPool) {
-      if (p && recall.recalledIds.includes(Number(p.id))) hydratedById.set(Number(p.id), p);
+      if (p && hydrateIds.includes(Number(p.id))) hydratedById.set(Number(p.id), p);
     }
   }
 
@@ -1416,7 +1642,7 @@ async function recommendPlans({
       prefFilteredBySlot[slot] = kept.length ? kept : arr;
       prefFilteredBySlot[slot].forEach((e) => prefFilteredFlat.push(e));
     }
-    if (prefFilteredFlat.length >= matchCount) {
+    if (prefFilteredFlat.length >= effectiveMatchCount) {
       recall = Object.assign({}, recall, {
         recalledBySlot: prefFilteredBySlot,
         recalledFlat: prefFilteredFlat
@@ -1424,17 +1650,71 @@ async function recommendPlans({
     }
   }
 
-  const rulePlans = computeRulePlans({
+  let rulePlans = computeRulePlans({
     mainProduct,
     mainColor: mc,
     recall,
     hydratedById,
     style,
+    strategy: effectiveStrategy,
+    stylePreference,
+    disabledKeys: disabledSet,
     rate: effectiveRate,
-    matchCount,
+    matchCount: effectiveMatchCount,
+    desiredCount,
     allowMale,
     outfitLooks
   });
+
+  // Spec T3 secondary guard: if combinations returned 0 at effectiveMatchCount >= 2 (e.g. only outer + bottom), fall back to 2-piece
+  if (!rulePlans.length && effectiveMatchCount >= 2) {
+    const downRecall = runRecallFor(effectiveMatchCount - 1, false);
+    const downPlans = computeRulePlans({
+      mainProduct,
+      mainColor: mc,
+      recall: downRecall,
+      hydratedById,
+      style,
+      strategy: effectiveStrategy,
+      stylePreference,
+      disabledKeys: disabledSet,
+      rate: effectiveRate,
+      matchCount: effectiveMatchCount - 1,
+      desiredCount,
+      allowMale,
+      outfitLooks
+    });
+    if (downPlans.length) {
+      effectiveMatchCount = effectiveMatchCount - 1;
+      recall = downRecall;
+      rulePlans = downPlans;
+      strategyFallbackUsed = true;
+    }
+  }
+
+  // Spec §5.3 & T4: Unconventional layer fallback (e.g., outerwear + dress or 2 tops in manual/hero without bottom)
+  let unconventionalFallbackUsed = false;
+  if (!rulePlans.length && (mode === 'manual' || mode === 'hero')) {
+    const fallbackPlans = buildUnconventionalFallbackPlans({
+      mainProduct,
+      mainColor: mc,
+      mainProfile,
+      filteredPool: rawPool,
+      hydratedById,
+      disabledKeys: disabledSet,
+      rate: effectiveRate,
+      outfitLooks,
+      allowMale,
+      style,
+      strategy: effectiveStrategy,
+      stylePreference,
+      desiredCount
+    });
+    if (fallbackPlans.length) {
+      rulePlans = fallbackPlans;
+      unconventionalFallbackUsed = true;
+    }
+  }
 
   const mainProfileSummary = {
     wearSlot: mainProfile.wearSlot,
@@ -1446,12 +1726,19 @@ async function recommendPlans({
     pattern: mainProfile.pattern,
     patternLabel: outfitEngine.PATTERN_LABELS[mainProfile.pattern] || mainProfile.pattern,
     fitType: mainProfile.fitType,
-    fitLabel: outfitEngine.FIT_LABELS[mainProfile.fitType] || mainProfile.fitType,
-    primaryColor: outfitEngine.extractPrimaryColorFamily(mainProduct, mcName) || mainProfile.primaryColor || ''
+    fitLabel: mainProfile.silhouette || outfitEngine.FIT_LABELS[mainProfile.fitType] || mainProfile.fitType,
+    primaryColor: outfitEngine.extractPrimaryColorFamily(mainProduct, mcName) || mainProfile.primaryColor || '',
+    colorHex: mainProfile.colorHex || '#64748b',
+    colorTone: mainProfile.colorTone || 'neutral',
+    thickness: mainProfile.thicknessZh || '中等'
   };
 
   const recallStats = {
     scope,
+    mode,
+    strategy: effectiveStrategy,
+    strategyFallbackUsed,
+    unconventionalFallbackUsed,
     scannedCount: recall.stats.scannedCount,
     hardPassedCount: recall.stats.hardPassedCount,
     recalledCount: recall.stats.recalledCount,
@@ -1485,7 +1772,8 @@ async function recommendPlans({
     return out;
   };
 
-  if (!aiConfig || !aiConfig.enabled || !aiConfig.apiKey || !aiConfig.scenes.create_plan.enabled) {
+  const canCallLive = Boolean(llmCallFn) || Boolean(aiConfig && aiConfig.enabled && aiConfig.apiKey && aiConfig.scenes && aiConfig.scenes.create_plan && aiConfig.scenes.create_plan.enabled);
+  if (!canCallLive) {
     return {
       ok: true,
       mode: 'rule',
@@ -1505,7 +1793,8 @@ async function recommendPlans({
     };
   }
 
-  // Stage 3: Slot-grouped LLM (or Multimodal Vision) Reranking
+  // Stage 3: Slot-grouped LLM (or Multimodal Vision) Reranking with Spec §6.3 Consumer Copy Rules
+  const effectivePieceCount = effectiveMatchCount + 1;
   const catalogBySlot = formatSlotCatalogForPrompt(recall.recalledBySlot, hydratedById, 10);
   const legalRecipesText = recall.recipes
     .slice(0, 5)
@@ -1516,25 +1805,26 @@ async function recommendPlans({
     ? '性别约束（硬性）：严禁混搭男装与女装！男款主品仅配男款或中性款，女款主品仅配女款或中性款；中性主品所选搭配品之间也不得同时含男款与女款。'
     : '性别约束（硬性）：本店以女装为主营（模特库仅启女模），严禁混入男款，也严禁方案名含「男士/男装/型男」。';
 
-  const idPlaceholder = Array.from({ length: matchCount }, (_, i) => `商品ID${i + 1}`).join(',');
-  const colorPlaceholder = Array.from({ length: matchCount }, (_, i) => `"颜色${i + 1}"`).join(',');
+  const idPlaceholder = Array.from({ length: effectiveMatchCount }, (_, i) => `商品ID${i + 1}`).join(',');
+  const colorPlaceholder = Array.from({ length: effectiveMatchCount }, (_, i) => `"颜色${i + 1}"`).join(',');
 
   const prompt = [
-    `主商品：ID:${mainProduct.id}，性别:${genderLabelZh(mainGender)}，部位:${mainProfileSummary.wearSlotLabel}，季节:${mainProfileSummary.seasonLabel}，风格:${mainProfileSummary.styleLabels.join('/')}，图案:${mainProfileSummary.patternLabel}，版型:${mainProfileSummary.fitLabel}，主选颜色:${mcName || '默认'}，售价:NT$${sellPriceOf(mainProduct, mc)}，标题:${mainProduct.title}`,
-    `搭配要求：从下方全库海选出的分槽候选中，为主商品选出恰好 ${matchCount} 件不同搭配品，组成 3 套差异化的「${pieceCount}件套」最优方案（目标风格：${style}，折扣率：${effectiveRate}）。`,
-    `推荐合法槽位配方（必须避免同部位冲突，如连衣裙不可配下装、不可出现两双鞋或两件同位上衣）：${legalRecipesText}`,
+    `主商品：ID:${mainProduct.id}${mainProduct.outerProductId ? '(' + mainProduct.outerProductId + ')' : ''}，性别:${genderLabelZh(mainGender)}，部位:${mainProfileSummary.wearSlotLabel}，季节:${mainProfileSummary.seasonLabel}，厚薄:${mainProfileSummary.thickness}，风格:${mainProfileSummary.styleLabels.join('/')}，图案:${mainProfileSummary.patternLabel}，版型:${mainProfileSummary.fitLabel}，主选颜色:${mcName || '默认'}，售价:NT$${sellPriceOf(mainProduct, mc)}，标题:${mainProduct.title}`,
+    `搭配任务：围绕主商品，从下方全库海选出的分槽候选中选出恰好 ${effectiveMatchCount} 件不同搭配品，设计 ${desiredCount} 套风格各异的「${effectivePieceCount}件套」全身 Look（搭配策略：${STRATEGY_HINTS[effectiveStrategy]}；目标风格：${stylePreference || style}；折扣率：${effectiveRate}）。`,
+    `推荐合法槽位配方（严禁同部位重复叠穿，连衣裙不可配下装/中层/内搭）：${legalRecipesText}`,
     genderPromptRule,
-    '穿搭审美要求：季节兼容（严禁夏装配冬装）、风格统一、色彩和谐、繁简互补（主品印花优先配纯色基础款）、版型平衡（上松下紧/上紧下松）、兼顾毛利与库存。3 套方案应尽量覆盖不同搭配风格或不同槽位组合。',
+    '消费者种草标题与文案规范（必须严格遵守）：\n1. name/lookTitle 为 10~22 汉字种草标题（风格氛围｜真实配色与单品，上身利益点），严禁出现款号/货号/数字编号及「引流/利润/清仓/提客单/连带/爆款主推/Look」等内部运营术语，同批方案标题须差异化。\n2. styleTag 为 4~6 字风格标签（如韩系慵懒/老钱松弛/高智通勤），sceneTag 为真实穿着场景（如日常通勤/周末约会/秋冬保暖）。\n3. reason/stylingNote 为 30~65 字消费者穿着体验与色彩比例说明。\n4. matchColors 每件须从该商品「颜色:[...]」中选取 1 个最协调色。',
     `以下候选池已由全库 ${recallStats.scannedCount} 款商品分槽海选出高分 Top 候选：\n${catalogBySlot}`,
-    `严格只输出 JSON 数组，不要输出任何额外文字（每套 matchPids 长度必须严格等于 ${matchCount}）：`,
-    `[{"name":"方案名(14字内)","matchPids":[${idPlaceholder}],"matchColors":[${colorPlaceholder}],"tags":["标签1","标签2","标签3"],"score":95,"reason":"简短专业搭配理由(强调部位/季节/风格/色系协调点)"}]`
+    `严格只输出 JSON 数组，不要输出任何额外文字（每套 matchPids 长度必须等于 ${effectiveMatchCount}，绝不编造池外 ID）：`,
+    `[{"name":"韩系松弛｜奶杏外套配咖色阔腿裤，显高不臃肿","styleTag":"韩系慵懒","sceneTag":"日常通勤","matchPids":[${idPlaceholder}],"matchColors":[${colorPlaceholder}],"tags":["韩系慵懒","日常通勤","显高百搭"],"score":94,"reason":"上浅下深自然拉长腿部比例，轻盈保暖不臃肿"}]`
   ].filter(Boolean).join('\n\n');
 
-  const sysPrompt = '你是资深电商服装搭配总监，从已分槽海选的真实候选池中精选最优套装。只能使用给定候选池中的真实 ID，严守部位互斥、季节兼容与男女装隔离，只返回合法 JSON 数组。';
+  const sysPrompt = '你是资深时尚穿搭编辑与电商服装搭配总监，从已分槽海选的真实候选池中精选最优套装。只能使用给定候选池中的真实 ID 与真实颜色，绝不编造款号，严守部位互斥、季节兼容与男女装隔离，只返回合法 JSON。';
 
   let res;
-  if (useVision && isVisionChatModel(aiConfig.scenes.create_plan.model)) {
-    // Attach main image + top candidate images per slot (up to 8 images total) for visual rerank
+  if (typeof llmCallFn === 'function') {
+    res = await llmCallFn({ prompt, sysPrompt, mainProduct, recall, hydratedById });
+  } else if (useVision && isVisionChatModel(aiConfig.scenes.create_plan.model)) {
     const visionRefs = [];
     const mainImg = resolveProductRefImageUrl(mainProduct, mc);
     if (mainImg) visionRefs.push({ url: mainImg, label: `主商品 #${mainProduct.id}` });
@@ -1562,7 +1852,7 @@ async function recommendPlans({
     res = await callChatScene(aiConfig, 'create_plan', prompt, sysPrompt);
   }
 
-  if (!res.ok || res.mode !== 'live') {
+  if (!res || !res.ok || res.mode !== 'live') {
     return {
       ok: true,
       mode: 'rule',
@@ -1572,71 +1862,135 @@ async function recommendPlans({
       embeddingUsed,
       embeddingMode,
       embeddingModel,
-      notice: `AI 调用失败（${res.error || res.message}），已降级为全池规则引擎精选`,
+      notice: `AI 调用失败（${(res && (res.error || res.message)) || '未知错误'}），已降级为全池规则引擎精选`,
       plans: rulePlans,
       referencedProducts: collectReferencedProducts(rulePlans)
     };
   }
 
+  // Build whitelist lookup by numeric ID AND outerProductId / styleCode (Spec §6.4 & T6)
+  const byCodeLookup = new Map();
+  for (const [id, p] of hydratedById.entries()) {
+    byCodeLookup.set(String(id), p);
+    if (p && p.outerProductId) byCodeLookup.set(String(p.outerProductId).trim().toUpperCase(), p);
+    if (p && p.styleCode) byCodeLookup.set(String(p.styleCode).trim().toUpperCase(), p);
+  }
+  const resolveWhitelistedProduct = (token) => {
+    if (token == null) return null;
+    const raw = String(token).trim();
+    if (!raw) return null;
+    if (hydratedById.has(Number(raw))) return hydratedById.get(Number(raw));
+    return byCodeLookup.get(raw.toUpperCase()) || null;
+  };
+
   const parsed = extractJsonFromText(res.content);
+  const rawPlans = Array.isArray(parsed)
+    ? parsed
+    : (parsed && Array.isArray(parsed.outfits)
+      ? parsed.outfits
+      : (parsed && Array.isArray(parsed.plans) ? parsed.plans : []));
+
   const plans = [];
   const usedSetKeys = new Set();
+  const usedTitleCounts = new Map();
 
-  if (Array.isArray(parsed)) {
-    for (const item of parsed) {
-      const mIds = Array.isArray(item.matchPids)
-        ? item.matchPids.map(Number).filter((id) => id !== Number(mainProduct.id) && hydratedById.has(id) && isGenderCompatible(mainGender, detectProductGender(hydratedById.get(id)), { allowMale }))
-        : [];
-      const uniq = [...new Set(mIds)].slice(0, matchCount);
-      if (uniq.length !== matchCount) continue;
-      const matchProds = uniq.map((id) => hydratedById.get(id));
-      if (!isOutfitGenderConsistent([mainProduct].concat(matchProds))) continue;
+  for (const item of rawPlans) {
+    if (!item || typeof item !== 'object') continue;
+    const resolvedMatchEntries = [];
+    const seenPid = new Set([Number(mainProduct.id)]);
+    let overrideMainColorName = '';
 
-      const matchProfs = matchProds.map((p) => outfitEngine.getProfileFromProduct(p));
-      const allSlots = [mainProfile.wearSlot].concat(matchProfs.map((pr) => pr.wearSlot));
-      if (!outfitEngine.areWearSlotsHarmonious(allSlots)) continue;
-      if (matchProfs.some((pr) => !outfitEngine.areSeasonsCompatible(mainProfile.season, pr.season))) continue;
-
-      const setKey = outfitSetKey(mainProduct.id, uniq);
-      if (usedSetKeys.has(setKey)) continue;
-      usedSetKeys.add(setKey);
-
+    // Support both Spec `items: [{ styleCode/pid, selectedColor }]` and `matchPids + matchColors`
+    if (Array.isArray(item.items)) {
+      for (const it of item.items) {
+        if (!it) continue;
+        const p = resolveWhitelistedProduct(it.pid != null ? it.pid : (it.id != null ? it.id : (it.styleCode || it.code)));
+        if (!p) continue; // Hallucinated ID/code silently rejected!
+        const pid = Number(p.id);
+        if (pid === Number(mainProduct.id)) {
+          if (it.selectedColor || it.color) overrideMainColorName = String(it.selectedColor || it.color);
+          continue;
+        }
+        if (seenPid.has(pid)) continue;
+        if (!isGenderCompatible(mainGender, detectProductGender(p), { allowMale })) continue;
+        seenPid.add(pid);
+        resolvedMatchEntries.push({ product: p, wantedColor: String(it.selectedColor || it.color || '') });
+        if (resolvedMatchEntries.length >= effectiveMatchCount) break;
+      }
+    } else if (Array.isArray(item.matchPids)) {
       const cNames = Array.isArray(item.matchColors) ? item.matchColors : [];
-      const matchColors = matchProds.map((p, idx) => (
-        (cNames[idx] && colorOptionsOf(p).find((o) => o.name.includes(cNames[idx]))) ||
-        pickHarmoniousColor(p, mcName) ||
-        defaultColorOf(p)
-      ));
-
-      plans.push(buildPlanObject({
-        mainProduct,
-        mainColor: mc,
-        mainProfile,
-        matchProducts: matchProds,
-        matchColors,
-        matchSlots: matchProfs.map((pr) => pr.wearSlot),
-        rate: effectiveRate,
-        outfitLooks,
-        allowMale,
-        rawScore: Number(item.score) || 92,
-        name: item.name,
-        tags: item.tags,
-        reason: String(item.reason || ''),
-        aiMode: 'live',
-        model: res.model,
-        style
-      }));
-      if (plans.length >= 3) break;
+      item.matchPids.forEach((tok, idx) => {
+        if (resolvedMatchEntries.length >= effectiveMatchCount) return;
+        const p = resolveWhitelistedProduct(tok);
+        if (!p) return;
+        const pid = Number(p.id);
+        if (seenPid.has(pid)) return;
+        if (!isGenderCompatible(mainGender, detectProductGender(p), { allowMale })) return;
+        seenPid.add(pid);
+        resolvedMatchEntries.push({ product: p, wantedColor: String(cNames[idx] || '') });
+      });
     }
+
+    // Spec §6.4 & T6: hero product is ALWAYS force-injected as mainProduct; need >= 1 valid peer (>= 2 total pieces)
+    if (!resolvedMatchEntries.length) continue;
+    const matchProds = resolvedMatchEntries.map((x) => x.product);
+    const uniq = matchProds.map((p) => Number(p.id));
+    if (!isOutfitGenderConsistent([mainProduct].concat(matchProds))) continue;
+
+    const canonicalKey = outfitEngine.buildCanonicalKey([mainProduct.id].concat(uniq));
+    if (disabledSet && disabledSet.has(canonicalKey)) continue;
+
+    const matchProfs = matchProds.map((p) => outfitEngine.getProfileFromProduct(p));
+    const allSlots = [mainProfile.wearSlot].concat(matchProfs.map((pr) => pr.wearSlot));
+    if (!unconventionalFallbackUsed && !outfitEngine.areWearSlotsHarmonious(allSlots)) continue;
+    if (matchProfs.some((pr) => !outfitEngine.areSeasonsCompatible(mainProfile.season, pr.season))) continue;
+
+    const setKey = outfitSetKey(mainProduct.id, uniq);
+    if (usedSetKeys.has(setKey)) continue;
+    usedSetKeys.add(setKey);
+
+    const boundMainColor = overrideMainColorName
+      ? bindColorByFuzzyName(mainProduct, overrideMainColorName)
+      : mc;
+    const boundMainName = boundMainColor ? boundMainColor.name : mcName;
+    const matchColors = resolvedMatchEntries.map((entry) => (
+      bindColorByFuzzyName(entry.product, entry.wantedColor, boundMainName)
+    ));
+
+    plans.push(buildPlanObject({
+      mainProduct,
+      mainColor: boundMainColor,
+      mainProfile,
+      matchProducts: matchProds,
+      matchColors,
+      matchSlots: matchProfs.map((pr) => pr.wearSlot),
+      rate: effectiveRate,
+      outfitLooks,
+      allowMale,
+      rawScore: item.matchScore != null ? Number(item.matchScore) : Number(item.score),
+      name: item.lookTitle || item.name,
+      styleTag: item.styleTag || item.styleLabel || '',
+      sceneTag: item.sceneTag || '',
+      tags: item.tags,
+      reason: String(item.stylingNote || item.reason || ''),
+      aiMode: 'live',
+      model: res.model,
+      style,
+      strategy: effectiveStrategy,
+      stylePreference,
+      usedTitleCounts
+    }));
+    if (plans.length >= desiredCount) break;
   }
 
-  // Backfill to 3 plans from full-pool rule engine if LLM returned fewer valid plans
+  // Backfill to desiredCount from full-pool rule engine if LLM returned fewer valid plans
   for (const rp of rulePlans) {
-    if (plans.length >= 3) break;
+    if (plans.length >= desiredCount) break;
     const sk = outfitSetKey(mainProduct.id, rp.matchPids);
     if (usedSetKeys.has(sk)) continue;
     usedSetKeys.add(sk);
-    plans.push(rp);
+    const dedupTitle = outfitEngine.disambiguateLookTitle(rp.name, [mainProduct].concat(rp.matchPids.map((id) => hydratedById.get(id)).filter(Boolean)), usedTitleCounts);
+    plans.push(Object.assign({}, rp, { name: dedupTitle }));
   }
 
   if (!plans.length) {
@@ -1655,7 +2009,7 @@ async function recommendPlans({
     };
   }
 
-  const finalPlans = plans.slice(0, 3);
+  const finalPlans = plans.slice(0, desiredCount);
   return {
     ok: true,
     mode: finalPlans.some((p) => p.aiMode === 'live') ? 'live' : 'rule',
@@ -1861,8 +2215,8 @@ function scoreOutfitCandidate(mp, mainColor, matchPids, matchColors, byId, targe
     }
 
     const isTopBottom =
-      ((mainProf.wearSlot === 'top_inner' || mainProf.wearSlot === 'outerwear') && pr.wearSlot === 'bottom') ||
-      (mainProf.wearSlot === 'bottom' && (pr.wearSlot === 'top_inner' || pr.wearSlot === 'outerwear'));
+      ((mainProf.wearSlot === 'top_inner' || mainProf.wearSlot === 'top_mid' || mainProf.wearSlot === 'outerwear') && pr.wearSlot === 'bottom') ||
+      (mainProf.wearSlot === 'bottom' && (pr.wearSlot === 'top_inner' || pr.wearSlot === 'top_mid' || pr.wearSlot === 'outerwear'));
     if (isTopBottom) {
       if ((mainProf.fitType === 'loose' && pr.fitType === 'slim') || (mainProf.fitType === 'slim' && pr.fitType === 'loose')) score += 6;
     }
@@ -1894,7 +2248,7 @@ function scoreOutfitCandidate(mp, mainColor, matchPids, matchColors, byId, targe
   }
 
   // Prefer core apparel as the hero piece when present in the target scope
-  if (['top_inner', 'outerwear', 'onepiece', 'bottom'].includes(mainProf.wearSlot)) score += 12;
+  if (['top_inner', 'top_mid', 'outerwear', 'onepiece', 'bottom'].includes(mainProf.wearSlot)) score += 12;
   else if (targetHasApparel && mainProf.wearSlot === 'bag') score -= 4;
 
   // Color harmony between hero and matched items
@@ -2027,10 +2381,20 @@ function pickMatchColorsForCombo(matchPids, mainColor, byId, offset) {
   return out;
 }
 
-function buildBestScoredCandidates({ targets, candidateIdsFor, byId, matchCount = 2, recallsByMainPid = null, allowMale = false }) {
+function buildBestScoredCandidates({
+  targets,
+  candidateIdsFor,
+  byId,
+  matchCount = 2,
+  recallsByMainPid = null,
+  allowMale = false,
+  strategy = 'balanced',
+  disabledKeys = null
+}) {
+  const disabledSet = disabledKeys instanceof Set ? disabledKeys : null;
   const targetHasApparel = targets.some((p) => {
     const sl = outfitEngine.getProfileFromProduct(p).wearSlot;
-    return sl === 'top_inner' || sl === 'outerwear' || sl === 'onepiece' || sl === 'bottom';
+    return sl === 'top_inner' || sl === 'top_mid' || sl === 'outerwear' || sl === 'onepiece' || sl === 'bottom';
   });
   const baseCandidates = [];
   const colorVariantCandidates = [];
@@ -2054,7 +2418,9 @@ function buildBestScoredCandidates({ targets, candidateIdsFor, byId, matchCount 
         recalledFlat: recall.recalledFlat,
         matchCount,
         maxCombos: 30,
-        allowMale
+        allowMale,
+        strategy,
+        disabledKeys: disabledSet
       });
       comboItems = recipeCombos
         .map((c) => ({ matchPids: c.matchPids, recipeLabel: c.recipeLabel, recipeBonus: Math.round((c.comboScore || 0) * 0.35) }))
@@ -2069,6 +2435,8 @@ function buildBestScoredCandidates({ targets, candidateIdsFor, byId, matchCount 
 
     for (const item of comboItems) {
       const combo = item.matchPids;
+      const canonicalKey = outfitEngine.buildCanonicalKey([mainPid].concat(combo));
+      if (disabledSet && disabledSet.has(canonicalKey)) continue;
       const matchColors = pickMatchColorsForCombo(combo, primaryColor, byId, 0);
       const baseScore = scoreOutfitCandidate(mp, primaryColor, combo, matchColors, byId, targetHasApparel) + (item.recipeBonus || 0);
       baseCandidates.push({
@@ -2079,6 +2447,7 @@ function buildBestScoredCandidates({ targets, candidateIdsFor, byId, matchCount 
         matchColors,
         recipeLabel: item.recipeLabel || '',
         baseScore,
+        canonicalKey,
         setKey: outfitSetKey(mainPid, combo),
         fullKey: buildFullOutfitKey(mainPid, primaryColor, combo, matchColors)
       });
@@ -2095,6 +2464,7 @@ function buildBestScoredCandidates({ targets, candidateIdsFor, byId, matchCount 
           matchColors: altMatchColors,
           recipeLabel: item.recipeLabel || '',
           baseScore: scoreOutfitCandidate(mp, altMc, combo, altMatchColors, byId, targetHasApparel) + (item.recipeBonus || 0) - 2,
+          canonicalKey,
           setKey: outfitSetKey(mainPid, combo),
           fullKey: buildFullOutfitKey(mainPid, altMc, combo, altMatchColors)
         });
@@ -2105,18 +2475,88 @@ function buildBestScoredCandidates({ targets, candidateIdsFor, byId, matchCount 
   return { baseCandidates, colorVariantCandidates };
 }
 
-function selectBestOutfits(baseCandidates, colorVariantCandidates, neededCount, usedSetKeys, usedFullKeys, initialMainUsed = {}, initialItemUsed = {}) {
+/**
+ * Spec §5.2 双轮贪心挑选（带停用防复活 disabledKeys + 新鲜度优先 + maxPerProd 复用上限）：
+ * - Round 1 (ignoreCap = true): 保障每个待搭配主品至少入选 1 套最高分非停用搭配
+ * - Round 2 (ignoreCap = false): 高分补齐至 neededCount，仅当套装内所有单品均达到 maxPerProd 时拒绝
+ * - Fallback: 小商品池允许色号变体（仍严格拦截 disabledKeys）
+ */
+function selectBestOutfits(
+  baseCandidates,
+  colorVariantCandidates,
+  neededCount,
+  usedSetKeys,
+  usedFullKeys,
+  initialMainUsed = {},
+  initialItemUsed = {},
+  opts = {}
+) {
   const picked = [];
   const mainUsed = { ...initialMainUsed };
-  const itemUsed = { ...initialItemUsed };
+  const itemUsed = {};
+  if (initialItemUsed instanceof Map) {
+    for (const [k, v] of initialItemUsed.entries()) itemUsed[Number(k)] = Number(v) || 0;
+  } else if (initialItemUsed && typeof initialItemUsed === 'object') {
+    for (const [k, v] of Object.entries(initialItemUsed)) itemUsed[Number(k)] = Number(v) || 0;
+  }
 
-  function pickFromPool(pool, enforceUniqueSet) {
+  const disabledSet = opts && opts.disabledKeys instanceof Set ? opts.disabledKeys : null;
+  const existingSet = opts && opts.existingKeys instanceof Set ? opts.existingKeys : null;
+  const maxPerProd = Math.max(2, Number(opts && opts.maxPerProd) || (opts && opts.strategy === 'threePiece' ? 6 : 5));
+  const targetPids = Array.isArray(opts && opts.targetMainPids)
+    ? opts.targetMainPids.map(Number).filter(Boolean)
+    : [];
+
+  const isDisabled = (cand) => Boolean(disabledSet && cand.canonicalKey && disabledSet.has(cand.canonicalKey));
+  const isAllAtCap = (cand) => {
+    const pids = [Number(cand.mainPid)].concat(cand.matchPids.map(Number));
+    return pids.length > 0 && pids.every((id) => (itemUsed[id] || 0) >= maxPerProd);
+  };
+  const acceptPick = (cand, effScore) => {
+    picked.push({ ...cand, score: effScore });
+    usedSetKeys.add(cand.setKey);
+    usedFullKeys.add(cand.fullKey);
+    mainUsed[cand.mainPid] = (mainUsed[cand.mainPid] || 0) + 1;
+    itemUsed[cand.mainPid] = (itemUsed[cand.mainPid] || 0) + 1;
+    cand.matchPids.forEach((id) => { itemUsed[id] = (itemUsed[id] || 0) + 1; });
+  };
+
+  // Round 1 (Spec §5.2 Coverage Guarantee, ignoreCap = true):
+  // Ensure each uncovered target gets its highest-scoring non-disabled outfit first (prefer fresh keys)
+  if (targetPids.length && baseCandidates.length) {
+    const sortedBase = baseCandidates.slice().sort((a, b) => b.baseScore - a.baseScore);
+    for (const tPid of targetPids) {
+      if (picked.length >= neededCount) break;
+      if ((mainUsed[tPid] || 0) > 0) continue;
+      let hit = sortedBase.find((c) => (
+        c.mainPid === tPid
+        && !isDisabled(c)
+        && !usedSetKeys.has(c.setKey)
+        && !usedFullKeys.has(c.fullKey)
+        && (!existingSet || !existingSet.has(c.canonicalKey))
+      ));
+      if (!hit) {
+        hit = sortedBase.find((c) => (
+          c.mainPid === tPid
+          && !isDisabled(c)
+          && !usedSetKeys.has(c.setKey)
+          && !usedFullKeys.has(c.fullKey)
+        ));
+      }
+      if (hit) acceptPick(hit, hit.baseScore);
+    }
+  }
+
+  function pickFromPool(pool, enforceUniqueSet, enforceCap, preferFresh) {
     while (picked.length < neededCount) {
       let best = null;
       let bestScore = -Infinity;
       for (const cand of pool) {
+        if (isDisabled(cand)) continue;
         if (usedFullKeys.has(cand.fullKey)) continue;
         if (enforceUniqueSet && usedSetKeys.has(cand.setKey)) continue;
+        if (enforceCap && isAllAtCap(cand)) continue;
+        if (preferFresh && existingSet && existingSet.has(cand.canonicalKey)) continue;
         const mPenalty = (mainUsed[cand.mainPid] || 0) * 26;
         const iPenalty = cand.matchPids.reduce((sum, id) => sum + (itemUsed[id] || 0) * 9, 0);
         const effScore = cand.baseScore - mPenalty - iPenalty;
@@ -2126,19 +2566,21 @@ function selectBestOutfits(baseCandidates, colorVariantCandidates, neededCount, 
         }
       }
       if (!best) break;
-      picked.push({ ...best, score: bestScore });
-      usedSetKeys.add(best.setKey);
-      usedFullKeys.add(best.fullKey);
-      mainUsed[best.mainPid] = (mainUsed[best.mainPid] || 0) + 1;
-      best.matchPids.forEach((id) => { itemUsed[id] = (itemUsed[id] || 0) + 1; });
+      acceptPick(best, bestScore);
     }
   }
 
-  // Pass 1: strictly distinct unordered product sets across the scope
-  pickFromPool(baseCandidates, true);
-  // Pass 2: if pool is small, allow color variants of existing product sets (deduped by fullKey)
-  if (picked.length < neededCount) pickFromPool(colorVariantCandidates, false);
-  if (picked.length < neededCount) pickFromPool(baseCandidates, false);
+  // Round 2a: Fresh unique product sets respecting maxPerProd
+  if (existingSet && existingSet.size) {
+    pickFromPool(baseCandidates, true, true, true);
+  }
+  // Round 2b: Any unique non-disabled product sets respecting maxPerProd
+  if (picked.length < neededCount) pickFromPool(baseCandidates, true, true, false);
+  // Round 2c: If small pool still needs items, relax maxPerProd while keeping unique sets
+  if (picked.length < neededCount) pickFromPool(baseCandidates, true, false, false);
+  // Fallback: Color variants of existing sets (never resurrect disabledKeys)
+  if (picked.length < neededCount) pickFromPool(colorVariantCandidates, false, false, false);
+  if (picked.length < neededCount) pickFromPool(baseCandidates, false, false, false);
 
   return picked;
 }
@@ -2359,55 +2801,83 @@ async function batchPairProducts({
   totalCount,
   countPerProduct,
   setSize,
+  strategy = 'balanced',
+  mode = 'scope',
+  heroPid = null,
+  attributeFilter = null,
+  stylePreference = '',
+  disabledKeys = null,
+  existingKeys = null,
+  initialItemUsed = null,
   nextCodeFn
 }) {
+  const effectiveStrategy = normalizeStrategy(strategy);
   const outfitLooks = (bundleCfg && bundleCfg.outfitLooks) || {};
   const justSoldOut = new Set((bundleCfg && Array.isArray(bundleCfg.justSoldOut) ? bundleCfg.justSoldOut : []).map(Number));
   const pieceCount = Math.max(2, Math.min(5, Math.floor(Number(setSize) || 3)));
-  const matchCount = pieceCount - 1;
+  let effectiveMatchCount = pieceCount - 1;
   const baseTplName = (bundleCfg && bundleCfg.bundle && bundleCfg.bundle.name) || '運動穿搭三件組';
-  const tplName = formatTplNameForSetSize(baseTplName, pieceCount);
   const rate = (bundleCfg && bundleCfg.bundle && typeof bundleCfg.bundle.rate === 'number') ? bundleCfg.bundle.rate : 0.8;
   const imgMode = (imageMode === 'flatlay' || imageMode === 'model') ? imageMode : 'both';
   const genImages = imgMode === 'both' ? ['flatlay', 'model'] : [imgMode];
-  const rawTotal = totalCount != null ? Number(totalCount) : (countPerProduct != null ? targets.length * Math.max(1, Number(countPerProduct)) : 3);
+  const disabledSet = disabledKeys instanceof Set ? disabledKeys : null;
+  const existingSet = existingKeys instanceof Set ? existingKeys : null;
+
+  // Spec §3.1: Hard-exclude non-garment marketing listings from targets
+  const cleanTargets = (Array.isArray(targets) ? targets : []).filter((p) => p && !outfitEngine.isNonGarmentListing(p) && !outfitEngine.isNonWearableProduct(p));
+  const effectiveTargets = cleanTargets.length ? cleanTargets : (Array.isArray(targets) ? targets.filter(Boolean) : []);
+  const targetIdSet = new Set(effectiveTargets.map((p) => Number(p.id)));
+  const heroIdNum = heroPid ? Number(heroPid) : null;
+
+  const rawTotal = totalCount != null ? Number(totalCount) : (countPerProduct != null ? effectiveTargets.length * Math.max(1, Number(countPerProduct)) : 3);
   const targetTotal = Math.max(1, Math.min(MAX_TOTAL_BATCH_PAIRS, Math.floor(rawTotal || 3)));
 
   const hasRelayAuth = Boolean(aiConfig && aiConfig.enabled && aiConfig.apiKey);
-  const useLiveChat = hasRelayAuth && Boolean(aiConfig.scenes.batch_pair && aiConfig.scenes.batch_pair.enabled);
-  const useLiveFlatlay = hasRelayAuth && genImages.includes('flatlay') && Boolean(aiConfig.scenes.img_flatlay && aiConfig.scenes.img_flatlay.enabled);
-  const useLiveModelLook = hasRelayAuth && genImages.includes('model') && Boolean(aiConfig.scenes.img_model_look && aiConfig.scenes.img_model_look.enabled);
+  const useLiveChat = hasRelayAuth && Boolean(aiConfig.scenes && aiConfig.scenes.batch_pair && aiConfig.scenes.batch_pair.enabled);
+  const useLiveFlatlay = hasRelayAuth && genImages.includes('flatlay') && Boolean(aiConfig.scenes && aiConfig.scenes.img_flatlay && aiConfig.scenes.img_flatlay.enabled);
+  const useLiveModelLook = hasRelayAuth && genImages.includes('model') && Boolean(aiConfig.scenes && aiConfig.scenes.img_model_look && aiConfig.scenes.img_model_look.enabled);
 
   const allowMale = hasEnabledMaleModel(models);
   const scopeLabelZh = scope === 'all' ? '全库候选池' : (scope === 'extended' ? '扩展搭配库' : '当前列表');
 
   // Build effective candidate pool across the ENTIRE selected scope (no arbitrary 160/30 truncation!)
-  let rawPool;
+  let baseRawPool;
   if (Array.isArray(candidatePool) && candidatePool.length) {
-    rawPool = candidatePool;
+    baseRawPool = candidatePool;
   } else {
     const legacyAll = Array.isArray(allProducts) ? allProducts : [];
     const legacyById = new Map(legacyAll.map((p) => [Number(p.id), p]));
     if (scope === 'list' && Array.isArray(listPids) && listPids.length) {
-      rawPool = listPids.map((id) => legacyById.get(Number(id))).filter(Boolean);
+      baseRawPool = listPids.map((id) => legacyById.get(Number(id))).filter(Boolean);
     } else if (scope === 'extended' && Array.isArray(extLibPids) && extLibPids.length) {
-      rawPool = extLibPids.map((id) => legacyById.get(Number(id))).filter(Boolean);
+      baseRawPool = extLibPids.map((id) => legacyById.get(Number(id))).filter(Boolean);
     } else {
-      rawPool = legacyAll;
+      baseRawPool = legacyAll;
     }
   }
+
+  // Spec §3.1 & §4: Strip non-garment listings and apply 18-dim attribute filter (exempting heroPid / explicit manual targets)
+  const rawPool = baseRawPool.filter((p) => {
+    if (!p) return false;
+    const pid = Number(p.id);
+    if (outfitEngine.isNonGarmentListing(p) || outfitEngine.isNonWearableProduct(p)) return false;
+    if (heroIdNum && pid === heroIdNum) return true;
+    if (mode === 'manual' && targetIdSet.has(pid)) return true;
+    if (attributeFilter && !outfitEngine.matchesProductAttributeFilter(p, attributeFilter, { exemptPid: heroIdNum })) return false;
+    return true;
+  });
 
   // Complementary embedding recall for batch pairing (single batched live call or synchronous local vectors)
   const embTarget = resolvePoolEmbeddingTarget(rawPool, aiConfig);
   const slotEmbByMainPid = new Map();
   let batchEmbMode = 'none';
   let batchEmbModel = '';
-  const targetMetaList = targets.map((mp) => {
+  const targetMetaList = effectiveTargets.map((mp) => {
     const mpid = Number(mp.id);
     const mpProf = outfitEngine.getProfileFromProduct(mp);
     const mc = defaultColorOf(mp);
     const mcName = mc ? mc.name : '';
-    const tSlots = outfitEngine.getAllTargetSlotsForMain(mpProf.wearSlot, matchCount);
+    const tSlots = outfitEngine.getAllTargetSlotsForMain(mpProf.wearSlot, effectiveMatchCount);
     return { mp, mpid, mpProf, mc, mcName, tSlots };
   });
 
@@ -2456,55 +2926,81 @@ async function batchPairProducts({
   }
 
   // Stage 1 + 2: Full-pool per-slot recall for EVERY target product
-  const recallsByMainPid = new Map();
-  const shortlistedIdSet = new Set();
-  const shortlistedBestScore = new Map();
-  let totalScannedMax = rawPool.length;
-  let totalSemanticScored = 0;
-  for (const tm of targetMetaList) {
-    const { mp, mpid, mcName } = tm;
-    const slotQueryEmbeddings = slotEmbByMainPid.get(mpid) || null;
-    let rec = outfitEngine.recallCandidatesBySlot({
-      mainProduct: mp,
-      mainColorName: mcName,
-      poolProducts: rawPool,
-      matchCount,
-      allowMale,
-      skipSoldOut: true,
-      justSoldOut,
-      perSlotLimit: 10,
-      coPairCounts,
-      slotQueryEmbeddings,
-      expectedEmbeddingModel: batchEmbModel
-    });
-    if (rec.recalledFlat.length < matchCount) {
-      rec = outfitEngine.recallCandidatesBySlot({
+  const runBatchRecall = (mCount) => {
+    const map = new Map();
+    const idSet = new Set();
+    const bestScore = new Map();
+    let maxScan = rawPool.length;
+    let semScored = 0;
+    for (const tm of targetMetaList) {
+      const { mp, mpid, mcName } = tm;
+      const slotQueryEmbeddings = slotEmbByMainPid.get(mpid) || null;
+      let rec = outfitEngine.recallCandidatesBySlot({
         mainProduct: mp,
         mainColorName: mcName,
         poolProducts: rawPool,
-        matchCount,
+        matchCount: mCount,
+        strategy: effectiveStrategy,
+        stylePreference,
         allowMale,
-        skipSoldOut: false,
-        justSoldOut: new Set(),
+        skipSoldOut: true,
+        justSoldOut,
         perSlotLimit: 10,
         coPairCounts,
         slotQueryEmbeddings,
         expectedEmbeddingModel: batchEmbModel
       });
+      if (rec.recalledFlat.length < mCount) {
+        rec = outfitEngine.recallCandidatesBySlot({
+          mainProduct: mp,
+          mainColorName: mcName,
+          poolProducts: rawPool,
+          matchCount: mCount,
+          strategy: effectiveStrategy,
+          stylePreference,
+          allowMale,
+          skipSoldOut: false,
+          justSoldOut: new Set(),
+          perSlotLimit: 10,
+          coPairCounts,
+          slotQueryEmbeddings,
+          expectedEmbeddingModel: batchEmbModel
+        });
+      }
+      map.set(mpid, rec);
+      if (rec.stats.scannedCount > maxScan) maxScan = rec.stats.scannedCount;
+      semScored += Number(rec.stats.semanticScoredCount) || 0;
+      for (const item of rec.recalledFlat) {
+        idSet.add(item.id);
+        const prev = bestScore.get(item.id) || -Infinity;
+        if (item.score > prev) bestScore.set(item.id, item.score);
+      }
     }
-    recallsByMainPid.set(mpid, rec);
-    if (rec.stats.scannedCount > totalScannedMax) totalScannedMax = rec.stats.scannedCount;
-    totalSemanticScored += Number(rec.stats.semanticScoredCount) || 0;
-    for (const item of rec.recalledFlat) {
-      shortlistedIdSet.add(item.id);
-      const prev = shortlistedBestScore.get(item.id) || -Infinity;
-      if (item.score > prev) shortlistedBestScore.set(item.id, item.score);
+    return { map, idSet, bestScore, maxScan, semScored };
+  };
+
+  let recallBundle = runBatchRecall(effectiveMatchCount);
+  let strategyFallbackUsed = false;
+
+  // Spec T3: If 3-piece has insufficient candidates (e.g. only 1 outer + 1 bottom), auto-fallback to 2-piece!
+  if (recallBundle.idSet.size < effectiveMatchCount && effectiveMatchCount >= 2) {
+    const downBundle = runBatchRecall(effectiveMatchCount - 1);
+    if (downBundle.idSet.size >= effectiveMatchCount - 1) {
+      effectiveMatchCount = effectiveMatchCount - 1;
+      recallBundle = downBundle;
+      strategyFallbackUsed = true;
     }
   }
 
+  let recallsByMainPid = recallBundle.map;
+  let shortlistedIdSet = recallBundle.idSet;
+  let shortlistedBestScore = recallBundle.bestScore;
+  let totalScannedMax = recallBundle.maxScan;
+  let totalSemanticScored = recallBundle.semScored;
+
   // Hydrate full SKU & color details ONLY for targets + union of shortlisted recalled IDs
   const byId = new Map();
-  for (const mp of targets) byId.set(Number(mp.id), mp);
+  for (const mp of effectiveTargets) byId.set(Number(mp.id), mp);
   if (Array.isArray(allProducts)) {
     for (const p of allProducts) {
       if (p && !byId.has(Number(p.id))) byId.set(Number(p.id), p);
@@ -2521,8 +3017,14 @@ async function batchPairProducts({
       }
     }
   }
+  // Ensure small rawPool items are also available in byId for unconventional fallback
+  if (rawPool.length <= 16) {
+    for (const p of rawPool) {
+      if (p && !byId.has(Number(p.id))) byId.set(Number(p.id), p);
+    }
+  }
 
-  const targetById = new Map(targets.map((p) => [Number(p.id), p]));
+  const targetById = new Map(effectiveTargets.map((p) => [Number(p.id), p]));
   const candidateIdsFor = (mainPid) => {
     const rec = recallsByMainPid.get(Number(mainPid));
     if (rec && rec.recalledIds.length) {
@@ -2535,7 +3037,7 @@ async function batchPairProducts({
     const genderMatched = rawIds.filter((id) => isGenderCompatible(mainGender, detectProductGender(byId.get(id)), { allowMale }));
     if (mainWearable) {
       const wearableMatched = genderMatched.filter((id) => !isNonWearableConsumable(byId.get(id)));
-      if (wearableMatched.length >= matchCount) return wearableMatched;
+      if (wearableMatched.length >= effectiveMatchCount) return wearableMatched;
     }
     return genderMatched;
   };
@@ -2545,16 +3047,22 @@ async function batchPairProducts({
   const usedFullKeys = new Set();
   const mainUsed = {};
   const itemUsed = {};
+  if (initialItemUsed instanceof Map) {
+    for (const [k, v] of initialItemUsed.entries()) itemUsed[Number(k)] = Number(v) || 0;
+  } else if (initialItemUsed && typeof initialItemUsed === 'object') {
+    for (const [k, v] of Object.entries(initialItemUsed)) itemUsed[Number(k)] = Number(v) || 0;
+  }
   const selectedPlans = [];
   let anyLiveChat = false;
   let anyLiveImage = false;
+  const effectivePieceCount = effectiveMatchCount + 1;
 
-  if (useLiveChat && shortlistedIdSet.size >= matchCount) {
-    const mainPoolDesc = targets.slice(0, 24).map((pObj) => {
+  if (useLiveChat && shortlistedIdSet.size >= effectiveMatchCount) {
+    const mainPoolDesc = effectiveTargets.slice(0, 24).map((pObj) => {
       const prof = outfitEngine.getProfileFromProduct(pObj);
       const colors = colorOptionsOf(pObj).slice(0, 5).map((c) => `${c.name}(库存${c.stock})`).join('/');
       const stylesZh = (prof.styleTags || []).map((t) => outfitEngine.STYLE_LABELS[t] || t).join('/');
-      return `- ID:${pObj.id} | 部位:${outfitEngine.WEAR_SLOT_LABELS[prof.wearSlot] || prof.wearSlot} | 季节:${outfitEngine.SEASON_LABELS[prof.season] || prof.season} | 风格:${stylesZh} | 图案:${outfitEngine.PATTERN_LABELS[prof.pattern] || prof.pattern} | 性别:${genderLabelZh(detectProductGender(pObj))} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 颜色:[${colors}]`;
+      return `- ID:${pObj.id} | 部位:${outfitEngine.WEAR_SLOT_LABELS[prof.wearSlot] || prof.wearSlot} | 季节:${outfitEngine.SEASON_LABELS[prof.season] || prof.season} | 风格:${stylesZh} | 图案:${outfitEngine.PATTERN_LABELS[prof.pattern] || prof.pattern} | 主色:${prof.colorName || prof.primaryColor || '通用'} | 性别:${genderLabelZh(detectProductGender(pObj))} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 库存:${totalStockOf(pObj)} | 颜色:[${colors}]`;
     }).join('\n');
 
     // Rank shortlisted match candidates by highest recall score & keep slot balance up to 48 items
@@ -2568,38 +3076,44 @@ async function batchPairProducts({
       const prof = outfitEngine.getProfileFromProduct(pObj);
       const colors = colorOptionsOf(pObj).slice(0, 5).map((c) => `${c.name}(库存${c.stock})`).join('/');
       const stylesZh = (prof.styleTags || []).map((t) => outfitEngine.STYLE_LABELS[t] || t).join('/');
-      return `- ID:${id} | 粗排:${Math.round(shortlistedBestScore.get(id) || 0)} | 部位:${outfitEngine.WEAR_SLOT_LABELS[prof.wearSlot] || prof.wearSlot} | 季节:${outfitEngine.SEASON_LABELS[prof.season] || prof.season} | 风格:${stylesZh} | 图案:${outfitEngine.PATTERN_LABELS[prof.pattern] || prof.pattern} | 性别:${genderLabelZh(detectProductGender(pObj))} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 颜色:[${colors}]`;
+      return `- ID:${id} | 粗排:${Math.round(shortlistedBestScore.get(id) || 0)} | 部位:${outfitEngine.WEAR_SLOT_LABELS[prof.wearSlot] || prof.wearSlot} | 季节:${outfitEngine.SEASON_LABELS[prof.season] || prof.season} | 风格:${stylesZh} | 图案:${outfitEngine.PATTERN_LABELS[prof.pattern] || prof.pattern} | 主色:${prof.colorName || prof.primaryColor || '通用'} | 性别:${genderLabelZh(detectProductGender(pObj))} | 标题:${pObj.title} | 售价:${sellPriceOf(pObj)} | 库存:${totalStockOf(pObj)} | 颜色:[${colors}]`;
     }).join('\n');
 
-    const idSlotsExample = Array.from({ length: matchCount }, (_, idx) => `ID${idx + 1}`).join(',');
-    const colorSlotsExample = Array.from({ length: matchCount }, (_, idx) => `"色${idx + 1}"`).join(',');
+    const idSlotsExample = Array.from({ length: effectiveMatchCount }, (_, idx) => `ID${idx + 1}`).join(',');
+    const colorSlotsExample = Array.from({ length: effectiveMatchCount }, (_, idx) => `"色${idx + 1}"`).join(',');
     const genderRuleText = allowMale
       ? '性别硬性约束：严格区分男装/男款与女装/女款，严禁在同一套中混搭男款与女款！男款主商品只能搭配男款或中性通用单品，女款主商品只能搭配女款或中性通用单品；中性通用主商品所选的搭配单品之间也不得同时出现男款和女款。'
       : '性别硬性约束：本店当前以女装为主营（模特库仅启用女模），严禁混入男款单品，也严禁将套装命名为「男士/男装/型男」等男装名称！所有女款与中性单品均应按女装/百搭穿搭逻辑组合与命名。';
     const prompt = [
-      `请你从以下已由「${scopeLabelZh}」（共扫描 ${totalScannedMax} 款）分槽海选出的高分候选中，按搭配效果最优（部位互补不冲突、季节兼容、风格一致、繁简平衡、色彩和谐、库存充足、尽量分散不重复）原则，精选并排序出恰好 ${targetTotal} 套「${pieceCount} 件套」搭配方案。`,
-      `件数与部位硬性约束：每套必须恰好为 ${pieceCount} 件套（1 主品 + ${matchCount} 件不同搭配品）。严禁部位冲突（如连衣裙+下装、两双鞋、两只包、两件同位上衣）与反季节搭配（夏装配冬装）。`,
+      `请你从以下已由「${scopeLabelZh}」（共扫描 ${totalScannedMax} 款）分槽海选出的高分候选中，按搭配策略「${STRATEGY_HINTS[effectiveStrategy]}」${stylePreference ? '、偏好风格「' + stylePreference + '」' : ''}，精选并排序出恰好 ${targetTotal} 套「${effectivePieceCount} 件套」搭配方案。`,
+      `件数与部位硬性约束：每套必须恰好为 ${effectivePieceCount} 件套（1 主品 + ${effectiveMatchCount} 件不同搭配品）。严禁部位冲突（如连衣裙+下装/中层/内搭、两双鞋、两只包、两件同位上衣）与反季节搭配（夏装配冬装）。`,
       genderRuleText,
-      `可选主商品池（共 ${targets.length} 款）：\n${mainPoolDesc}`,
+      '消费者种草标题与文案规范：name 为 10~22 字消费者种草标题（风格氛围｜配色单品，穿着利益点），严禁出现款号/货号与「引流/利润/清仓/提客单/连带/爆款主推/Look」等运营内部词；同时提供 styleLabel(4~6字风格)、sceneTag(真实穿着场景) 与 reason(30~60字穿搭体验)。',
+      `可选主商品池（共 ${effectiveTargets.length} 款）：\n${mainPoolDesc}`,
       `全池海选候选搭配池（Top ${rankedShortlist.length}）：\n${matchPoolDesc}`,
-      `严格只返回 JSON 对象（每套包含 1 个主商品与恰好 ${matchCount} 件不同的搭配品）：`,
-      `{"plans":[{"mainPid":主ID,"mainColor":"主色","matchPids":[${idSlotsExample}],"matchColors":[${colorSlotsExample}],"name":"套装名(12字内)","styleLabel":"风格标签","reason":"简短理由"}]}`
+      `严格只返回 JSON 对象（每套包含 1 个主商品与恰好 ${effectiveMatchCount} 件不同的搭配品）：`,
+      `{"plans":[{"mainPid":主ID,"mainColor":"主色","matchPids":[${idSlotsExample}],"matchColors":[${colorSlotsExample}],"name":"韩系松弛｜奶杏针织配咖色阔腿裤，显高显瘦","styleLabel":"韩系慵懒","sceneTag":"日常通勤","matchScore":94,"reason":"上浅下深拉长腿部比例，温柔轻盈适合早晚温差"}]}`
     ].join('\n\n');
-    const chatRes = await callChatScene(aiConfig, 'batch_pair', prompt, '你是资深电商服装搭配总监，只能选择给定商品池中的真实 ID，严守部位互斥、季节兼容、件数要求及男女装隔离，只输出合法 JSON 对象。');
+    const chatRes = await callChatScene(aiConfig, 'batch_pair', prompt, '你是资深时尚穿搭编辑与电商服装搭配总监，只能选择给定商品池中的真实 ID 与真实颜色，绝不编造款号，严守部位互斥、季节兼容、件数要求及男女装隔离，只输出合法 JSON 对象。');
     if (chatRes.ok && chatRes.mode === 'live') {
       const parsed = extractJsonFromText(chatRes.content);
-      const rawPlans = parsed && Array.isArray(parsed.plans) ? parsed.plans : [];
+      const rawPlans = parsed && Array.isArray(parsed.plans)
+        ? parsed.plans
+        : (parsed && Array.isArray(parsed.outfits) ? parsed.outfits : []);
       for (const pl of rawPlans) {
         if (selectedPlans.length >= targetTotal) break;
-        const mpid = Number(pl && pl.mainPid);
+        const mpid = heroIdNum || Number(pl && pl.mainPid);
         if (!targetById.has(mpid)) continue;
         const mp = targetById.get(mpid);
         const mpProf = outfitEngine.getProfileFromProduct(mp);
         const allowedMatch = new Set(candidateIdsFor(mpid));
         const validMatchIds = Array.isArray(pl.matchPids)
-          ? [...new Set(pl.matchPids.map(Number).filter((id) => id !== mpid && (allowedMatch.has(id) || shortlistedIdSet.has(id)) && byId.has(id)))].slice(0, matchCount)
+          ? [...new Set(pl.matchPids.map(Number).filter((id) => id !== mpid && (allowedMatch.has(id) || shortlistedIdSet.has(id)) && byId.has(id)))].slice(0, effectiveMatchCount)
           : [];
-        if (validMatchIds.length !== matchCount) continue;
+        if (validMatchIds.length !== effectiveMatchCount) continue;
+        const canonicalKey = outfitEngine.buildCanonicalKey([mpid].concat(validMatchIds));
+        if (disabledSet && disabledSet.has(canonicalKey)) continue;
+
         const matchObjs = validMatchIds.map((id) => byId.get(id));
         if (!isOutfitGenderConsistent([mp].concat(matchObjs))) continue;
         const matchProfs = matchObjs.map((p) => outfitEngine.getProfileFromProduct(p));
@@ -2607,14 +3121,12 @@ async function batchPairProducts({
         if (!outfitEngine.areWearSlotsHarmonious(allSlots)) continue;
         if (matchProfs.some((pr) => !outfitEngine.areSeasonsCompatible(mpProf.season, pr.season))) continue;
 
-        const mOpts = colorOptionsOf(mp);
-        const mainColor = (pl.mainColor ? mOpts.find((o) => o.name.includes(pl.mainColor)) : null) || defaultColorOf(mp);
+        const mainColor = bindColorByFuzzyName(mp, pl.mainColor);
         const matchColors = {};
         const cNames = Array.isArray(pl.matchColors) ? pl.matchColors : [];
         validMatchIds.forEach((id, idx) => {
           const pObj = byId.get(id);
-          const hit = cNames[idx] ? colorOptionsOf(pObj).find((o) => o.name.includes(cNames[idx])) : null;
-          matchColors[id] = hit || pickHarmoniousColor(pObj, mainColor && mainColor.name) || defaultColorOf(pObj);
+          matchColors[id] = bindColorByFuzzyName(pObj, cNames[idx], mainColor && mainColor.name);
         });
         const sk = outfitSetKey(mpid, validMatchIds);
         const fk = buildFullOutfitKey(mpid, mainColor, validMatchIds, matchColors);
@@ -2623,6 +3135,7 @@ async function batchPairProducts({
         usedSetKeys.add(sk);
         usedFullKeys.add(fk);
         mainUsed[mpid] = (mainUsed[mpid] || 0) + 1;
+        itemUsed[mpid] = (itemUsed[mpid] || 0) + 1;
         validMatchIds.forEach((id) => { itemUsed[id] = (itemUsed[id] || 0) + 1; });
         const recipeLabel = outfitEngine.formatRecipeLabel(mpProf.wearSlot, matchProfs.map((pr) => pr.wearSlot));
         selectedPlans.push({
@@ -2631,15 +3144,19 @@ async function batchPairProducts({
           mainColor,
           matchPids: validMatchIds,
           matchColors,
+          canonicalKey,
           recipeLabel,
           aiMode: 'live',
-          pairName: pl.name ? String(pl.name).slice(0, 32) : '',
-          styleLabel: pl.styleLabel ? String(pl.styleLabel).slice(0, 24) : '',
-          aiNote: `${chatRes.model} · 全池${totalScannedMax}款海选 · ${recipeLabel} · ${String(pl.reason || 'LLM 全局优选搭配').slice(0, 80)}`
+          matchScore: pl.matchScore != null ? Number(pl.matchScore) : Number(pl.score),
+          pairName: pl.lookTitle || pl.name ? String(pl.lookTitle || pl.name).slice(0, 36) : '',
+          styleLabel: pl.styleTag || pl.styleLabel ? String(pl.styleTag || pl.styleLabel).slice(0, 24) : '',
+          sceneTag: pl.sceneTag ? String(pl.sceneTag).slice(0, 16) : '',
+          stylingNote: String(pl.stylingNote || pl.reason || '').slice(0, 120),
+          aiNote: `${chatRes.model} · 全池${totalScannedMax}款海选 · ${recipeLabel} · ${String(pl.stylingNote || pl.reason || 'LLM 全局优选搭配').slice(0, 80)}`
         });
       }
       if (selectedPlans.length < targetTotal) {
-        warnings.push(`AI 实时返回 ${selectedPlans.length} 套符合部位/季节/性别校验的 ${pieceCount} 件套方案，其余 ${targetTotal - selectedPlans.length} 套已由全池规则引擎优选补齐`);
+        warnings.push(`AI 实时返回 ${selectedPlans.length} 套符合部位/季节/性别校验的 ${effectivePieceCount} 件套方案，其余 ${targetTotal - selectedPlans.length} 套已由全池规则引擎优选补齐`);
       }
     } else {
       warnings.push(`AI 对话失败（${chatRes.error || chatRes.message}），已降级为全池规则引擎优选`);
@@ -2647,14 +3164,50 @@ async function batchPairProducts({
   }
 
   if (selectedPlans.length < targetTotal) {
-    const { baseCandidates, colorVariantCandidates } = buildBestScoredCandidates({
-      targets,
+    // Prioritize outerwear / top_mid / top_inner targets in Round 1 coverage (Spec §5.2)
+    const prioritizedTargetPids = effectiveTargets
+      .slice()
+      .sort((a, b) => {
+        const oa = outfitEngine.LAYER_ORDER[outfitEngine.getProfileFromProduct(a).wearSlot] ?? 6;
+        const ob = outfitEngine.LAYER_ORDER[outfitEngine.getProfileFromProduct(b).wearSlot] ?? 6;
+        return oa - ob;
+      })
+      .map((p) => Number(p.id));
+
+    let { baseCandidates, colorVariantCandidates } = buildBestScoredCandidates({
+      targets: effectiveTargets,
       candidateIdsFor,
       byId,
-      matchCount,
+      matchCount: effectiveMatchCount,
       recallsByMainPid,
-      allowMale
+      allowMale,
+      strategy: effectiveStrategy,
+      disabledKeys: disabledSet
     });
+
+    // Spec T3 secondary guard: if 3-piece built 0 candidates (e.g. only outer + bottom), drop to 2-piece
+    if (!baseCandidates.length && effectiveMatchCount >= 2) {
+      const downBundle = runBatchRecall(effectiveMatchCount - 1);
+      effectiveMatchCount = effectiveMatchCount - 1;
+      recallsByMainPid = downBundle.map;
+      shortlistedIdSet = downBundle.idSet;
+      shortlistedBestScore = downBundle.bestScore;
+      strategyFallbackUsed = true;
+      for (const p of rawPool) {
+        if (p && shortlistedIdSet.has(Number(p.id)) && !byId.has(Number(p.id))) byId.set(Number(p.id), p);
+      }
+      ({ baseCandidates, colorVariantCandidates } = buildBestScoredCandidates({
+        targets: effectiveTargets,
+        candidateIdsFor,
+        byId,
+        matchCount: effectiveMatchCount,
+        recallsByMainPid,
+        allowMale,
+        strategy: effectiveStrategy,
+        disabledKeys: disabledSet
+      }));
+    }
+
     const rulePicks = selectBestOutfits(
       baseCandidates,
       colorVariantCandidates,
@@ -2662,7 +3215,13 @@ async function batchPairProducts({
       usedSetKeys,
       usedFullKeys,
       mainUsed,
-      itemUsed
+      itemUsed,
+      {
+        disabledKeys: disabledSet,
+        existingKeys: existingSet,
+        strategy: effectiveStrategy,
+        targetMainPids: prioritizedTargetPids
+      }
     );
     for (const pick of rulePicks) {
       selectedPlans.push({
@@ -2671,24 +3230,82 @@ async function batchPairProducts({
         mainColor: pick.mainColor,
         matchPids: pick.matchPids,
         matchColors: pick.matchColors,
+        canonicalKey: pick.canonicalKey || outfitEngine.buildCanonicalKey([pick.mainPid].concat(pick.matchPids)),
         recipeLabel: pick.recipeLabel || '',
         aiMode: 'rule',
+        matchScore: null,
         pairName: '',
         styleLabel: '',
-        aiNote: `全池(${totalScannedMax}款)分槽优选 · ${pick.recipeLabel || (pieceCount + '件套')} · 部位互补/季节兼容/风格色系协调`
+        sceneTag: '',
+        stylingNote: '',
+        aiNote: `全池(${totalScannedMax}款)分槽优选 · ${pick.recipeLabel || ((pick.matchPids.length + 1) + '件套')} · 部位互补/季节兼容/风格色系协调`
       });
     }
+
+    // Spec §5.3 & T4: Unconventional layer fallback when manual/hero pool has >= 2 wearable items (e.g. outer + onepiece, no bottom)
+    if (!selectedPlans.length && (mode === 'manual' || mode === 'hero' || effectiveTargets.length <= 4)) {
+      const uniqueItems = [];
+      const seenU = new Set();
+      for (const p of effectiveTargets.concat(rawPool.slice(0, 12))) {
+        if (!p || seenU.has(Number(p.id)) || outfitEngine.isNonWearableProduct(p)) continue;
+        seenU.add(Number(p.id));
+        uniqueItems.push(byId.get(Number(p.id)) || p);
+      }
+      if (uniqueItems.length >= 2) {
+        const anchor = (heroIdNum && uniqueItems.find((p) => Number(p.id) === heroIdNum)) || uniqueItems[0];
+        const anchorId = Number(anchor.id);
+        const anchorGender = detectProductGender(anchor);
+        const peers = uniqueItems.filter((p) => Number(p.id) !== anchorId && isGenderCompatible(anchorGender, detectProductGender(p), { allowMale }));
+        const fallbackGroups = [];
+        if (uniqueItems.length <= 4 && peers.length >= 1) {
+          fallbackGroups.push(peers.slice(0, 3));
+        } else {
+          for (const peer of peers.slice(0, Math.min(8, targetTotal))) fallbackGroups.push([peer]);
+        }
+        const anchorColor = defaultColorOf(anchor);
+        for (const grp of fallbackGroups) {
+          if (selectedPlans.length >= targetTotal) break;
+          const mIds = grp.map((p) => Number(p.id));
+          const cKey = outfitEngine.buildCanonicalKey([anchorId].concat(mIds));
+          if (disabledSet && disabledSet.has(cKey)) continue;
+          const mColors = {};
+          grp.forEach((p) => { mColors[p.id] = pickHarmoniousColor(p, anchorColor && anchorColor.name) || defaultColorOf(p); });
+          const rLabel = outfitEngine.formatRecipeLabel(
+            outfitEngine.getProfileFromProduct(anchor).wearSlot,
+            grp.map((p) => outfitEngine.getProfileFromProduct(p).wearSlot)
+          );
+          selectedPlans.push({
+            mainPid: anchorId,
+            mp: anchor,
+            mainColor: anchorColor,
+            matchPids: mIds,
+            matchColors: mColors,
+            canonicalKey: cKey,
+            recipeLabel: rLabel,
+            aiMode: 'rule',
+            matchScore: null,
+            pairName: '',
+            styleLabel: '',
+            sceneTag: '',
+            stylingNote: '',
+            aiNote: `非常规层级兜底组套 · ${rLabel}`
+          });
+        }
+      }
+    }
+
     if (selectedPlans.length < targetTotal) {
       warnings.push(
         selectedPlans.length === 0
-          ? `当前商品范围内符合性别/季节/部位互补条件的不重复商品不足以组成 ${pieceCount} 件套`
-          : `当前商品范围符合条件的不重复 ${pieceCount} 件套组合已达上限，实际生成 ${selectedPlans.length}/${targetTotal} 套`
+          ? `当前商品范围内符合性别/季节/部位互补条件的不重复商品不足以组成 ${effectiveMatchCount + 1} 件套`
+          : `当前商品范围符合条件的不重复 ${effectiveMatchCount + 1} 件套组合已达上限，实际生成 ${selectedPlans.length}/${targetTotal} 套`
       );
     }
   }
 
   const created = [];
   const usedReferencedIds = new Set();
+  const usedTitleCounts = new Map();
   for (let idx = 0; idx < selectedPlans.length; idx++) {
     const plan = selectedPlans[idx];
     const { mainPid, mp, mainColor, matchPids, matchColors, pairName, styleLabel, recipeLabel } = plan;
@@ -2698,8 +3315,11 @@ async function batchPairProducts({
     let aiMode = plan.aiMode;
     let aiNote = plan.aiNote;
     const matchProducts = matchPids.map((id) => byId.get(id)).filter(Boolean);
+    const allItems = [mp].concat(matchProducts);
+    const fullColorMap = Object.assign({ [mainPid]: mainColor }, matchColors);
+    const actualPieces = allItems.length;
+    const tplName = formatTplNameForSetSize(baseTplName, actualPieces);
     const outfitGender = resolveOutfitGender(mp, matchProducts);
-    const outfitGenderLbl = genderOutfitLabelZh(outfitGender);
     const mod = pickModelForProduct(models, mp, matchProducts);
     const look = resolveLookUrl(outfitLooks, [mainPid].concat(matchPids));
     let flatlayUrl = resolveProductRefImageUrl(mp, mainColor);
@@ -2733,18 +3353,36 @@ async function batchPairProducts({
       if (genRes.warnings.length) warnings.push(...genRes.warnings);
     }
 
+    const meta = outfitEngine.deriveOutfitMeta(allItems, stylePreference || styleLabel || '', fullColorMap);
+    const finalStyleTag = String(stylePreference || styleLabel || meta.styleTag || '温柔气质').trim().slice(0, 16);
+    const finalSceneTag = outfitEngine.sanitizeConsumerSceneTag(plan.sceneTag, meta.sceneTag);
+    const cleanName = outfitEngine.sanitizeConsumerLookTitle(pairName || meta.lookTitle, allItems, finalStyleTag, {
+      allowMale,
+      outfitGender,
+      colorMap: fullColorMap
+    });
+    const prefName = stylePreference ? applyStylePreferenceToTitle(cleanName, stylePreference) : cleanName;
+    const finalName = outfitEngine.disambiguateLookTitle(prefName, allItems, usedTitleCounts, fullColorMap);
+    const stockInfo = outfitEngine.computeStockSummary(allItems);
+    const specScore = outfitEngine.scoreOutfitSpec(allItems);
+    const finalScore = (aiMode === 'live' && Number.isFinite(plan.matchScore) && plan.matchScore >= 70 && plan.matchScore <= 99)
+      ? Math.round(plan.matchScore)
+      : specScore;
+    const canonicalKey = plan.canonicalKey || outfitEngine.buildCanonicalKey([mainPid].concat(matchPids));
     const colorLabel = (mainColor ? mainColor.name : '') + (matchPids.length ? ' × ' + matchPids.map((id) => (matchColors[id] ? matchColors[id].name : '')).filter(Boolean).join('/') : '');
-    const defaultName = `${mp.title.slice(0, 8)}${mainColor ? '·' + mainColor.name : ''} ${pieceCount}件套`;
-    const safePairName = sanitizeOutfitName(pairName, outfitGender, allowMale);
+
     created.push({
       id: `ps_${mainPid}_${mainColor ? mainColor.id + '_' : ''}${matchPids.join('_')}_${Date.now().toString(36).slice(-4)}${crypto.randomBytes(2).toString('hex')}`,
       code: nextCodeFn(),
+      canonicalKey,
+      genMode: String(mode || 'scope'),
+      strategy: effectiveStrategy,
       auditStatus: 'pending',
       mainPid,
       mainColor,
       matchPids,
       matchColors,
-      name: safePairName || defaultName,
+      name: finalName,
       tplName,
       rate,
       source: aiMode === 'live' ? 'ai' : 'rule',
@@ -2752,7 +3390,13 @@ async function batchPairProducts({
       flatlayUrl,
       modelLookUrl,
       matchedModel: mod ? { code: mod.code || '', name: mod.name, region: mod.region || '台湾', gender: mod.gender, ageGroup: mod.ageGroup } : null,
-      styleLabel: styleLabel || (`${outfitGenderLbl} · ${recipeLabel || (pieceCount + '件套')} · ${scopeLabelZh} · ` + (colorLabel || 'SKU配色')),
+      styleLabel: finalStyleTag,
+      sceneTag: finalSceneTag,
+      stylingNote: plan.stylingNote || `${finalStyleTag} · ${finalSceneTag}（${recipeLabel || (actualPieces + '件套')}），配色「${colorLabel || '协调配色'}」，${stockInfo.stockSummary}`,
+      matchScore: finalScore,
+      stockSummary: stockInfo.stockSummary,
+      allSpot: stockInfo.allSpot,
+      isPinned: false,
       enabled: true,
       isLive: false,
       isMock: mp.isMock !== false && aiMode !== 'live',
@@ -2770,13 +3414,17 @@ async function batchPairProducts({
   return {
     ok: true,
     mode: anyLive ? 'live' : 'rule',
-    setSize: pieceCount,
+    setSize: effectiveMatchCount + 1,
+    strategy: effectiveStrategy,
+    strategyFallbackUsed,
     totalCount: targetTotal,
     embeddingUsed,
     embeddingMode: batchEmbMode,
     embeddingModel: batchEmbModel,
     recallStats: {
       scope,
+      mode,
+      strategy: effectiveStrategy,
       scopeLabel: scopeLabelZh,
       scannedCount: totalScannedMax,
       shortlistedCount: shortlistedIdSet.size,
@@ -2791,8 +3439,8 @@ async function batchPairProducts({
     notice: anyLive
       ? ''
       : (!hasRelayAuth
-        ? `已从${scopeLabelZh}（${totalScannedMax} 款）按部位槽位/季节/风格/色系/库存${embTagZh}海选召回并生成 ${created.length} 套 ${pieceCount} 件套（AI 中转站未启用）`
-        : `AI 实时调用未产生有效 ${pieceCount} 件套方案或搭配图，已降级为全池规则引擎${embTagZh}优选完成搭配`)
+        ? `已从${scopeLabelZh}（${totalScannedMax} 款）按部位槽位/季节/风格/色系/库存${embTagZh}海选召回并生成 ${created.length} 套 ${effectiveMatchCount + 1} 件套（AI 中转站未启用）`
+        : `AI 实时调用未产生有效 ${effectiveMatchCount + 1} 件套方案或搭配图，已降级为全池规则引擎${embTagZh}优选完成搭配`)
   };
 }
 
@@ -2913,11 +3561,365 @@ function groupModelsByType(catalog) {
   return out;
 }
 
+/* ---------- Spec §3.4: 可选 VLM 视觉建档（SHA256 增量指纹缓存 + 3 路受控并发 + 14 字段强校验） ---------- */
+const VALID_VISUAL_LAYERS = new Set(['outer', 'mid', 'inner', 'bottom', 'onepiece', 'shoes', 'bag', 'accessory']);
+const VALID_COLOR_TONES = new Set(['warm', 'cool', 'neutral']);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function slotToVisualLayer(slot) {
+  const map = {
+    outerwear: 'outer',
+    top_mid: 'mid',
+    top_inner: 'inner',
+    bottom: 'bottom',
+    onepiece: 'onepiece',
+    shoes: 'shoes',
+    bag: 'bag',
+    accessory: 'accessory'
+  };
+  return map[slot] || 'mid';
+}
+
+function computeVisualImageHash(product) {
+  if (!product) return '';
+  const photoUrl = resolveProductRefImageUrl(product, null);
+  const validColors = colorOptionsOf(product)
+    .map((c) => c.name)
+    .filter((c) => c && c !== '主色')
+    .slice(0, 6);
+  const raw = `${photoUrl}|${String(product.title || '').trim()}|${validColors.join(',')}`;
+  return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
+}
+
+function buildHeuristicVisualProfile(product) {
+  const nonGarment = outfitEngine.isNonGarmentListing(product) || outfitEngine.isNonWearableProduct(product);
+  const prof = outfitEngine.extractStyleProfile(Object.assign({}, product, { visualProfile: null }));
+  const colorMeta = outfitEngine.inferHeuristicColor(
+    `${colorOptionsOf(product).map((c) => c.name).join(' ')} ${product && product.title || ''}`
+  );
+  return {
+    eligibleForOutfit: !nonGarment,
+    excludeReason: nonGarment ? '非可穿搭商品或营销凑单链接' : '',
+    garmentLayer: slotToVisualLayer(prof.wearSlot),
+    subCategory: outfitEngine.extractConsumerPiecePhrase(product, '') || (product.categoryName || (Array.isArray(product.catPath) ? product.catPath[2] : '') || '上衣'),
+    primaryColor: colorMeta.colorName || '百搭中性色',
+    colorHex: colorMeta.hex || '#64748b',
+    colorTone: prof.colorTone || 'neutral',
+    styleTags: (prof.styleTags || []).map((t) => outfitEngine.STYLE_LABELS[t] || t).slice(0, 3),
+    silhouette: prof.silhouette || outfitEngine.FIT_LABELS[prof.fitType] || '常规版型',
+    thickness: prof.thicknessZh || '中等',
+    season: outfitEngine.SEASON_LABELS[prof.season] || '四季',
+    fabricSummary: prof.fabricSummary || '',
+    photoType: 'model',
+    visualSummary: `${colorMeta.colorName || ''}${prof.silhouette || ''}${outfitEngine.WEAR_SLOT_LABELS[prof.wearSlot] || ''}`.slice(0, 35)
+  };
+}
+
+function normalizeVisualProfileOutput(raw, product) {
+  const fallback = buildHeuristicVisualProfile(product);
+  if (!raw || typeof raw !== 'object') return fallback;
+  const nonGarment = outfitEngine.isNonGarmentListing(product) || outfitEngine.isNonWearableProduct(product);
+  const eligible = nonGarment ? false : (raw.eligibleForOutfit !== false);
+  const rawLayer = String(raw.garmentLayer || '').trim().toLowerCase();
+  const garmentLayer = VALID_VISUAL_LAYERS.has(rawLayer) ? rawLayer : fallback.garmentLayer;
+  const rawHex = String(raw.colorHex || '').trim();
+  const colorHex = HEX_COLOR_RE.test(rawHex) ? rawHex.toLowerCase() : fallback.colorHex;
+  const rawTone = String(raw.colorTone || '').trim().toLowerCase();
+  const colorTone = VALID_COLOR_TONES.has(rawTone) ? rawTone : fallback.colorTone;
+  const styleTags = Array.isArray(raw.styleTags) && raw.styleTags.length
+    ? raw.styleTags.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 4)
+    : fallback.styleTags;
+  const photoType = ['flatlay', 'hanger', 'model'].includes(String(raw.photoType || '').toLowerCase())
+    ? String(raw.photoType).toLowerCase()
+    : fallback.photoType;
+
+  return {
+    eligibleForOutfit: eligible,
+    excludeReason: eligible ? '' : String(raw.excludeReason || fallback.excludeReason || '不可参与穿搭').slice(0, 40),
+    garmentLayer,
+    subCategory: String(raw.subCategory || fallback.subCategory).trim().slice(0, 20),
+    primaryColor: String(raw.primaryColor || fallback.primaryColor).trim().slice(0, 12),
+    colorHex,
+    colorTone,
+    styleTags,
+    silhouette: String(raw.silhouette || fallback.silhouette).trim().slice(0, 16),
+    thickness: String(raw.thickness || fallback.thickness).trim().slice(0, 12),
+    season: String(raw.season || fallback.season).trim().slice(0, 12),
+    fabricSummary: String(raw.fabricSummary || fallback.fabricSummary).trim().slice(0, 30),
+    photoType,
+    visualSummary: String(raw.visualSummary || fallback.visualSummary).trim().slice(0, 35)
+  };
+}
+
+async function analyzeProductVisualProfile(aiConfig, product, opts = {}) {
+  if (!product) return { ok: false, error: '商品为空' };
+  const sourceImageHash = computeVisualImageHash(product);
+  const force = Boolean(opts && opts.force);
+
+  // Spec T7: Non-garment marketing listings NEVER consume VLM tokens!
+  if (outfitEngine.isNonGarmentListing(product) || outfitEngine.isNonWearableProduct(product)) {
+    return {
+      ok: true,
+      skipped: true,
+      nonGarment: true,
+      sourceImageHash,
+      provider: 'heuristic',
+      visualProfile: buildHeuristicVisualProfile(product)
+    };
+  }
+
+  // Spec §3.4: Incremental cache hit -> skip VLM call
+  if (!force && product.visualProfile && product.visualImageHash && product.visualImageHash === sourceImageHash && product.visualProvider && product.visualProvider !== 'heuristic') {
+    return {
+      ok: true,
+      skipped: true,
+      cached: true,
+      sourceImageHash,
+      provider: product.visualProvider,
+      visualProfile: product.visualProfile
+    };
+  }
+
+  const photoUrl = resolveProductRefImageUrl(product, null);
+  const vlmScene = aiConfig && aiConfig.scenes && (
+    (aiConfig.scenes.outfit_visual_profile && aiConfig.scenes.outfit_visual_profile.enabled && aiConfig.scenes.outfit_visual_profile) ||
+    (opts && opts.allowCreatePlanFallback && aiConfig.scenes.create_plan && aiConfig.scenes.create_plan.enabled && aiConfig.scenes.create_plan)
+  );
+  const sceneKey = (aiConfig && aiConfig.scenes && aiConfig.scenes.outfit_visual_profile && aiConfig.scenes.outfit_visual_profile.enabled)
+    ? 'outfit_visual_profile'
+    : 'create_plan';
+  const canCallLive = Boolean(opts && typeof opts.vlmCallFn === 'function')
+    || Boolean(photoUrl && aiConfig && aiConfig.enabled && aiConfig.apiKey && vlmScene);
+
+  if (!canCallLive) {
+    return {
+      ok: true,
+      mode: 'heuristic',
+      sourceImageHash,
+      provider: 'heuristic',
+      visualProfile: buildHeuristicVisualProfile(product),
+      notice: !photoUrl ? '商品无主图，使用启发式建档' : 'VLM 视觉建档场景未启用，使用启发式建档'
+    };
+  }
+
+  const validColors = colorOptionsOf(product).slice(0, 6).map((c) => c.name).join(' / ');
+  const catStr = (Array.isArray(product.catPath) ? product.catPath : []).filter(Boolean).join(' > ') || product.categoryName || '';
+  const sysPrompt = '你是专业的中国女装与服饰电商视觉标注专家，必须严格返回合法 JSON 对象，字段名不可更改。';
+  const userPrompt = [
+    `请根据商品图片与基础信息完成视觉建档：`,
+    `款号/ID：${product.outerProductId || product.id}`,
+    `商品标题：${product.title || ''}`,
+    `分类：${catStr || '未分类'}`,
+    `SKU颜色：${validColors || '未标注'}`,
+    `卖点/标签：${[product.keywords, product.tags].filter(Boolean).join(' / ') || '无'}`,
+    '严格只返回以下 14 个字段的合法 JSON 对象（不要输出额外说明）：',
+    '{"eligibleForOutfit":true,"excludeReason":"","garmentLayer":"outer|mid|inner|bottom|onepiece|shoes|bag|accessory","subCategory":"细分品类如短款排骨鹅绒服","primaryColor":"主色中文名","colorHex":"#rrggbb","colorTone":"warm|cool|neutral","styleTags":["风格1","风格2"],"silhouette":"宽松|修身|短款|H型|A字|阔腿|直筒","thickness":"薄款|中等|厚款","season":"春秋|冬季|秋冬|夏季|四季","fabricSummary":"面料质感简述","photoType":"flatlay|hanger|model","visualSummary":"35字以内视觉特征描述"}'
+  ].join('\n');
+
+  let res;
+  if (opts && typeof opts.vlmCallFn === 'function') {
+    res = await opts.vlmCallFn({ product, photoUrl, prompt: userPrompt, sysPrompt });
+  } else {
+    const tmpCfg = Object.assign({}, aiConfig, {
+      scenes: Object.assign({}, aiConfig.scenes, {
+        [sceneKey]: Object.assign({}, vlmScene, { temperature: 0.2 })
+      })
+    });
+    res = await callVisionChatScene(tmpCfg, sceneKey, userPrompt, sysPrompt, [{ url: photoUrl, label: `商品 #${product.id}` }]);
+  }
+
+  if (!res || !res.ok || res.mode !== 'live') {
+    return {
+      ok: false,
+      mode: 'heuristic',
+      sourceImageHash,
+      provider: 'heuristic',
+      error: (res && (res.error || res.message)) || 'VLM 调用失败',
+      visualProfile: buildHeuristicVisualProfile(product)
+    };
+  }
+
+  const parsed = extractJsonFromText(res.content);
+  if (!parsed || typeof parsed !== 'object') {
+    return {
+      ok: false,
+      mode: 'heuristic',
+      sourceImageHash,
+      provider: 'heuristic',
+      error: 'VLM 返回内容无法解析为 JSON',
+      visualProfile: buildHeuristicVisualProfile(product)
+    };
+  }
+
+  return {
+    ok: true,
+    mode: 'live',
+    model: res.model || (vlmScene && vlmScene.model) || 'vlm',
+    provider: res.model || (vlmScene && vlmScene.model) || 'vlm',
+    latencyMs: res.latencyMs || 0,
+    sourceImageHash,
+    visualProfile: normalizeVisualProfileOutput(parsed, product)
+  };
+}
+
+/**
+ * Spec §3.4 固定 3 路受控并发 VLM 视觉建档批次执行器
+ */
+async function analyzeProductsVisualProfilesBatch(aiConfig, products, opts = {}) {
+  const list = Array.isArray(products) ? products.filter(Boolean) : [];
+  const concurrency = Math.max(1, Math.min(5, Math.floor(Number(opts.concurrency) || 3)));
+  const force = Boolean(opts.force);
+  const shouldCancel = typeof opts.shouldCancel === 'function' ? opts.shouldCancel : () => false;
+  const onItemDone = typeof opts.onItemDone === 'function' ? opts.onItemDone : null;
+
+  let cursor = 0;
+  const results = [];
+  const entriesToSave = [];
+  let cachedCount = 0;
+  let liveCount = 0;
+  let heuristicCount = 0;
+  let failedCount = 0;
+
+  async function worker() {
+    while (true) {
+      if (shouldCancel()) break;
+      const idx = cursor++;
+      if (idx >= list.length) break;
+      const product = list[idx];
+      const r = await analyzeProductVisualProfile(aiConfig, product, {
+        force,
+        allowCreatePlanFallback: opts.allowCreatePlanFallback,
+        vlmCallFn: opts.vlmCallFn
+      });
+      results[idx] = { id: Number(product.id), ...r };
+      if (r.cached) {
+        cachedCount++;
+      } else if (r.ok && r.mode === 'live') {
+        liveCount++;
+        entriesToSave.push({
+          id: Number(product.id),
+          visualProfile: r.visualProfile,
+          sourceImageHash: r.sourceImageHash,
+          provider: r.provider
+        });
+      } else if (r.ok) {
+        heuristicCount++;
+        if (r.nonGarment || opts.saveHeuristic) {
+          entriesToSave.push({
+            id: Number(product.id),
+            visualProfile: r.visualProfile,
+            sourceImageHash: r.sourceImageHash,
+            provider: 'heuristic'
+          });
+        }
+      } else {
+        failedCount++;
+      }
+      if (onItemDone) {
+        try { onItemDone({ idx, total: list.length, product, result: r }); } catch (e) {}
+      }
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(concurrency, list.length) }, () => worker());
+  await Promise.all(workers);
+
+  return {
+    ok: true,
+    total: list.length,
+    processed: results.filter(Boolean).length,
+    liveCount,
+    cachedCount,
+    heuristicCount,
+    failedCount,
+    entriesToSave,
+    results: results.filter(Boolean)
+  };
+}
+
+/* ---------- Spec §7.5: 套装化一键重命名（AI 0.72 温度 + 套装词护栏 + 离线回退） ---------- */
+async function renameOutfitAsSet({ aiConfig, outfit = {}, items = [], colorMap = {}, allowMale = false, llmCallFn = null }) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  const prevTitle = String(outfit.name || '').trim();
+  const outfitGender = list.length ? resolveOutfitGender(list[0], list.slice(1)) : 'unisex';
+  const meta = outfitEngine.deriveOutfitMeta(list, outfit.styleLabel || outfit.styleTag || '', colorMap);
+  const styleTag = String(outfit.styleTag || outfit.styleLabel || meta.styleTag || '温柔气质').split('·')[0].trim().slice(0, 10);
+  const sceneTag = outfitEngine.sanitizeConsumerSceneTag(outfit.sceneTag, meta.sceneTag);
+  const pieceSuffix = { 2: '两件套', 3: '三件套', 4: '四件套', 5: '五件套' }[list.length] || '套装';
+  const fallbackName = outfitEngine.buildFallbackSetName(list, styleTag, sceneTag, prevTitle, colorMap);
+
+  const hasSetKeyword = (s) => /(?:套装|套裝|两件套|兩件套|三件套|四件套|五件套|套组|套組)/.test(String(s || ''));
+  const ensureSetSuffix = (raw) => {
+    let clean = outfitEngine.sanitizeConsumerLookTitle(raw, list, styleTag, { allowMale, outfitGender, colorMap });
+    if (clean.includes('｜') && clean.length > 18) {
+      clean = clean.replace(/｜/g, '').slice(0, 18);
+    }
+    if (!hasSetKeyword(clean)) {
+      clean = `${clean.slice(0, Math.max(4, 18 - pieceSuffix.length))}${pieceSuffix}`;
+    }
+    return clean.slice(0, 22);
+  };
+
+  const canCallLive = Boolean(llmCallFn) || Boolean(aiConfig && aiConfig.enabled && aiConfig.apiKey && aiConfig.scenes && (aiConfig.scenes.create_plan || aiConfig.scenes.batch_pair));
+  if (!canCallLive) {
+    return { ok: true, mode: 'rule', name: fallbackName, prevTitle };
+  }
+
+  const pieceDesc = list.map((p, idx) => {
+    const cObj = colorMap && (colorMap[p.id] || colorMap[String(p.id)]);
+    const phrase = outfitEngine.extractConsumerPiecePhrase(p, cObj && cObj.name);
+    return `${idx + 1}. ${phrase}（${p.title || ''}）`;
+  }).join('\n');
+
+  const prompt = [
+    `请将下面这套 ${list.length} 件服装搭配重命名为 1 个适合电商售卖的「精品套装名」：`,
+    `原标题：${prevTitle || '无'}`,
+    `风格：${styleTag} | 场景：${sceneTag}`,
+    `包含单品：\n${pieceDesc}`,
+    `命名要求：\n1. 长度 8~18 个汉字，与原标题明显不同。\n2. 必须包含「套装 / ${pieceSuffix} / 套组」词汇。\n3. 严禁出现款号/货号及「引流/清仓/提客单/连带/Look」等内部运营词。${!allowMale ? '\n4. 严禁出现「男士/男装/型男」。' : ''}`,
+    '严格只输出 JSON 对象：{"name":"新套装名"}'
+  ].join('\n\n');
+  const sysPrompt = '你是资深女装电商商品命名策划，只返回合法 JSON 对象。';
+
+  let res;
+  if (typeof llmCallFn === 'function') {
+    res = await llmCallFn({ prompt, sysPrompt });
+  } else {
+    const sceneKey = (aiConfig.scenes.create_plan && aiConfig.scenes.create_plan.enabled) ? 'create_plan' : 'batch_pair';
+    const baseScene = aiConfig.scenes[sceneKey];
+    if (!baseScene || !baseScene.enabled) {
+      return { ok: true, mode: 'rule', name: fallbackName, prevTitle };
+    }
+    const tmpCfg = Object.assign({}, aiConfig, {
+      scenes: Object.assign({}, aiConfig.scenes, {
+        [sceneKey]: Object.assign({}, baseScene, { temperature: 0.72 })
+      })
+    });
+    res = await callChatScene(tmpCfg, sceneKey, prompt, sysPrompt);
+  }
+
+  if (res && res.ok && res.mode === 'live') {
+    const parsed = extractJsonFromText(res.content);
+    const candidateRaw = parsed && (parsed.name || parsed.title || parsed.lookTitle);
+    if (candidateRaw && String(candidateRaw).trim().length >= 4) {
+      const candidate = ensureSetSuffix(candidateRaw);
+      if (candidate && candidate !== prevTitle) {
+        return { ok: true, mode: 'live', model: res.model || '', name: candidate, prevTitle };
+      }
+    }
+  }
+
+  return { ok: true, mode: 'rule', name: fallbackName, prevTitle };
+}
+
 module.exports = {
   GENERATED_DIR,
+  STRATEGY_HINTS,
+  normalizeStrategy,
   colorOptionsOf,
   defaultColorOf,
   pickHarmoniousColor,
+  bindColorByFuzzyName,
   sellPriceOf,
   listPriceOf,
   totalStockOf,
@@ -2948,7 +3950,13 @@ module.exports = {
   pickModelForProduct,
   recommendPlans,
   generateModelProfile,
+  selectBestOutfits,
   batchPairProducts,
+  computeVisualImageHash,
+  buildHeuristicVisualProfile,
+  analyzeProductVisualProfile,
+  analyzeProductsVisualProfilesBatch,
+  renameOutfitAsSet,
   classifyModel,
   buildModelCatalog,
   groupModelsByType
