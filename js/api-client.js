@@ -448,6 +448,11 @@
     deleteAdminUser: function (id) { return req('DELETE', '/api/admin/users/' + encodeURIComponent(id)); },
     getAdminOrders: function (limit) { return req('GET', '/api/admin/orders', undefined, { limit: limit || 100 }); },
     getAdminAnalytics: function () { return req('GET', '/api/admin/analytics'); },
+    getOpenApiConfig: function () { return req('GET', '/api/open-api/config'); },
+    saveOpenApiConfig: function (payload) { return req('PUT', '/api/open-api/config', payload || {}); },
+    testOpenApi: function (payload) { return req('POST', '/api/open-api/test', payload || {}); },
+    getOpenApiLogs: function (limit) { return req('GET', '/api/open-api/logs', undefined, { limit: limit || 50 }); },
+    getOpenApiDoc: function () { return req('GET', '/api/open-api/doc'); },
     resetDemoData: function () { return req('POST', '/api/admin/reset', {}); },
     // Public Shop persistence
     listShopProducts: function (query) { return req('GET', '/api/shop/products', undefined, query); },

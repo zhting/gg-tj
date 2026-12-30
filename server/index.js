@@ -3,11 +3,13 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { URL } = require('url');
 const db = require('./db');
 const woniugou = require('./woniugou');
 const auth = require('./auth');
 const ai = require('./ai');
+const openApi = require('./open-api');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
@@ -384,6 +386,7 @@ function buildBootstrapPayload(adminSession) {
     dbPath: path.relative(ROOT_DIR, db.dbPath),
     settings: wnCfg,
     aiConfig: db.getAiRelayConfig(false),
+    openApiConfig: db.getOpenApiConfig(false),
     woniugouSamples: sampleCatalog,
     woniugouSyncJob: getSyncJobSnapshot(),
     dictionaries: dictWrap.dictionaries,
@@ -703,6 +706,87 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true });
     }
 
+    /* ---------- 对外开放接口（供蜗牛购拉取已审核搭配套装，HMAC-SHA256 签名鉴权） ---------- */
+    if (pathname === '/api/external/outfits' || pathname.startsWith('/api/external/outfits/')) {
+      const t0 = Date.now();
+      const rawIp = String(req.headers['x-forwarded-for'] || (req.socket && req.socket.remoteAddress) || '').split(',')[0].trim();
+      const queryStr = urlObj.search ? urlObj.search.slice(1) : '';
+      const replyExt = (status, code, errCode, message, body, appKeyVal, resultCount) => {
+        db.addOpenApiLog({
+          appKey: appKeyVal || '',
+          method,
+          path: pathname,
+          queryStr,
+          statusCode: status,
+          errCode: code === 0 ? '' : String(message || errCode || ''),
+          resultCount: resultCount || 0,
+          latencyMs: Date.now() - t0,
+          ip: rawIp
+        });
+        return sendJson(res, status, {
+          code,
+          errCode,
+          message,
+          body: body !== undefined ? body : null
+        });
+      };
+
+      if (method !== 'GET') {
+        return replyExt(405, 1, 405, 'METHOD_NOT_ALLOWED', null, '', 0);
+      }
+
+      const openCfg = db.getOpenApiConfig(true);
+      const authRes = openApi.verifyExternalAuth(req, openCfg);
+      if (!authRes.ok) {
+        return replyExt(authRes.status, 1, authRes.status, authRes.message, null, authRes.appKey || '', 0);
+      }
+
+      const baseUrl = openApi.resolvePublicBaseUrl(req, openCfg);
+      try {
+        if (pathname === '/api/external/outfits/ping') {
+          const cnt = openApi.getApprovedOutfitCount(openCfg);
+          return replyExt(200, 0, 0, 'OK', {
+            ok: true,
+            appKey: authRes.appKey,
+            serverTime: openApi.formatServerTime(),
+            serverTimestamp: Math.floor(Date.now() / 1000),
+            approvedOutfitCount: cnt
+          }, authRes.appKey, cnt);
+        }
+
+        if (pathname === '/api/external/outfits' || pathname === '/api/external/outfits/list') {
+          const data = openApi.queryExternalOutfits(query, baseUrl, openCfg);
+          return replyExt(200, 0, 0, 'OK', data, authRes.appKey, data.content.length);
+        }
+
+        if (pathname === '/api/external/outfits/by-product') {
+          const data = openApi.queryExternalOutfitsByProduct(query, baseUrl, openCfg);
+          return replyExt(200, 0, 0, 'OK', data, authRes.appKey, data.content.length);
+        }
+
+        if (pathname === '/api/external/outfits/detail') {
+          const idOrCode = query.id || query.code || '';
+          const outfit = openApi.getExternalOutfitDetail(idOrCode, baseUrl, openCfg);
+          if (!outfit) return replyExt(404, 1, 404, 'OUTFIT_NOT_FOUND', null, authRes.appKey, 0);
+          return replyExt(200, 0, 0, 'OK', outfit, authRes.appKey, 1);
+        }
+
+        const detailMatch = pathname.match(/^\/api\/external\/outfits\/([^/]+)$/);
+        if (detailMatch) {
+          const idOrCode = decodeURIComponent(detailMatch[1]);
+          const outfit = openApi.getExternalOutfitDetail(idOrCode, baseUrl, openCfg);
+          if (!outfit) return replyExt(404, 1, 404, 'OUTFIT_NOT_FOUND', null, authRes.appKey, 0);
+          return replyExt(200, 0, 0, 'OK', outfit, authRes.appKey, 1);
+        }
+
+        return replyExt(404, 1, 404, 'ENDPOINT_NOT_FOUND', null, authRes.appKey, 0);
+      } catch (err) {
+        const status = err && err.status ? err.status : 500;
+        const msg = (err && err.errCode) ? `${err.errCode}: ${err.message}` : ((err && err.message) || 'QUERY_FAILED');
+        return replyExt(status, 1, status, status >= 500 ? 'QUERY_FAILED' : msg, null, authRes.appKey, 0);
+      }
+    }
+
     /* ---------- 以下所有接口均需管理端登录鉴权 ---------- */
     const adminSession = getAdminSessionFromReq(req);
     if (!adminSession) {
@@ -725,6 +809,173 @@ async function handleApi(req, res, urlObj) {
         : '当前未配置完整 App Key / App Secret，使用样本调试模式';
       db.addSyncLog('更新接口配置', updated.mode, updated.apiBase, 0, 'ok', detail);
       return sendJson(res, 200, { ok: true, settings: updated });
+    }
+
+    /* ---------- 管理端：对外开放套装接口配置 / 在线签名试调 / 调用日志 / 文档 ---------- */
+    if (method === 'GET' && pathname === '/api/open-api/config') {
+      const cfg = db.getOpenApiConfig(false);
+      return sendJson(res, 200, {
+        ok: true,
+        openApiConfig: cfg,
+        approvedOutfitCount: openApi.getApprovedOutfitCount(cfg),
+        suggestedBaseUrl: openApi.resolvePublicBaseUrl(req, cfg)
+      });
+    }
+
+    if (method === 'PUT' && pathname === '/api/open-api/config') {
+      const body = await readBody(req);
+      const result = db.updateOpenApiConfig(body || {});
+      const cfg = result.config;
+      const actionLbl = body && body.rotateSecret ? '重置对外接口密钥' : '更新对外开放接口配置';
+      const detail = cfg.ready
+        ? `已启用（App Key: ${cfg.appKey}${result.generatedSecret ? ' · 已生成新密钥' : ''}）`
+        : (cfg.enabled ? '已启用但尚未配置 App Secret' : '已停用对外开放接口');
+      db.addSyncLog(actionLbl, cfg.ready ? 'live' : 'off', '/api/external/outfits/*', 0, 'ok', detail);
+      return sendJson(res, 200, {
+        ok: true,
+        openApiConfig: cfg,
+        generatedSecret: result.generatedSecret || '',
+        approvedOutfitCount: openApi.getApprovedOutfitCount(cfg),
+        suggestedBaseUrl: openApi.resolvePublicBaseUrl(req, cfg)
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/open-api/test') {
+      const body = await readBody(req);
+      const cfg = db.getOpenApiConfig(true);
+      if (!cfg.enabled || !cfg.appKey || !cfg.appSecret) {
+        return sendJson(res, 200, {
+          ok: false,
+          status: 403,
+          error: !cfg.enabled ? '对外开放接口当前未启用，请先打开开关并保存配置' : '请先生成或填写 App Key 与 App Secret 并保存配置'
+        });
+      }
+      const action = String((body && body.action) || 'list').trim();
+      const baseUrl = openApi.resolvePublicBaseUrl(req, cfg);
+      const ts = String(Math.floor(Date.now() / 1000));
+      const nonce = crypto.randomUUID();
+      const sign = openApi.signExternalRequest(cfg.appSecret, cfg.appKey, ts, nonce);
+      const signingText = `${cfg.appKey}${ts}${nonce}`;
+      const simHeaders = {
+        'x-app-key': cfg.appKey,
+        'x-timestamp': ts,
+        'x-nonce': nonce,
+        'x-sign': sign
+      };
+      const t0 = Date.now();
+      const check = openApi.verifyExternalAuth({ headers: simHeaders }, cfg);
+      let reqPath = '/api/external/outfits/list';
+      const qsParams = new URLSearchParams();
+      let payload = null;
+      let status = 200;
+      let errMsg = '';
+      if (!check.ok) {
+        status = check.status;
+        errMsg = check.message;
+        payload = { code: 1, errCode: check.status, message: check.message, body: null };
+      } else {
+        try {
+          if (action === 'ping') {
+            reqPath = '/api/external/outfits/ping';
+            const cnt = openApi.getApprovedOutfitCount(cfg);
+            payload = {
+              code: 0,
+              errCode: 0,
+              message: 'OK',
+              body: {
+                ok: true,
+                appKey: cfg.appKey,
+                serverTime: openApi.formatServerTime(),
+                serverTimestamp: Math.floor(Date.now() / 1000),
+                approvedOutfitCount: cnt
+              }
+            };
+          } else if (action === 'by-product') {
+            reqPath = '/api/external/outfits/by-product';
+            if (body.productId) qsParams.set('productId', String(body.productId).trim());
+            if (body.outerProductId) qsParams.set('outerProductId', String(body.outerProductId).trim());
+            if (body.color) qsParams.set('color', String(body.color).trim());
+            if (body.limit) qsParams.set('limit', String(body.limit));
+            const data = openApi.queryExternalOutfitsByProduct(body || {}, baseUrl, cfg);
+            payload = { code: 0, errCode: 0, message: 'OK', body: data };
+          } else if (action === 'detail') {
+            const idOrCode = String(body.code || body.id || '').trim();
+            reqPath = '/api/external/outfits/detail';
+            if (idOrCode) qsParams.set('code', idOrCode);
+            const outfit = openApi.getExternalOutfitDetail(idOrCode, baseUrl, cfg);
+            if (!outfit) {
+              status = 404;
+              errMsg = 'OUTFIT_NOT_FOUND';
+              payload = { code: 1, errCode: 404, message: 'OUTFIT_NOT_FOUND', body: null };
+            } else {
+              payload = { code: 0, errCode: 0, message: 'OK', body: outfit };
+            }
+          } else {
+            reqPath = '/api/external/outfits/list';
+            const pNum = Math.max(1, Number(body.page) || 1);
+            const pSize = Math.max(1, Math.min(20, Number(body.pageSize) || 5));
+            qsParams.set('page', String(pNum));
+            qsParams.set('pageSize', String(pSize));
+            if (body.productId) qsParams.set('productId', String(body.productId).trim());
+            if (body.code) qsParams.set('code', String(body.code).trim());
+            const data = openApi.queryExternalOutfits(Object.assign({}, body, { page: pNum, pageSize: pSize }), baseUrl, cfg);
+            payload = { code: 0, errCode: 0, message: 'OK', body: data };
+          }
+        } catch (err) {
+          status = (err && err.status) || 400;
+          errMsg = (err && err.message) || 'QUERY_FAILED';
+          payload = { code: 1, errCode: status, message: errMsg, body: null };
+        }
+      }
+      const latencyMs = Date.now() - t0;
+      const qs = qsParams.toString();
+      const resultCnt = payload && payload.body
+        ? (Array.isArray(payload.body.content) ? payload.body.content.length : (payload.body.id ? 1 : (payload.body.approvedOutfitCount || 0)))
+        : 0;
+      db.addOpenApiLog({
+        appKey: `${cfg.appKey} (自测)`,
+        method: 'GET',
+        path: reqPath,
+        queryStr: qs,
+        statusCode: status,
+        errCode: status === 200 ? '' : errMsg,
+        resultCount: resultCnt,
+        latencyMs,
+        ip: '127.0.0.1'
+      });
+      return sendJson(res, 200, {
+        ok: status === 200,
+        status,
+        latencyMs,
+        error: errMsg,
+        request: {
+          method: 'GET',
+          path: reqPath,
+          url: `${baseUrl || ''}${reqPath}${qs ? '?' + qs : ''}`,
+          signingText,
+          headers: {
+            'X-App-Key': cfg.appKey,
+            'X-Timestamp': ts,
+            'X-Nonce': nonce,
+            'X-Sign': sign
+          }
+        },
+        response: payload
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/open-api/logs') {
+      return sendJson(res, 200, { ok: true, logs: db.listOpenApiLogs(query.limit || 50) });
+    }
+
+    if (method === 'GET' && pathname === '/api/open-api/doc') {
+      const docFile = path.join(ROOT_DIR, 'docs', 'API对接文档-对外搭配套装获取接口.md');
+      const markdown = fs.existsSync(docFile) ? fs.readFileSync(docFile, 'utf8') : '# 暂无对接文档';
+      return sendJson(res, 200, {
+        ok: true,
+        filename: 'API对接文档-对外搭配套装获取接口.md',
+        markdown
+      });
     }
 
     if (method === 'GET' && pathname === '/api/ai-config') {

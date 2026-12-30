@@ -783,6 +783,26 @@
       tokenPreview: '',
       cnyToTwdRate: 4.4
     },
+    openApiConfig: {
+      enabled: false,
+      appKey: 'woniugou_outfit',
+      hasAppKey: true,
+      hasAppSecret: false,
+      appSecretPreview: '',
+      publicBaseUrl: '',
+      onlyWoniugouDefault: false,
+      secretUpdatedAt: '',
+      ready: false
+    },
+    openApiApprovedCount: null,
+    openApiSuggestedBase: '',
+    openApiNewSecret: '',
+    openApiTestAction: 'list',
+    openApiTestPid: '',
+    openApiTestColor: '',
+    openApiTestCode: '',
+    openApiTestResult: null,
+    openApiDocCache: '',
     aiConfig: {
       enabled: false,
       mode: 'mock',
@@ -899,6 +919,9 @@
       var prevScenes = ST.aiConfig && ST.aiConfig.scenes ? ST.aiConfig.scenes : {};
       ST.aiConfig = boot.aiConfig;
       if (!ST.aiConfig.scenes || !Object.keys(ST.aiConfig.scenes).length) ST.aiConfig.scenes = prevScenes;
+    }
+    if (boot.openApiConfig) {
+      ST.openApiConfig = Object.assign({}, ST.openApiConfig, boot.openApiConfig);
     }
     if (boot.dictionaries) ST.dictionaries = boot.dictionaries;
     if (boot.dictSyncedAt) ST.dictSyncedAt = boot.dictSyncedAt;
@@ -4544,8 +4567,249 @@
     '</div>';
   }
 
+  function fetchOpenApiConfig(silent) {
+    if (!HAS_API) return;
+    API.getOpenApiConfig().then(function (res) {
+      if (res && res.openApiConfig) ST.openApiConfig = Object.assign({}, ST.openApiConfig, res.openApiConfig);
+      if (res && res.approvedOutfitCount != null) ST.openApiApprovedCount = Number(res.approvedOutfitCount);
+      if (res && res.suggestedBaseUrl) ST.openApiSuggestedBase = String(res.suggestedBaseUrl);
+      render();
+    }).catch(function (err) {
+      if (!silent) apiFailToast('加载对外开放接口配置', err);
+    });
+  }
+
+  function renderOpenApiConfigView() {
+    var cfg = ST.openApiConfig || {};
+    var approvedLocalCnt = ST.pairedSets.filter(function (r) { return r && r.auditStatus === 'approved' && r.enabled !== false && PM[r.mainPid]; }).length;
+    var exportCnt = (HAS_API && ST.openApiApprovedCount != null) ? ST.openApiApprovedCount : approvedLocalCnt;
+    var originFallback = (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.origin)) ? window.location.origin : 'https://your-domain.com';
+    var effBase = (cfg.publicBaseUrl || ST.openApiSuggestedBase || originFallback).replace(/\/+$/, '');
+    var isReady = Boolean(cfg.enabled && cfg.hasAppKey && cfg.hasAppSecret);
+    var secretHint = cfg.hasAppSecret
+      ? ('已保存密钥：' + (cfg.appSecretPreview || '••••') + (cfg.secretUpdatedAt ? (' · 更新于 ' + cfg.secretUpdatedAt) : '') + '（留空保留原密钥）')
+      : '尚未生成 App Secret，可点击「生成/重置 48位密钥」或启用保存时自动生成';
+    var endpoints = [
+      { path: '/api/external/outfits/list', desc: '分页 / 增量（updatedSince）拉取已审核且已启用的搭配套装' },
+      { path: '/api/external/outfits/by-product', desc: '按商品 ID / outerProductId 及可选颜色实时反查适用套装' },
+      { path: '/api/external/outfits/detail', desc: '按套装 id 或编号（如 code=DP-1001）查询单个套装详情' },
+      { path: '/api/external/outfits/ping', desc: 'HMAC-SHA256 签名连通性与服务器时钟校准探针' }
+    ];
+    var actVal = ST.openApiTestAction || 'list';
+    var tRes = ST.openApiTestResult;
+
+    return '<div class="stack">' +
+      '<div class="ai-cfg-card">' +
+        '<div class="ai-cfg-hd">' +
+          '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+            '<h3>对外开放接口 · 搭配套装导出（HMAC-SHA256）</h3>' +
+            (isReady
+              ? '<span class="dot-status is-ok"><i></i>已启用 · ' + esc(cfg.appKey || 'HMAC') + '</span>'
+              : '<span class="dot-status is-warn"><i></i>' + (cfg.enabled ? '待生成密钥' : '未启用') + '</span>') +
+            '<span class="tag tag-gray tnum">可导出已审核套装 ' + money(exportCnt) + ' 套</span>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+            '<button type="button" class="btn btn-subtle btn-xs" data-act="oapi-open-doc">' + ico('fileText', 'sm') + ' 对接文档</button>' +
+            '<button type="button" class="btn btn-subtle btn-xs" data-act="oapi-open-logs">' + ico('receipt', 'sm') + ' 调用日志</button>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="ai-cfg-grid">' +
+          '<div class="field">' +
+            '<label>接口服务状态</label>' +
+            '<label class="pill-chk" style="width:fit-content;margin-top:4px">' +
+              '<input type="checkbox" id="oapi_enabled"' + (cfg.enabled ? ' checked' : '') + '>' +
+              '<span>启用对外套装获取 API（供蜗牛购 HMAC 签名调用）</span>' +
+            '</label>' +
+            '<div class="hint">开启后仅暴露「已审核通过且已启用」的搭配套装，自动剥离成本、采购价与供应商等内部字段。</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label>默认商品来源范围</label>' +
+            '<label class="pill-chk" style="width:fit-content;margin-top:4px">' +
+              '<input type="checkbox" id="oapi_only_wn"' + (cfg.onlyWoniugouDefault ? ' checked' : '') + '>' +
+              '<span>默认仅导出全部单品来自蜗牛购的套装（排除示例商品）</span>' +
+            '</label>' +
+            '<div class="hint">调用方也可通过查询参数 <code>onlyWoniugou=1</code> 或 <code>0</code> 按次覆盖。</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label>分配给蜗牛购的 App Key（请求头 X-App-Key）</label>' +
+            '<input class="inp" id="oapi_app_key" value="' + esc(cfg.appKey || 'woniugou_outfit') + '" placeholder="例如 woniugou_outfit" autocomplete="off">' +
+          '</div>' +
+          '<div class="field">' +
+            '<label>App Secret（HMAC-SHA256 签名密钥）</label>' +
+            '<div style="display:flex;gap:8px;align-items:center">' +
+              '<input class="inp" type="password" id="oapi_app_secret" placeholder="留空保留已保存密钥，或点击右侧自动生成" autocomplete="new-password" style="flex:1">' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-act="oapi-rotate-secret" style="flex-shrink:0">' + ico('key', 'sm') + ' 生成 / 重置密钥</button>' +
+            '</div>' +
+            '<div class="hint">' + esc(secretHint) + '</div>' +
+          '</div>' +
+          '<div class="field span-2">' +
+            '<label>对外公网根地址（publicBaseUrl，用于补全摆拍图 / 模特图完整 URL）</label>' +
+            '<input class="inp" id="oapi_public_base" value="' + esc(cfg.publicBaseUrl || '') + '" placeholder="留空自动使用访问域名（当前推导：' + esc(effBase) + '）">' +
+            '<div class="hint">若通过反向代理（Nginx / 域名）对外提供服务，建议填写完整公网前缀（如 <code>https://outfit.example.com</code>），以确保生成的图片地址外网可直接访问。</div>' +
+          '</div>' +
+        '</div>' +
+
+        (ST.openApiNewSecret
+          ? '<div class="oapi-secret-banner">' +
+              '<div class="oapi-secret-banner-hd">' +
+                '<b>新生成的 App Secret（仅本次明文显示，请立即复制发送给蜗牛购对接方）</b>' +
+                '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+                  '<button type="button" class="btn btn-primary btn-xs" data-act="copy-text" data-copy="' + esc(ST.openApiNewSecret) + '">复制 App Secret</button>' +
+                  '<button type="button" class="btn btn-ghost btn-xs" data-act="oapi-copy-bundle">复制完整接入信息</button>' +
+                  '<button type="button" class="btn btn-ghost btn-xs" data-act="oapi-dismiss-secret">我已保存</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="oapi-secret-code" id="oapi_new_secret_val">' + esc(ST.openApiNewSecret) + '</div>' +
+            '</div>'
+          : '') +
+
+        '<div class="confirm-sub" style="margin-top:12px">鉴权协议与蜗牛购对外商品接口完全一致：请求头携带 <code>X-App-Key</code>、<code>X-Timestamp</code>（10 位秒级时间戳，±300s 有效）、<code>X-Nonce</code>（5 分钟内防重放）、<code>X-Sign</code> = <code>hexLower(HMAC-SHA256(appSecret, appKey + timestamp + nonce))</code>（查询参数不参与签名）。</div>' +
+      '</div>' +
+
+      '<div class="ai-cfg-card">' +
+        '<div class="ai-cfg-hd">' +
+          '<h3>对外接口路径速览</h3>' +
+          '<button type="button" class="btn btn-subtle btn-xs" data-act="oapi-open-doc">' + ico('fileText', 'sm') + ' 查看完整字段说明与代码示例</button>' +
+        '</div>' +
+        '<div class="oapi-endpoints">' +
+          endpoints.map(function (ep) {
+            var fullUrl = effBase + ep.path;
+            return '<div class="oapi-ep-item">' +
+              '<div style="min-width:0">' +
+                '<div class="oapi-ep-path">GET ' + esc(ep.path) + '</div>' +
+                '<div class="oapi-ep-desc">' + esc(ep.desc) + '</div>' +
+              '</div>' +
+              '<button type="button" class="btn btn-subtle btn-xs" data-act="copy-text" data-copy="' + esc(fullUrl) + '" style="flex-shrink:0">复制地址</button>' +
+            '</div>';
+          }).join('') +
+        '</div>' +
+      '</div>' +
+
+      '<div class="ai-cfg-card">' +
+        '<div class="ai-cfg-hd">' +
+          '<h3>在线 HMAC-SHA256 签名联调测试台</h3>' +
+          '<span class="pg-m">使用已保存的密钥在服务端真实签名并请求</span>' +
+        '</div>' +
+        '<div class="oapi-test-row">' +
+          '<div class="field" style="min-width:190px">' +
+            '<label>测试接口</label>' +
+            '<select class="sel" id="oapi_test_action">' +
+              '<option value="list"' + (actVal === 'list' ? ' selected' : '') + '>GET /list（分页列表）</option>' +
+              '<option value="by-product"' + (actVal === 'by-product' ? ' selected' : '') + '>GET /by-product（按商品反查）</option>' +
+              '<option value="detail"' + (actVal === 'detail' ? ' selected' : '') + '>GET /detail（单个详情）</option>' +
+              '<option value="ping"' + (actVal === 'ping' ? ' selected' : '') + '>GET /ping（签名探测）</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="field" style="width:150px">' +
+            '<label>商品 ID（可选）</label>' +
+            '<input class="inp tnum" id="oapi_test_pid" value="' + esc(ST.openApiTestPid || '') + '" placeholder="如 250358">' +
+          '</div>' +
+          '<div class="field" style="width:120px">' +
+            '<label>颜色（可选）</label>' +
+            '<input class="inp" id="oapi_test_color" value="' + esc(ST.openApiTestColor || '') + '" placeholder="如 黑色">' +
+          '</div>' +
+          '<div class="field" style="width:130px">' +
+            '<label>套装编号（可选）</label>' +
+            '<input class="inp" id="oapi_test_code" value="' + esc(ST.openApiTestCode || '') + '" placeholder="如 DP-1001">' +
+          '</div>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-act="oapi-run-test">' + ico('plug', 'sm') + ' 发起签名试调</button>' +
+        '</div>' +
+
+        (tRes
+          ? '<div style="margin-top:12px" class="stack">' +
+              (tRes.loading
+                ? '<div class="wn-test-box">正在服务端生成 HMAC-SHA256 签名并发起请求…</div>'
+                : (tRes.ok
+                    ? '<div class="wn-test-box is-ok"><b>试调成功</b> · HTTP ' + esc(tRes.status || 200) + ' · 耗时 ' + esc(tRes.latencyMs != null ? tRes.latencyMs : '-') + 'ms · <code>' + esc((tRes.request && tRes.request.url) || '') + '</code></div>'
+                    : '<div class="wn-test-box is-err"><b>试调失败（HTTP ' + esc(tRes.status || '-') + '）：</b>' + esc(tRes.error || '请求失败') + '</div>')) +
+              (tRes.request && tRes.request.headers
+                ? '<pre class="oapi-pre">GET ' + esc(tRes.request.url || tRes.request.path) + '\n' +
+                    'X-App-Key: ' + esc(tRes.request.headers['X-App-Key']) + '\n' +
+                    'X-Timestamp: ' + esc(tRes.request.headers['X-Timestamp']) + '\n' +
+                    'X-Nonce: ' + esc(tRes.request.headers['X-Nonce']) + '\n' +
+                    'X-Sign: ' + esc(tRes.request.headers['X-Sign']) + '\n' +
+                    '# signingText = ' + esc(tRes.request.signingText || '') + '</pre>'
+                : '') +
+              (tRes.response
+                ? '<pre class="oapi-pre">' + esc(JSON.stringify(tRes.response, null, 2)) + '</pre>'
+                : '') +
+            '</div>'
+          : '') +
+      '</div>' +
+    '</div>';
+  }
+
+  function openOpenApiLogsModal() {
+    openDrawer(
+      '<div class="drawer-hd"><h3>对外套装接口调用日志（最近 50 条）</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="drawer-bd"><div id="oapi_logs_body"><div class="pg-m" style="padding:24px;text-align:center">加载中…</div></div></div>' +
+      '<div class="drawer-ft"><span></span><button type="button" class="btn btn-ghost btn-sm" data-act="close-modal">关闭</button></div>',
+      { wide: true }
+    );
+    if (!HAS_API) {
+      var offEl = document.getElementById('oapi_logs_body');
+      if (offEl) offEl.innerHTML = '<div class="pg-m" style="padding:24px;text-align:center">离线演示模式无实时日志，请启动 Node 服务后查看</div>';
+      return;
+    }
+    API.getOpenApiLogs(50).then(function (res) {
+      var el = document.getElementById('oapi_logs_body');
+      if (!el) return;
+      var rows = (res && Array.isArray(res.logs)) ? res.logs : [];
+      el.innerHTML = rows.length
+        ? '<table class="wn-log-tbl"><thead><tr><th>时间</th><th>App Key</th><th>路径与参数</th><th>状态</th><th>返回数</th><th>耗时</th><th>来源 IP</th></tr></thead><tbody>' +
+            rows.map(function (r) {
+              var ok = Number(r.statusCode) >= 200 && Number(r.statusCode) < 300;
+              return '<tr>' +
+                '<td class="tnum" style="white-space:nowrap">' + esc((r.createdAt || '').slice(0, 19).replace('T', ' ')) + '</td>' +
+                '<td style="white-space:nowrap"><b>' + esc(r.appKey || '-') + '</b></td>' +
+                '<td><code>' + esc(r.path + (r.queryStr ? '?' + r.queryStr : '')) + '</code>' + (r.errCode ? '<div class="pg-m" style="color:var(--danger)">' + esc(r.errCode) + '</div>' : '') + '</td>' +
+                '<td><span class="tag ' + (ok ? 'tag-ok' : 'tag-danger') + ' tnum">' + esc(r.statusCode) + '</span></td>' +
+                '<td class="tnum">' + esc(r.resultCount) + '</td>' +
+                '<td class="tnum">' + esc(r.latencyMs) + 'ms</td>' +
+                '<td class="tnum">' + esc(r.ip || '-') + '</td>' +
+              '</tr>';
+            }).join('') +
+          '</tbody></table>'
+        : '<div class="pg-m" style="padding:28px;text-align:center">暂无外部调用记录（可先在测试台发起一次签名试调）</div>';
+    }).catch(function (err) {
+      var el = document.getElementById('oapi_logs_body');
+      if (el) el.innerHTML = '<div style="padding:20px;color:var(--danger)">加载失败：' + esc(err && err.message) + '</div>';
+    });
+  }
+
+  function openOpenApiDocModal() {
+    openDrawer(
+      '<div class="drawer-hd"><h3>对外搭配套装获取 API 对接文档（供蜗牛购研发）</h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+      '<div class="drawer-bd"><div id="oapi_doc_body"><div class="pg-m" style="padding:24px;text-align:center">加载对接文档中…</div></div></div>' +
+      '<div class="drawer-ft">' +
+        '<div style="display:flex;gap:8px">' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-act="oapi-copy-doc">复制 Markdown</button>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-act="oapi-download-doc">' + ico('download', 'sm') + ' 下载对接文档 (.md)</button>' +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-act="close-modal">关闭</button>' +
+      '</div>',
+      { wide: true }
+    );
+    var renderDoc = function (md) {
+      ST.openApiDocCache = md || '';
+      var el = document.getElementById('oapi_doc_body');
+      if (el) el.innerHTML = '<pre class="oapi-doc-pre">' + esc(md || '暂无文档内容') + '</pre>';
+    };
+    if (!HAS_API) {
+      renderDoc('# 对外搭配套装获取 API（HMAC-SHA256）\n\n接口清单：\n- GET /api/external/outfits/ping\n- GET /api/external/outfits/list\n- GET /api/external/outfits/by-product\n- GET /api/external/outfits/detail\n\n完整 Markdown 文档位于仓库 docs/API对接文档-对外搭配套装获取接口.md（运行后端服务后可在此完整预览与下载）。');
+      return;
+    }
+    API.getOpenApiDoc().then(function (res) {
+      renderDoc((res && res.markdown) || '');
+    }).catch(function (err) {
+      var el = document.getElementById('oapi_doc_body');
+      if (el) el.innerHTML = '<div style="padding:20px;color:var(--danger)">加载失败：' + esc(err && err.message) + '</div>';
+    });
+  }
+
   function renderSystemApiView() {
-    var apiSub = ST.sysApiSub === 'woniugou' ? 'woniugou' : 'ai';
+    var apiSub = (ST.sysApiSub === 'woniugou' || ST.sysApiSub === 'open_api') ? ST.sysApiSub : 'ai';
     var aiCfg = ST.aiConfig || {};
     var aiLive = Boolean(aiCfg.enabled && aiCfg.hasApiKey);
     var aiModelCnt = (Array.isArray(aiCfg.modelCatalog) && aiCfg.modelCatalog.length)
@@ -4554,6 +4818,8 @@
     var wnCfg = ST.settings || {};
     var wnLive = HAS_API && wnCfg.mode === 'live' && wnCfg.hasToken;
     var catNodeTotal = countCategoryNodes((ST.dictionaries && ST.dictionaries.category_tree) || []);
+    var oapiCfg = ST.openApiConfig || {};
+    var oapiReady = Boolean(oapiCfg.enabled && oapiCfg.hasAppKey && oapiCfg.hasAppSecret);
 
     return '<div class="stack">' +
       '<div class="sys-api-bar">' +
@@ -4581,8 +4847,22 @@
             ? '<span class="dot-status is-ok"><i></i>实时直连</span>'
             : '<span class="dot-status is-warn"><i></i>样本模式</span>') +
         '</button>' +
+        '<button type="button" class="sys-api-card' + (apiSub === 'open_api' ? ' on' : '') + '" data-act="switch-sys-api" data-v="open_api">' +
+          '<div class="sys-api-card-l">' +
+            '<span class="sys-api-ico">' + ico('send') + '</span>' +
+            '<div style="min-width:0">' +
+              '<div class="sys-api-title">对外开放接口（套装）</div>' +
+              '<div class="sys-api-sub">供蜗牛购拉取已审核套装 · ' + esc(oapiCfg.appKey || 'woniugou_outfit') + '</div>' +
+            '</div>' +
+          '</div>' +
+          (oapiReady
+            ? '<span class="dot-status is-ok"><i></i>已启用</span>'
+            : '<span class="dot-status is-warn"><i></i>未启用</span>') +
+        '</button>' +
       '</div>' +
-      (apiSub === 'woniugou' ? renderWoniugouApiConfigView() : renderAiConfigView()) +
+      (apiSub === 'woniugou'
+        ? renderWoniugouApiConfigView()
+        : (apiSub === 'open_api' ? renderOpenApiConfigView() : renderAiConfigView())) +
     '</div>';
   }
 
@@ -4850,7 +5130,11 @@
     var pendingCount = ST.pairedSets.filter(function (r) { return r.auditStatus === 'pending' && PM[r.mainPid]; }).length;
     var unpulledCount = SNAIL_MALL_CATALOG.filter(function (x) { return !isSnailPulled(x.id); }).length;
     var adminUserCount = Array.isArray(ST.adminUsers) ? ST.adminUsers.length : 0;
-    var anyApiLive = Boolean((ST.aiConfig && ST.aiConfig.mode === 'live') || (HAS_API && ST.settings && ST.settings.mode === 'live' && ST.settings.hasToken));
+    var anyApiLive = Boolean(
+      (ST.aiConfig && ST.aiConfig.mode === 'live') ||
+      (HAS_API && ST.settings && ST.settings.mode === 'live' && ST.settings.hasToken) ||
+      (ST.openApiConfig && ST.openApiConfig.ready)
+    );
     var hasMock = hasAnyMockData();
     var syncPill = ST.dirty
       ? '<span class="sync-pill dirty"><i></i>未发布修改</span>'
@@ -4866,6 +5150,7 @@
     } else if (isSystem) {
       var isApiTab = ST.sysTab === 'api';
       var isWnApiSub = isApiTab && ST.sysApiSub === 'woniugou';
+      var isOpenApiSub = isApiTab && ST.sysApiSub === 'open_api';
       topLeft = '<div class="adm-top-l">' +
         '<h1>系统管理</h1>' +
         '<span class="adm-top-sep"></span>' +
@@ -4886,6 +5171,12 @@
         topRight = '<div class="adm-top-r">' +
           '<button class="btn btn-ghost btn-sm" data-act="wn-test-conn">' + ico('plug', 'sm') + ' 测试连接</button>' +
           '<button class="btn btn-primary btn-sm" data-act="wn-save-settings">' + ico('save', 'sm') + ' 保存配置</button>' +
+        '</div>';
+      } else if (isOpenApiSub) {
+        topRight = '<div class="adm-top-r">' +
+          '<button class="btn btn-ghost btn-sm" data-act="oapi-open-doc">' + ico('fileText', 'sm') + ' 对接文档</button>' +
+          '<button class="btn btn-ghost btn-sm" data-act="oapi-open-logs">' + ico('receipt', 'sm') + ' 调用日志</button>' +
+          '<button class="btn btn-primary btn-sm" data-act="oapi-save-config">' + ico('save', 'sm') + ' 保存配置</button>' +
         '</div>';
       } else {
         topRight = '<div class="adm-top-r">' +
@@ -5614,6 +5905,9 @@
     });
     push('页面导航', '系统管理 · API 配置（蜗牛购接口）', '配置蜗牛购 HMAC-SHA256 签名地址与密钥', 'plug', '', function () {
       ST.nav = 'system'; ST.sysTab = 'api'; ST.sysApiSub = 'woniugou'; ST.sysMenuOpen = true; render();
+    });
+    push('页面导航', '系统管理 · API 配置（对外开放套装接口）', '管理供蜗牛购拉取搭配套装的 HMAC 密钥、试调与对接文档', 'send', '', function () {
+      ST.nav = 'system'; ST.sysTab = 'api'; ST.sysApiSub = 'open_api'; ST.sysMenuOpen = true; render(); fetchOpenApiConfig(true);
     });
     push('快捷操作', '修改当前账号密码', '更新登录密码并清理其他设备会话', 'key', '', function () {
       openUserPasswordModal(ST.currentUser && ST.currentUser.id);
@@ -7557,6 +7851,7 @@
             else {
               API.getAiConfig().then(function (res) { if (res && res.aiConfig) { ST.aiConfig = res.aiConfig; render(); } }).catch(function () {});
               API.getSettings().then(function (res) { if (res && res.apiBase) { ST.settings = res; render(); } }).catch(function () {});
+              fetchOpenApiConfig(true);
             }
           }
           window.scrollTo(0, 0);
@@ -7571,12 +7866,13 @@
         ST.nav = 'system';
         ST.sysTab = reqSysTab === 'api' ? 'api' : 'users';
         ST.sysMenuOpen = true;
-        if (reqApiSub === 'ai' || reqApiSub === 'woniugou') ST.sysApiSub = reqApiSub;
+        if (reqApiSub === 'ai' || reqApiSub === 'woniugou' || reqApiSub === 'open_api') ST.sysApiSub = reqApiSub;
         render();
         if (HAS_API) {
           if (ST.sysTab === 'api') {
             API.getAiConfig().then(function (res) { if (res && res.aiConfig) { ST.aiConfig = res.aiConfig; render(); } }).catch(function () {});
             API.getSettings().then(function (res) { if (res && res.apiBase) { ST.settings = res; render(); } }).catch(function () {});
+            fetchOpenApiConfig(true);
           } else {
             fetchAdminUsers(true);
           }
@@ -7591,6 +7887,7 @@
           if (ST.sysTab === 'api') {
             API.getAiConfig().then(function (res) { if (res && res.aiConfig) { ST.aiConfig = res.aiConfig; render(); } }).catch(function () {});
             API.getSettings().then(function (res) { if (res && res.apiBase) { ST.settings = res; render(); } }).catch(function () {});
+            fetchOpenApiConfig(true);
           } else {
             fetchAdminUsers(true);
           }
@@ -7598,8 +7895,233 @@
         break;
       case 'switch-sys-api':
         if (ST.sysApiSub === 'ai') syncAiFormToState();
-        ST.sysApiSub = v === 'woniugou' ? 'woniugou' : 'ai';
+        ST.sysApiSub = (v === 'woniugou' || v === 'open_api') ? v : 'ai';
         render();
+        if (HAS_API && ST.sysApiSub === 'open_api') fetchOpenApiConfig(true);
+        break;
+      case 'oapi-save-config':
+        var oEn = document.getElementById('oapi_enabled') ? !!document.getElementById('oapi_enabled').checked : false;
+        var oOnlyWn = document.getElementById('oapi_only_wn') ? !!document.getElementById('oapi_only_wn').checked : false;
+        var oKey = (document.getElementById('oapi_app_key') ? document.getElementById('oapi_app_key').value : '').trim();
+        var oSec = (document.getElementById('oapi_app_secret') ? document.getElementById('oapi_app_secret').value : '').trim();
+        var oBase = (document.getElementById('oapi_public_base') ? document.getElementById('oapi_public_base').value : '').trim();
+        if (HAS_API) {
+          var oPayload = {
+            enabled: oEn,
+            onlyWoniugouDefault: oOnlyWn,
+            appKey: oKey || 'woniugou_outfit',
+            publicBaseUrl: oBase
+          };
+          if (oSec) oPayload.appSecret = oSec;
+          API.saveOpenApiConfig(oPayload).then(function (res) {
+            if (res && res.openApiConfig) ST.openApiConfig = Object.assign({}, ST.openApiConfig, res.openApiConfig);
+            if (res && res.approvedOutfitCount != null) ST.openApiApprovedCount = Number(res.approvedOutfitCount);
+            if (res && res.suggestedBaseUrl) ST.openApiSuggestedBase = String(res.suggestedBaseUrl);
+            if (res && res.generatedSecret) ST.openApiNewSecret = String(res.generatedSecret);
+            render();
+            toast(res && res.generatedSecret
+              ? '已保存并自动生成 48 位 App Secret，请及时复制给蜗牛购'
+              : ('对外开放接口配置已保存（' + (ST.openApiConfig.ready ? '已启用' : '未启用') + '）'));
+          }).catch(function (err) {
+            apiFailToast('保存对外开放接口配置', err);
+          });
+        } else {
+          var offGen = (oEn && !ST.openApiConfig.hasAppSecret && !oSec) ? ('demo_' + Date.now().toString(16) + 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4').slice(0, 48) : '';
+          var effSec = oSec || offGen;
+          ST.openApiConfig = Object.assign({}, ST.openApiConfig, {
+            enabled: oEn,
+            onlyWoniugouDefault: oOnlyWn,
+            appKey: oKey || 'woniugou_outfit',
+            hasAppKey: true,
+            hasAppSecret: Boolean(ST.openApiConfig.hasAppSecret || effSec),
+            appSecretPreview: effSec ? (effSec.slice(0, 4) + '••••' + effSec.slice(-4)) : ST.openApiConfig.appSecretPreview,
+            publicBaseUrl: oBase,
+            secretUpdatedAt: effSec ? nowTimeLabel() : ST.openApiConfig.secretUpdatedAt,
+            ready: Boolean(oEn && (ST.openApiConfig.hasAppSecret || effSec))
+          });
+          if (offGen) ST.openApiNewSecret = offGen;
+          render();
+          toast('离线演示：对外开放接口配置已更新');
+        }
+        break;
+      case 'oapi-rotate-secret':
+        var hasOldSec = Boolean(ST.openApiConfig && ST.openApiConfig.hasAppSecret);
+        var doRotate = function () {
+          var curKeyVal = (document.getElementById('oapi_app_key') ? document.getElementById('oapi_app_key').value : '').trim() || (ST.openApiConfig && ST.openApiConfig.appKey) || 'woniugou_outfit';
+          var curBaseVal = (document.getElementById('oapi_public_base') ? document.getElementById('oapi_public_base').value : '').trim();
+          var curOnlyWn = document.getElementById('oapi_only_wn') ? !!document.getElementById('oapi_only_wn').checked : !!(ST.openApiConfig && ST.openApiConfig.onlyWoniugouDefault);
+          if (HAS_API) {
+            API.saveOpenApiConfig({
+              enabled: true,
+              appKey: curKeyVal,
+              publicBaseUrl: curBaseVal,
+              onlyWoniugouDefault: curOnlyWn,
+              rotateSecret: true
+            }).then(function (res) {
+              if (res && res.openApiConfig) ST.openApiConfig = Object.assign({}, ST.openApiConfig, res.openApiConfig);
+              if (res && res.approvedOutfitCount != null) ST.openApiApprovedCount = Number(res.approvedOutfitCount);
+              if (res && res.suggestedBaseUrl) ST.openApiSuggestedBase = String(res.suggestedBaseUrl);
+              ST.openApiNewSecret = (res && res.generatedSecret) || '';
+              render();
+              toast('已生成新的 48 位 HMAC App Secret 并启用接口，请立即复制保存');
+            }).catch(function (err) {
+              apiFailToast('生成密钥', err);
+            });
+          } else {
+            var fakeHex = '';
+            var hexChars = '0123456789abcdef';
+            for (var hi = 0; hi < 48; hi++) fakeHex += hexChars[Math.floor(Math.random() * 16)];
+            ST.openApiConfig = Object.assign({}, ST.openApiConfig, {
+              enabled: true,
+              appKey: curKeyVal,
+              hasAppKey: true,
+              hasAppSecret: true,
+              appSecretPreview: fakeHex.slice(0, 4) + '••••' + fakeHex.slice(-4),
+              publicBaseUrl: curBaseVal,
+              onlyWoniugouDefault: curOnlyWn,
+              secretUpdatedAt: nowTimeLabel(),
+              ready: true
+            });
+            ST.openApiNewSecret = fakeHex;
+            render();
+            toast('离线演示：已生成 48 位演示 App Secret');
+          }
+        };
+        if (hasOldSec) {
+          openConfirmModal({
+            title: '重置对外接口 App Secret',
+            message: '确定重新生成 App Secret 吗？',
+            detail: '重置后旧密钥会立即失效，蜗牛购侧需同步更新为新密钥才能继续通过 HMAC-SHA256 鉴权。',
+            confirmText: '确认重置并生成新密钥',
+            danger: true,
+            onConfirm: doRotate
+          });
+        } else {
+          doRotate();
+        }
+        break;
+      case 'oapi-dismiss-secret':
+        ST.openApiNewSecret = '';
+        render();
+        break;
+      case 'oapi-copy-bundle':
+        var bCfg = ST.openApiConfig || {};
+        var bOrigin = (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.origin)) ? window.location.origin : 'https://your-domain.com';
+        var bUrl = (bCfg.publicBaseUrl || ST.openApiSuggestedBase || bOrigin).replace(/\/+$/, '');
+        var bundleTxt = [
+          '【逛逛搭配套装对外开放接口接入信息】',
+          'Base URL: ' + bUrl,
+          'App Key (X-App-Key): ' + (bCfg.appKey || 'woniugou_outfit'),
+          'App Secret: ' + (ST.openApiNewSecret || '(请使用已保存的密钥)'),
+          '签名算法: hexLower(HMAC-SHA256(appSecret, appKey + timestamp + nonce))',
+          '接口路径:',
+          '  GET ' + bUrl + '/api/external/outfits/ping',
+          '  GET ' + bUrl + '/api/external/outfits/list?page=1&pageSize=20',
+          '  GET ' + bUrl + '/api/external/outfits/by-product?productId=商品ID',
+          '  GET ' + bUrl + '/api/external/outfits/detail?code=DP-1001'
+        ].join('\n');
+        copyText(bundleTxt);
+        break;
+      case 'oapi-run-test':
+        var tAct = document.getElementById('oapi_test_action') ? document.getElementById('oapi_test_action').value : 'list';
+        var tPid = (document.getElementById('oapi_test_pid') ? document.getElementById('oapi_test_pid').value : '').trim();
+        var tCol = (document.getElementById('oapi_test_color') ? document.getElementById('oapi_test_color').value : '').trim();
+        var tCode = (document.getElementById('oapi_test_code') ? document.getElementById('oapi_test_code').value : '').trim();
+        ST.openApiTestAction = tAct;
+        ST.openApiTestPid = tPid;
+        ST.openApiTestColor = tCol;
+        ST.openApiTestCode = tCode;
+        if (HAS_API) {
+          ST.openApiTestResult = { loading: true };
+          render();
+          API.testOpenApi({
+            action: tAct,
+            productId: tPid,
+            color: tCol,
+            code: tCode,
+            page: 1,
+            pageSize: 5
+          }).then(function (res) {
+            ST.openApiTestResult = res || { ok: false, error: '返回为空' };
+            render();
+            toast(res && res.ok ? 'HMAC 签名试调成功（HTTP ' + res.status + '）' : ('试调失败：' + ((res && res.error) || '请检查配置')));
+          }).catch(function (err) {
+            ST.openApiTestResult = { ok: false, status: err && err.status, error: (err && err.message) || '请求失败' };
+            render();
+            apiFailToast('签名试调', err);
+          });
+        } else {
+          var sampleApproved = ST.pairedSets.filter(function (r) { return r && r.auditStatus === 'approved' && r.enabled !== false && PM[r.mainPid]; }).slice(0, 2);
+          var demoTs = String(Math.floor(Date.now() / 1000));
+          var demoKey = (ST.openApiConfig && ST.openApiConfig.appKey) || 'woniugou_outfit';
+          var demoNonce = 'demo-nonce-' + demoTs;
+          ST.openApiTestResult = {
+            ok: true,
+            status: 200,
+            latencyMs: 3,
+            request: {
+              method: 'GET',
+              path: '/api/external/outfits/' + tAct,
+              url: ((typeof window !== 'undefined' && window.location) ? window.location.origin : '') + '/api/external/outfits/' + tAct,
+              signingText: demoKey + demoTs + demoNonce,
+              headers: {
+                'X-App-Key': demoKey,
+                'X-Timestamp': demoTs,
+                'X-Nonce': demoNonce,
+                'X-Sign': '(离线演示模式，生产环境由服务端实时计算 64 位 HMAC-SHA256)'
+              }
+            },
+            response: {
+              code: 0,
+              errCode: 0,
+              message: 'OK',
+              body: {
+                page: 1,
+                pageSize: 5,
+                total: sampleApproved.length,
+                content: sampleApproved.map(function (r) {
+                  return {
+                    id: r.id,
+                    code: r.code,
+                    name: r.name,
+                    discountRate: r.rate,
+                    mainProductId: r.mainPid,
+                    matchProductIds: r.matchPids
+                  };
+                })
+              }
+            }
+          };
+          render();
+          toast('离线演示：已模拟返回对外套装响应');
+        }
+        break;
+      case 'oapi-open-logs':
+        openOpenApiLogsModal();
+        break;
+      case 'oapi-open-doc':
+        openOpenApiDocModal();
+        break;
+      case 'oapi-copy-doc':
+        if (ST.openApiDocCache) copyText(ST.openApiDocCache);
+        else toast('文档尚未加载完成');
+        break;
+      case 'oapi-download-doc':
+        if (!ST.openApiDocCache) { toast('文档尚未加载完成'); break; }
+        try {
+          var blob = new Blob([ST.openApiDocCache], { type: 'text/markdown;charset=utf-8' });
+          var dUrl = URL.createObjectURL(blob);
+          var a = document.createElement('a');
+          a.href = dUrl;
+          a.download = 'API对接文档-对外搭配套装获取接口.md';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(function () { URL.revokeObjectURL(dUrl); }, 1000);
+          toast('已下载对接文档 Markdown');
+        } catch (err) {
+          toast('下载失败，请改用复制 Markdown');
+        }
         break;
       case 'nav-ai-config':
         ST.nav = 'system';
