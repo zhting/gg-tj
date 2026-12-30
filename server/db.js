@@ -175,6 +175,45 @@ function purgeLegacyPrototypeOutfitImages(d) {
   }
 }
 
+const LEGACY_PURGE_MIGRATION_KEY = 'migration_purge_legacy_pre_hmac_products_v1';
+
+function isLegacyPreHmacProductRow(row) {
+  if (!row) return false;
+  if (String(row.source || '') === 'native') return true;
+  if (Number(row.is_mock) !== 0) return true;
+  const raw = safeJsonParse(row.raw_json, null);
+  if (!raw || typeof raw !== 'object') return true;
+  const isNewHmac = Array.isArray(raw.skus) && Array.isArray(raw.categoryIds);
+  return !isNewHmac;
+}
+
+function getLegacyCleanupSummary(d) {
+  const conn = d || getDb();
+  const raw = getSetting(conn, LEGACY_PURGE_MIGRATION_KEY, '');
+  return raw ? safeJsonParse(raw, null) : null;
+}
+
+function purgeLegacyPreHmacProductsOnce(d) {
+  if (getSetting(d, LEGACY_PURGE_MIGRATION_KEY, '')) return null;
+  const result = deleteProductsCascade({
+    db: d,
+    mode: 'legacy',
+    purgeOrphanPairedSets: true,
+    action: '清理历史旧商品及搭配',
+    detailPrefix: '自动迁移：清除旧版内置/接口历史商品与关联搭配方案'
+  });
+  setSetting(d, 'legacy_seed_disabled', '1');
+  const summary = {
+    ranAt: nowIso(),
+    deletedProductCount: result.deletedProductCount,
+    deletedPairedSetCount: result.deletedPairedSetCount,
+    remainingProductCount: result.remainingProductCount,
+    remainingPairedSetCount: result.remainingPairedSetCount
+  };
+  setSetting(d, LEGACY_PURGE_MIGRATION_KEY, JSON.stringify(summary));
+  return summary;
+}
+
 function getDb() {
   if (db) return db;
   const dbPath = DEFAULT_DB_PATH;
@@ -185,6 +224,7 @@ function getDb() {
   initSchema(db);
   seedIfEmpty(db);
   purgeLegacyPrototypeOutfitImages(db);
+  purgeLegacyPreHmacProductsOnce(db);
   return db;
 }
 
@@ -735,7 +775,11 @@ function seedIfEmpty(d) {
     addSyncLog('字典初始化', 'sample', '5个基础字典', 5, 'ok', '已载入示例分类树、商城 scopeId、分组、投放分组与品购组');
   }
 
-  if (prodCount === 0) {
+  const allowLegacySeed =
+    getSetting(d, 'legacy_seed_disabled', '') !== '1' &&
+    !getSetting(d, LEGACY_PURGE_MIGRATION_KEY, '');
+
+  if (prodCount === 0 && allowLegacySeed) {
     const allowed = { '服裝': 1, '運動鞋': 1, '包袋': 1 };
     const extDefault = new Set([250151, 250105, 249800, 249858, 249878]);
     for (const p of (legacy.mockData.products || [])) {
@@ -791,7 +835,7 @@ function seedIfEmpty(d) {
   }
 
   const pairCount = d.prepare('SELECT COUNT(*) AS c FROM paired_sets').get().c;
-  if (pairCount === 0) {
+  if (pairCount === 0 && allowLegacySeed) {
     const ins = d.prepare(`
       INSERT INTO paired_sets (id, code, audit_status, main_pid, match_pids_json, name, tpl_name, rate, source, gen_images_json, flatlay_url, model_look_url, matched_model_json, style_label, enabled, is_live, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -976,15 +1020,28 @@ function getProductStats() {
       SUM(CASE WHEN source = 'woniugou' THEN 1 ELSE 0 END) AS woniugou_count,
       SUM(CASE WHEN source != 'woniugou' THEN 1 ELSE 0 END) AS native_count,
       SUM(CASE WHEN in_ext_lib = 1 THEN 1 ELSE 0 END) AS ext_lib_count,
-      SUM(CASE WHEN is_mock != 0 THEN 1 ELSE 0 END) AS mock_count
+      SUM(CASE WHEN is_mock != 0 THEN 1 ELSE 0 END) AS mock_count,
+      SUM(CASE
+        WHEN source = 'native'
+          OR is_mock != 0
+          OR (
+            coalesce(category_ids_json, '[]') = '[]'
+            AND coalesce(raw_json, '') NOT LIKE '%"categoryIds"%'
+            AND coalesce(raw_json, '') NOT LIKE '%"skus"%'
+          )
+        THEN 1 ELSE 0
+      END) AS legacy_count
     FROM products
   `).get();
+  const pairRow = d.prepare('SELECT COUNT(*) AS c FROM paired_sets').get();
   return {
     total: Number(row && row.total) || 0,
     woniugouCount: Number(row && row.woniugou_count) || 0,
     nativeCount: Number(row && row.native_count) || 0,
     extLibCount: Number(row && row.ext_lib_count) || 0,
-    mockCount: Number(row && row.mock_count) || 0
+    mockCount: Number(row && row.mock_count) || 0,
+    legacyCount: Number(row && row.legacy_count) || 0,
+    pairedSetCount: Number(pairRow && pairRow.c) || 0
   };
 }
 
@@ -1177,8 +1234,229 @@ function setProductExtLib(pid, inExt) {
   getDb().prepare('UPDATE products SET in_ext_lib = ? WHERE id = ?').run(inExt ? 1 : 0, Number(pid));
 }
 
+function deleteProductsCascade(opts = {}) {
+  const d = opts.db || getDb();
+  const mode = String(opts.mode || (Array.isArray(opts.ids) ? 'ids' : 'ids')).trim();
+  const purgeOrphanPairedSets = opts.purgeOrphanPairedSets != null
+    ? Boolean(opts.purgeOrphanPairedSets)
+    : (mode === 'legacy' || mode === 'all');
+
+  let deletedProductIds = [];
+  let requestedPidSet = new Set();
+
+  if (mode === 'all') {
+    deletedProductIds = d.prepare('SELECT id FROM products').all().map((r) => Number(r.id));
+    requestedPidSet = new Set(deletedProductIds);
+  } else if (mode === 'native') {
+    deletedProductIds = d.prepare("SELECT id FROM products WHERE source = 'native'").all().map((r) => Number(r.id));
+    requestedPidSet = new Set(deletedProductIds);
+  } else if (mode === 'legacy') {
+    const allRows = d.prepare('SELECT id, source, is_mock, raw_json FROM products').all();
+    deletedProductIds = allRows.filter(isLegacyPreHmacProductRow).map((r) => Number(r.id));
+    requestedPidSet = new Set(deletedProductIds);
+  } else {
+    const rawIds = Array.isArray(opts.ids) ? opts.ids : [opts.ids];
+    const cleanIds = Array.from(new Set(rawIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)));
+    requestedPidSet = new Set(cleanIds);
+    if (cleanIds.length) {
+      for (let i = 0; i < cleanIds.length; i += 400) {
+        const chunk = cleanIds.slice(i, i + 400);
+        const ph = chunk.map(() => '?').join(',');
+        const found = d.prepare(`SELECT id FROM products WHERE id IN (${ph})`).all(...chunk);
+        for (const r of found) deletedProductIds.push(Number(r.id));
+      }
+    }
+  }
+
+  const deletedPidSet = new Set([...deletedProductIds, ...requestedPidSet]);
+  const allProdIds = d.prepare('SELECT id FROM products').all().map((r) => Number(r.id));
+  const remainingPidSet = new Set(allProdIds.filter((id) => !deletedPidSet.has(id)));
+
+  const shouldDropPid = (pid) => {
+    const n = Number(pid);
+    if (!Number.isInteger(n) || n <= 0) return false;
+    if (deletedPidSet.has(n)) return true;
+    return purgeOrphanPairedSets && !remainingPidSet.has(n);
+  };
+
+  const allPairs = d.prepare('SELECT id, code, main_pid, match_pids_json, is_live FROM paired_sets').all();
+  const deletedPairedSetIds = [];
+  let deletedLivePair = false;
+  for (const ps of allPairs) {
+    const mainPid = Number(ps.main_pid);
+    const matchPids = safeJsonParse(ps.match_pids_json, []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    const hit = shouldDropPid(mainPid) || matchPids.some(shouldDropPid);
+    if (hit) {
+      deletedPairedSetIds.push(String(ps.id));
+      if (ps.is_live) deletedLivePair = true;
+    }
+  }
+  const deletedPairedSetIdSet = new Set(deletedPairedSetIds);
+
+  d.exec('BEGIN');
+  try {
+    for (let i = 0; i < deletedPairedSetIds.length; i += 400) {
+      const chunk = deletedPairedSetIds.slice(i, i + 400);
+      const ph = chunk.map(() => '?').join(',');
+      d.prepare(`DELETE FROM paired_sets WHERE id IN (${ph})`).run(...chunk);
+    }
+
+    for (let i = 0; i < deletedProductIds.length; i += 400) {
+      const chunk = deletedProductIds.slice(i, i + 400);
+      const ph = chunk.map(() => '?').join(',');
+      d.prepare(`DELETE FROM product_skus WHERE product_id IN (${ph})`).run(...chunk);
+      d.prepare(`DELETE FROM products WHERE id IN (${ph})`).run(...chunk);
+    }
+
+    // 清理 settings.bundle_cfg 中的失效商品与穿搭图引用
+    const rawCfg = getSetting(d, 'bundle_cfg', '');
+    if (rawCfg) {
+      const cfg = safeJsonParse(rawCfg, null);
+      if (cfg && typeof cfg === 'object') {
+        let cfgChanged = false;
+        if (Array.isArray(cfg.justSoldOut)) {
+          const nextSoldOut = cfg.justSoldOut.filter((id) => !shouldDropPid(id));
+          if (nextSoldOut.length !== cfg.justSoldOut.length) {
+            cfg.justSoldOut = nextSoldOut;
+            cfgChanged = true;
+          }
+        }
+        if (cfg.outfitLooks && typeof cfg.outfitLooks === 'object') {
+          const nextLooks = {};
+          for (const [k, v] of Object.entries(cfg.outfitLooks)) {
+            const nums = String(k).split(/[^0-9]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+            if (nums.some(shouldDropPid)) {
+              cfgChanged = true;
+            } else {
+              nextLooks[k] = v;
+            }
+          }
+          if (cfgChanged) cfg.outfitLooks = nextLooks;
+        }
+        if (cfg.bundle && Array.isArray(cfg.bundle.slots)) {
+          const nextSlots = [];
+          for (const slot of cfg.bundle.slots) {
+            const origPool = Array.isArray(slot && slot.pool) ? slot.pool : [];
+            const cleanPool = origPool.filter((id) => !shouldDropPid(id));
+            if (cleanPool.length !== origPool.length) cfgChanged = true;
+            if (cleanPool.length > 0) {
+              nextSlots.push(Object.assign({}, slot, { pool: cleanPool }));
+            } else if (origPool.length > 0) {
+              cfgChanged = true;
+            }
+          }
+          if (deletedLivePair && nextSlots.length !== cfg.bundle.slots.length) {
+            cfgChanged = true;
+          }
+          if (cfgChanged) cfg.bundle.slots = nextSlots;
+        }
+        if (cfgChanged) {
+          setSetting(d, 'bundle_cfg', JSON.stringify(sanitizeBundleCfgObject(cfg)));
+        }
+      }
+    }
+
+    // 清理 shop_carts 中的失效商品与套装引用
+    if (deletedProductIds.length > 0 || deletedPairedSetIds.length > 0 || purgeOrphanPairedSets) {
+      const cartRows = d.prepare('SELECT visitor_id, cart_json, bundles_json, favs_json, footprints_json FROM shop_carts').all();
+      const updCart = d.prepare('UPDATE shop_carts SET cart_json = ?, bundles_json = ?, favs_json = ?, footprints_json = ?, updated_at = ? WHERE visitor_id = ?');
+      const ts = nowIso();
+      for (const row of cartRows) {
+        let changed = false;
+        const cart = safeJsonParse(row.cart_json, []);
+        const nextCart = Array.isArray(cart)
+          ? cart.filter((c) => {
+              const drop = c && shouldDropPid(c.pid);
+              if (drop) changed = true;
+              return !drop;
+            })
+          : [];
+        const bundles = safeJsonParse(row.bundles_json, []);
+        const nextBundles = Array.isArray(bundles)
+          ? bundles.filter((b) => {
+              if (!b) return false;
+              const hitSet = deletedPairedSetIdSet.has(String(b.setId || b.id || ''));
+              const hitItem = Array.isArray(b.items) && b.items.some((it) => it && shouldDropPid(it.pid));
+              if (hitSet || hitItem) {
+                changed = true;
+                return false;
+              }
+              return true;
+            })
+          : [];
+        const favs = safeJsonParse(row.favs_json, []);
+        const nextFavs = Array.isArray(favs)
+          ? favs.filter((id) => {
+              const drop = shouldDropPid(id);
+              if (drop) changed = true;
+              return !drop;
+            })
+          : [];
+        const footprints = safeJsonParse(row.footprints_json, []);
+        const nextFootprints = Array.isArray(footprints)
+          ? footprints.filter((id) => {
+              const drop = shouldDropPid(id);
+              if (drop) changed = true;
+              return !drop;
+            })
+          : [];
+        if (changed) {
+          updCart.run(
+            JSON.stringify(nextCart),
+            JSON.stringify(nextBundles),
+            JSON.stringify(nextFavs),
+            JSON.stringify(nextFootprints),
+            ts,
+            row.visitor_id
+          );
+        }
+      }
+    }
+
+    if (deletedProductIds.length > 0 || deletedPairedSetIds.length > 0) {
+      setSetting(d, 'legacy_seed_disabled', '1');
+      const action = opts.action || (mode === 'legacy' ? '清理旧商品与搭配' : (mode === 'all' ? '清空商品与搭配' : '删除商品及关联搭配'));
+      const target = opts.target || (
+        mode === 'legacy'
+          ? '历史旧商品'
+          : (mode === 'all' ? '全部商品与搭配' : (mode === 'native' ? '内置示例商品' : deletedProductIds.slice(0, 6).map((x) => '#' + x).join(', ') + (deletedProductIds.length > 6 ? ' ...' : '')))
+      );
+      const prefix = opts.detailPrefix ? `${opts.detailPrefix}：` : '';
+      d.prepare(`
+        INSERT INTO sync_logs (action, mode, target, count, status, detail, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        action,
+        'local',
+        target,
+        deletedProductIds.length,
+        'ok',
+        `${prefix}删除商品 ${deletedProductIds.length} 款，级联删除关联搭配 ${deletedPairedSetIds.length} 套`,
+        nowIso()
+      );
+    }
+
+    d.exec('COMMIT');
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch (e) {}
+    throw err;
+  }
+
+  const remainingProductCount = Number(d.prepare('SELECT COUNT(*) AS c FROM products').get().c) || 0;
+  const remainingPairedSetCount = Number(d.prepare('SELECT COUNT(*) AS c FROM paired_sets').get().c) || 0;
+  return {
+    mode,
+    deletedProductIds,
+    deletedProductCount: deletedProductIds.length,
+    deletedPairedSetIds,
+    deletedPairedSetCount: deletedPairedSetIds.length,
+    remainingProductCount,
+    remainingPairedSetCount
+  };
+}
+
 function deleteProduct(pid) {
-  getDb().prepare('DELETE FROM products WHERE id = ?').run(Number(pid));
+  return deleteProductsCascade({ ids: [Number(pid)], mode: 'ids', action: '移出商品及搭配' });
 }
 
 function shortColorLabel(val) {
@@ -1348,7 +1626,9 @@ function normalizePairRate(val, fallback) {
 }
 
 function deletePairedSet(id) {
-  getDb().prepare('DELETE FROM paired_sets WHERE id = ?').run(String(id));
+  const d = getDb();
+  d.prepare('DELETE FROM paired_sets WHERE id = ?').run(String(id));
+  setSetting(d, 'legacy_seed_disabled', '1');
 }
 
 function bulkApprovePending(ids) {
@@ -1838,10 +2118,18 @@ function saveBundleCfg(cfg) {
 
 function resetDemoData() {
   const d = getDb();
-  d.exec('DELETE FROM product_skus; DELETE FROM products; DELETE FROM paired_sets; DELETE FROM models;');
+  deleteProductsCascade({
+    db: d,
+    mode: 'all',
+    purgeOrphanPairedSets: true,
+    action: '重置业务数据',
+    detailPrefix: '清空商品与搭配方案'
+  });
+  d.exec('DELETE FROM models;');
+  setSetting(d, 'legacy_seed_disabled', '1');
   seedIfEmpty(d);
   purgeLegacyPrototypeOutfitImages(d);
-  addSyncLog('重置数据', 'local', '演示业务数据', 0, 'ok', '保留管理员账号、接口凭据、AI 中转站配置与字典，已重置本地模拟商品/搭配/模特数据');
+  addSyncLog('重置数据', 'local', '演示业务数据', 0, 'ok', '保留管理员账号、接口凭据、AI 中转站配置与字典，已清空商品/搭配并重置默认女模档案');
 }
 
 function saveBundleCfgAndPublish(cfg, fromListId) {
@@ -2504,6 +2792,9 @@ module.exports = {
   queryProducts,
   setProductExtLib,
   deleteProduct,
+  deleteProductsCascade,
+  getLegacyCleanupSummary,
+  isLegacyPreHmacProductRow,
   saveDictionaries,
   getDictionaries,
   listPairedSets,
