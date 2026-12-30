@@ -1405,16 +1405,16 @@ input[type="checkbox"] {
 .bundle-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   padding: 4px 4px;
   border-radius: 6px;
   transition: background .1s;
 }
 .bundle-item:hover { background: var(--surface-subtle); }
 .bundle-item img {
-  width: 26px;
-  height: 26px;
-  border-radius: 5px;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
   object-fit: cover;
   border: 1px solid var(--border);
   flex-shrink: 0;

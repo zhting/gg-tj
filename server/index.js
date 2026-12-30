@@ -477,6 +477,134 @@ function tryStartAutoEmbeddingBackfill(actor = 'startup') {
   }
 }
 
+/* ---------- Spec §3.4: 后台异步 3 路受控并发 VLM 商品视觉建档任务 ---------- */
+const visualProfileState = {
+  job: null,
+  cancelRequested: false
+};
+
+function getVisualProfileJobSnapshot() {
+  return visualProfileState.job ? Object.assign({}, visualProfileState.job) : null;
+}
+
+function startVisualProfileJob({ limit = 20, force = false, pids = null, actor = 'admin', allowCreatePlanFallback = false } = {}) {
+  if (visualProfileState.job && visualProfileState.job.status === 'running') {
+    const err = new Error('当前已有 VLM 视觉建档任务正在后台运行，请等待完成或先停止');
+    err.status = 409;
+    throw err;
+  }
+
+  const aiConfig = db.getAiRelayConfig(true);
+  const vlmScene = aiConfig && aiConfig.scenes && (
+    (aiConfig.scenes.outfit_visual_profile && aiConfig.scenes.outfit_visual_profile.enabled && aiConfig.scenes.outfit_visual_profile)
+    || (allowCreatePlanFallback && aiConfig.scenes.create_plan && aiConfig.scenes.create_plan.enabled && aiConfig.scenes.create_plan)
+  );
+  if (!aiConfig || !aiConfig.enabled || !aiConfig.apiKey || !vlmScene) {
+    const err = new Error('VLM 视觉建档未就绪：请先在「AI 中转站」启用服务、填写 API Key 并开启「商品视觉建档 · VLM 增量打标」场景');
+    err.status = 400;
+    throw err;
+  }
+
+  const cap = Math.max(1, Math.min(100, Math.floor(Number(limit) || 20)));
+  const pending = db.listProductsPendingVisualProfile(cap, { force: Boolean(force), pids });
+  const now = db.nowIso();
+
+  visualProfileState.cancelRequested = false;
+  const job = {
+    id: `vlmprof_${Date.now().toString(36)}`,
+    status: pending.length === 0 ? 'completed' : 'running',
+    model: vlmScene.model || '',
+    force: Boolean(force),
+    concurrency: 3,
+    totalTarget: pending.length,
+    processedCount: 0,
+    liveCount: 0,
+    cachedCount: 0,
+    heuristicCount: 0,
+    failedCount: 0,
+    lastError: '',
+    actor: String(actor || 'admin'),
+    startedAt: now,
+    updatedAt: now,
+    finishedAt: pending.length === 0 ? now : ''
+  };
+  visualProfileState.job = job;
+
+  if (!pending.length) {
+    return getVisualProfileJobSnapshot();
+  }
+
+  (async () => {
+    try {
+      const res = await ai.analyzeProductsVisualProfilesBatch(aiConfig, pending, {
+        concurrency: 3,
+        force: Boolean(force),
+        allowCreatePlanFallback: Boolean(allowCreatePlanFallback),
+        shouldCancel: () => visualProfileState.cancelRequested,
+        onItemDone: ({ product, result }) => {
+          job.processedCount += 1;
+          if (result.cached) job.cachedCount += 1;
+          else if (result.ok && result.mode === 'live') {
+            job.liveCount += 1;
+            try {
+              db.saveProductVisualProfilesBatch([{
+                id: product.id,
+                visualProfile: result.visualProfile,
+                sourceImageHash: result.sourceImageHash,
+                provider: result.provider
+              }]);
+            } catch (saveErr) {
+              job.lastError = saveErr && saveErr.message ? saveErr.message : String(saveErr);
+            }
+          } else if (result.ok) {
+            job.heuristicCount += 1;
+          } else {
+            job.failedCount += 1;
+            if (result.error) job.lastError = String(result.error);
+          }
+          job.updatedAt = db.nowIso();
+        }
+      });
+
+      job.status = visualProfileState.cancelRequested ? 'cancelled' : 'completed';
+      job.finishedAt = db.nowIso();
+      job.updatedAt = job.finishedAt;
+
+      const stats = db.getProductStyleProfileStats();
+      const logStatus = job.failedCount > 0 ? (job.liveCount > 0 ? 'partial' : 'error') : 'ok';
+      const statusLabel = job.status === 'cancelled' ? '手动停止' : '完成';
+      db.addSyncLog(
+        'VLM视觉建档',
+        'live',
+        job.model || 'vlm',
+        job.liveCount,
+        logStatus,
+        `${statusLabel}（3并发增量 · ${job.actor}）：视觉建档 ${job.liveCount} 款，缓存跳过 ${job.cachedCount} 款，失败 ${job.failedCount} 款（累计 ${stats.visualProfiled}/${stats.visualEligible}）${job.lastError ? ' · ' + job.lastError : ''}`
+      );
+      if (res && res.liveCount > 0) {
+        tryStartAutoEmbeddingBackfill('visual-profile');
+      }
+    } catch (err) {
+      job.status = 'error';
+      job.lastError = (err && err.message) || String(err);
+      job.finishedAt = db.nowIso();
+      job.updatedAt = job.finishedAt;
+      db.addSyncLog('VLM视觉建档', 'live', job.model || 'vlm', job.liveCount, 'error', job.lastError);
+    }
+  })();
+
+  return getVisualProfileJobSnapshot();
+}
+
+function cancelVisualProfileJob() {
+  if (!visualProfileState.job) return null;
+  if (visualProfileState.job.status === 'running') {
+    visualProfileState.cancelRequested = true;
+    visualProfileState.job.updatedAt = db.nowIso();
+  }
+  return getVisualProfileJobSnapshot();
+}
+
 function toPublicShopProduct(p) {
   if (!p) return null;
   const publicSkus = (p.productSkus || []).map((s) => ({
@@ -616,6 +744,7 @@ function buildBootstrapPayload(adminSession) {
     woniugouSamples: sampleCatalog,
     woniugouSyncJob: getSyncJobSnapshot(),
     embeddingJob: getEmbeddingJobSnapshot(),
+    visualProfileJob: getVisualProfileJobSnapshot(),
     dictionaries: dictWrap.dictionaries,
     dictSyncedAt: dictWrap.syncedAt,
     products,
@@ -1348,10 +1477,13 @@ async function handleApi(req, res, urlObj) {
       if (!mainProduct) return sendJson(res, 404, { ok: false, error: '未找到主商品' });
 
       const scope = body.scope === 'extended' ? 'extended' : (body.scope === 'list' ? 'list' : 'all');
+      const strategy = ai.normalizeStrategy(body.strategy);
+      const mode = ['hero', 'scope', 'manual', 'catalog'].includes(String(body.mode || '')) ? String(body.mode) : 'hero';
       const setSize = Math.max(2, Math.min(5, Math.floor(Number(body.setSize) || 3)));
       const aiConfig = db.getAiRelayConfig(true);
       const profileStats = db.getProductStyleProfileStats();
       const hasAnyEmbeddings = profileStats.embedded > 0;
+      const disabledKeys = db.getDisabledCanonicalKeys();
 
       // Full-pool SQL scan (zero 120/40 truncation; supports 17k+ catalog in milliseconds)
       const poolQuery = db.queryMatchingCandidates({
@@ -1376,6 +1508,12 @@ async function handleApi(req, res, urlObj) {
         models,
         bundleCfg,
         style: String(body.style || 'commute'),
+        strategy,
+        attributeFilter: (body.attributeFilter && typeof body.attributeFilter === 'object') ? body.attributeFilter : null,
+        stylePreference: String(body.stylePreference || '').trim().slice(0, 24),
+        disabledKeys,
+        mode,
+        count: body.count != null ? Number(body.count) : 3,
         rate: Number(body.rate) || (bundleCfg && bundleCfg.bundle && Number(bundleCfg.bundle.rate)) || 0.8,
         setSize,
         scope: poolQuery.effectiveScope,
@@ -1389,13 +1527,17 @@ async function handleApi(req, res, urlObj) {
       const statSummary = result.recallStats
         ? `全池 ${result.recallStats.scannedCount} 款 → 分槽召回 ${result.recallStats.recalledCount} 款 → 生成 ${(result.plans || []).length} 套`
         : `生成 ${(result.plans || []).length} 套方案`;
-      db.addSyncLog('AI推荐套装方案', result.mode, `#${mainProduct.id}`, (result.plans || []).length, 'ok', result.notice || `${result.model || 'rule'}${result.visionUsed ? '+视觉' : ''}${embBadge} · ${statSummary}`);
+      db.addSyncLog('AI推荐套装方案', result.mode, `#${mainProduct.id} (${strategy})`, (result.plans || []).length, 'ok', result.notice || `${result.model || 'rule'}${result.visionUsed ? '+视觉' : ''}${embBadge} · ${statSummary}`);
       return sendJson(res, 200, result);
     }
 
     if (method === 'POST' && pathname === '/api/ai/batch-pair') {
       const body = await readBody(req);
       const scope = body.scope === 'all' ? 'all' : (body.scope === 'extended' ? 'extended' : 'list');
+      const strategy = ai.normalizeStrategy(body.strategy);
+      const mode = ['hero', 'scope', 'manual', 'catalog'].includes(String(body.mode || ''))
+        ? String(body.mode)
+        : (scope === 'all' ? 'catalog' : 'scope');
       const setSize = Math.max(2, Math.min(5, Math.floor(Number(body.setSize) || 3)));
       const rawTargetIds = Array.isArray(body.productIds)
         ? body.productIds.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 40)
@@ -1412,8 +1554,8 @@ async function handleApi(req, res, urlObj) {
         : (body.countPerProduct != null ? targets.length * Math.max(1, Number(body.countPerProduct)) : 3);
       const totalCount = Math.max(1, Math.min(30, Math.floor(rawTotal || 3)));
 
-      if (scope === 'list' && rawListPids.length > 0 && rawListPids.length < setSize) {
-        return sendJson(res, 400, { ok: false, error: `「当前列表商品」仅 ${rawListPids.length} 款，不足以组成 ${setSize} 件套，请放宽筛选、调小件数或切换为「扩展搭配库 / 全库候选」` });
+      if (scope === 'list' && rawListPids.length > 0 && rawListPids.length < 2) {
+        return sendJson(res, 400, { ok: false, error: `「当前列表商品」仅 ${rawListPids.length} 款，不足以组成搭配套装，请放宽筛选或切换为「扩展搭配库 / 全库候选」` });
       }
 
       const hasAnyEmbeddings = db.getProductStyleProfileStats().embedded > 0;
@@ -1426,6 +1568,7 @@ async function handleApi(req, res, urlObj) {
         includeEmbedding: hasAnyEmbeddings
       });
       const coPairCounts = db.getCoPairBoostMap(0);
+      const usageMap = db.getActivePairedUsageMap({ genMode: mode });
       const models = db.listModels();
       const bundleCfg = db.getBundleCfg();
       const aiConfig = db.getAiRelayConfig(true);
@@ -1446,11 +1589,27 @@ async function handleApi(req, res, urlObj) {
         imageMode: body.imageMode || 'both',
         totalCount,
         setSize,
+        strategy,
+        mode,
+        heroPid: body.heroPid ? Number(body.heroPid) : null,
+        attributeFilter: (body.attributeFilter && typeof body.attributeFilter === 'object') ? body.attributeFilter : null,
+        stylePreference: String(body.stylePreference || '').trim().slice(0, 24),
+        disabledKeys: usageMap.disabledKeys,
+        existingKeys: usageMap.existingKeys,
+        initialItemUsed: usageMap.itemUsed,
         nextCodeFn: () => `DP-${baseNum + seqOffset++}`
       });
 
-      for (const rec of result.created) {
-        db.upsertPairedSet(rec);
+      const batchId = `batch_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
+      const batchUsedKeys = new Set();
+      const savedCreated = [];
+      for (let i = 0; i < result.created.length; i++) {
+        const saved = db.savePairedSetWithBatchDisambiguation(result.created[i], {
+          batchId,
+          batchIndex: i,
+          usedKeys: batchUsedKeys
+        });
+        savedCreated.push(saved);
       }
       const scopeLogLbl = scope === 'all' ? '全库候选池' : (scope === 'extended' ? '扩展搭配库' : '当前列表');
       const batchEmbTag = result.embeddingUsed
@@ -1459,19 +1618,118 @@ async function handleApi(req, res, urlObj) {
       db.addSyncLog(
         '批量生成搭配',
         result.mode,
-        `${scopeLogLbl} · ${setSize}件套`,
-        result.created.length,
+        `${scopeLogLbl} · ${result.setSize || setSize}件套 · ${strategy}`,
+        savedCreated.length,
         result.warnings.length ? 'partial' : 'ok',
-        result.notice || (result.warnings.length ? result.warnings.slice(0, 2).join('；') : `从${scopeLogLbl}（${poolQuery.totalScanned} 款${batchEmbTag}）分槽海选并写入 ${result.created.length} 套 ${setSize} 件套（目标 ${totalCount} 套）`)
+        result.notice || (result.warnings.length ? result.warnings.slice(0, 2).join('；') : `从${scopeLogLbl}（${poolQuery.totalScanned} 款${batchEmbTag}）分槽海选并写入 ${savedCreated.length} 套（目标 ${totalCount} 套，批次 ${batchId.slice(-8)}）`)
       );
       return sendJson(res, 200, {
         ...result,
+        batchId,
+        created: savedCreated,
         pairedSets: db.listPairedSets()
       });
     }
 
+    if (method === 'POST' && pathname === '/api/ai/rename-outfit') {
+      const body = await readBody(req);
+      const pairedSets = db.listPairedSets();
+      const existingRec = body.pairId ? pairedSets.find((r) => r.id === String(body.pairId)) : null;
+      const mainPid = Number(body.mainPid || (existingRec && existingRec.mainPid));
+      const matchPids = Array.isArray(body.matchPids)
+        ? body.matchPids.map(Number).filter(Boolean)
+        : (existingRec && Array.isArray(existingRec.matchPids) ? existingRec.matchPids.map(Number).filter(Boolean) : []);
+      const allIds = [mainPid].concat(matchPids).filter((n) => Number.isInteger(n) && n > 0);
+      if (!allIds.length) return sendJson(res, 400, { ok: false, error: '请提供有效的搭配套装或商品 ID' });
+
+      const loaded = db.getProductsByIds(allIds, { light: true });
+      const byId = new Map(loaded.map((p) => [Number(p.id), p]));
+      const items = allIds.map((id) => byId.get(id)).filter(Boolean);
+      const mainColor = body.mainColor || (existingRec && existingRec.mainColor) || null;
+      const matchColors = body.matchColors || (existingRec && existingRec.matchColors) || {};
+      const colorMap = Object.assign({}, matchColors);
+      if (mainPid && mainColor) colorMap[mainPid] = mainColor;
+
+      const aiConfig = db.getAiRelayConfig(true);
+      const allowMale = ai.hasEnabledMaleModel(db.listModels());
+      const outfitInput = {
+        name: body.name != null ? String(body.name) : ((existingRec && existingRec.name) || ''),
+        styleLabel: body.styleLabel != null ? String(body.styleLabel) : ((existingRec && existingRec.styleLabel) || ''),
+        sceneTag: body.sceneTag != null ? String(body.sceneTag) : ((existingRec && existingRec.sceneTag) || '')
+      };
+      const renRes = await ai.renameOutfitAsSet({
+        aiConfig,
+        outfit: outfitInput,
+        items,
+        colorMap,
+        allowMale
+      });
+
+      let updatedRec = existingRec;
+      if (existingRec && body.persist !== false && renRes.ok && renRes.name) {
+        if (adminSession.role === 'viewer') {
+          return sendJson(res, 403, { ok: false, error: '只读账号无权保存套装改名' });
+        }
+        updatedRec = Object.assign({}, existingRec, {
+          name: renRes.name,
+          updatedAt: db.nowShort()
+        });
+        db.upsertPairedSet(updatedRec);
+      }
+      db.addSyncLog('套装化重命名', renRes.mode, existingRec ? existingRec.code : `#${mainPid}`, 1, 'ok', `${renRes.prevTitle || '原名'} → ${renRes.name}`);
+      return sendJson(res, 200, {
+        ...renRes,
+        record: updatedRec,
+        pairedSets: existingRec && body.persist !== false ? db.listPairedSets() : undefined
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/ai/visual-profiles/start') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权启动 VLM 视觉建档任务' });
+      }
+      const body = await readBody(req);
+      const job = startVisualProfileJob({
+        limit: body && body.limit ? Number(body.limit) : 20,
+        force: Boolean(body && body.force),
+        pids: Array.isArray(body && body.pids) ? body.pids : null,
+        allowCreatePlanFallback: Boolean(body && body.allowCreatePlanFallback),
+        actor: adminSession.username
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        job,
+        stats: db.getProductStyleProfileStats()
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/ai/visual-profiles/status') {
+      return sendJson(res, 200, {
+        ok: true,
+        job: getVisualProfileJobSnapshot(),
+        stats: db.getProductStyleProfileStats()
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/ai/visual-profiles/cancel') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权停止 VLM 视觉建档任务' });
+      }
+      const job = cancelVisualProfileJob();
+      return sendJson(res, 200, {
+        ok: true,
+        job,
+        stats: db.getProductStyleProfileStats()
+      });
+    }
+
     if (method === 'GET' && pathname === '/api/products/profile-stats') {
-      return sendJson(res, 200, { ok: true, stats: db.getProductStyleProfileStats(), job: getEmbeddingJobSnapshot() });
+      return sendJson(res, 200, {
+        ok: true,
+        stats: db.getProductStyleProfileStats(),
+        job: getEmbeddingJobSnapshot(),
+        visualJob: getVisualProfileJobSnapshot()
+      });
     }
 
     if (method === 'POST' && pathname === '/api/products/rebuild-profiles') {
@@ -1993,6 +2251,10 @@ async function handleApi(req, res, urlObj) {
     }
     if (method === 'POST' && pathname === '/api/paired-sets') {
       const body = await readBody(req);
+      if (body && body.strictUnique) {
+        const saved = db.savePairedSetWithBatchDisambiguation(body, { strictUnique: true });
+        return sendJson(res, 200, { ok: true, id: saved.id, canonicalKey: saved.canonicalKey });
+      }
       db.upsertPairedSet(body);
       return sendJson(res, 200, { ok: true, id: body.id });
     }

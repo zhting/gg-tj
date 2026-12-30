@@ -1376,11 +1376,13 @@
   function wearSlotCompatSimple(mainSlot, candSlot) {
     if (!mainSlot || !candSlot || mainSlot === 'other' || candSlot === 'other') return true;
     if (candSlot === 'non_wearable') return false;
-    if (mainSlot === 'onepiece' && (candSlot === 'onepiece' || candSlot === 'bottom')) return false;
-    if (mainSlot === 'bottom' && (candSlot === 'bottom' || candSlot === 'onepiece')) return false;
+    if (mainSlot === 'onepiece' && (candSlot === 'onepiece' || candSlot === 'bottom' || candSlot === 'top_mid' || candSlot === 'top_inner')) return false;
+    if ((mainSlot === 'bottom' || mainSlot === 'top_mid' || mainSlot === 'top_inner') && candSlot === 'onepiece') return false;
+    if (mainSlot === 'bottom' && candSlot === 'bottom') return false;
     if (mainSlot === 'shoes' && candSlot === 'shoes') return false;
     if (mainSlot === 'bag' && candSlot === 'bag') return false;
     if (mainSlot === 'outerwear' && candSlot === 'outerwear') return false;
+    if (mainSlot === 'top_mid' && candSlot === 'top_mid') return false;
     if (mainSlot === 'top_inner' && candSlot === 'top_inner') return false;
     return true;
   }
@@ -1423,10 +1425,10 @@
     var shoePool = poolForCat('運動鞋');
     var bagPool = poolForCat('包袋');
 
-    var apparelSlotName = mainSlot === 'top_inner' ? '下裝/外套'
+    var apparelSlotName = (mainSlot === 'top_inner' || mainSlot === 'top_mid') ? '下裝/外套'
       : (mainSlot === 'bottom' ? '上衣/外套'
       : (mainSlot === 'onepiece' ? '外套/開衫'
-      : (mainCat === '服裝' ? '外套/上裝' : '服裝')));
+      : (mainCat === '服裝' ? '下裝/內搭' : '服裝')));
     var slotApparel = apparelPool.length ? { name: apparelSlotName, cat: '服裝', pool: apparelPool } : null;
     var slotShoe = shoePool.length ? { name: '運動鞋', cat: '運動鞋', pool: shoePool } : null;
     var slotBag = bagPool.length ? { name: '包袋', cat: '包袋', pool: bagPool } : null;

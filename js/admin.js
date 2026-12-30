@@ -820,6 +820,7 @@
       scenes: {
         batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '全池分槽海选后由大模型精选组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
         create_plan: { label: '新建套装 · AI 推荐方案', desc: '从全候选池分槽召回 Top 候选后由大模型精排（支持视觉看图重排）', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+        outfit_visual_profile: { label: '商品视觉建档 · VLM 增量打标（可选）', desc: '使用视觉大模型识别层级、主色、色温、版型、厚薄与面料（按图哈希缓存去重）', type: 'chat', model: 'gpt-4o-mini', temperature: 0.2, enabled: false },
         model_persona: { label: '模特管理 · AI 生成模特档案', desc: '按受众地区/年龄/职业/兴趣生成模特人设文案', type: 'chat', model: 'gpt-4o-mini', temperature: 0.8, enabled: true },
         outfit_embedding: { label: '全池召回 · 互补向量检索（可选）', desc: '开启后将商品与槽位互补需求向量化，用于万级商品池语义召回', type: 'embedding', model: 'text-embedding-3-small', temperature: null, enabled: false },
         img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '上传商品真实主图/色图作为参考图，合成为高一致性的平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
@@ -834,6 +835,7 @@
     aiCustomModelFields: {},
     aiDraftApiKey: '',
     regenPairImgId: null,
+    renamingPairId: null,
     regenComboLoading: false,
     dictionaries: { organizes: [], category_tree: [], scopes: [], dpa_groups: [], purchase_groups: [] },
     dictSyncedAt: '',
@@ -853,14 +855,17 @@
     analytics: null,
     styleProfileStats: null,
     embJob: null,
+    visualJob: null,
     profileRebuilding: false,
     dbPath: 'data/ggtj.db',
     modelFilter: { kw: '', region: 'all', gender: 'all', ageGroup: 'all', occupation: 'all', heightRange: 'all', bodyType: 'all', interest: 'all', style: 'all' },
     modelFiltersExpanded: false,
     todoAiScope: 'all', // 'all' | 'list' | 'extended'
+    todoAiStrategy: 'balanced', // 'balanced' | 'threePiece' | 'spotOnly' | 'clearanceBoost'
     todoAiImageMode: 'both', // 'both' | 'flatlay' | 'model'
     todoAiSetSize: 3, // 2 | 3 | 4 | 5 pieces per outfit
     todoAiCount: 3, // 1..30 total best-matching sets across selected scope
+    todoStylePref: '',
     todoBatchLoading: false,
     todoBatchProgress: null,
     sidebarCollapsed: (function () {
@@ -883,6 +888,10 @@
     ai: {
       mainPid: 250151,
       style: 'commute', // commute | street | outdoor | margin
+      strategy: 'balanced', // balanced | threePiece | spotOnly | clearanceBoost
+      stylePreference: '',
+      attrFilter: { season: '', colorTone: '', minPrice: '', maxPrice: '' },
+      filterOpen: false,
       scope: 'all', // all | extended
       setSize: 3, // 2 | 3 | 4 | 5
       useVision: false,
@@ -948,6 +957,10 @@
     if (boot.embeddingJob) {
       ST.embJob = boot.embeddingJob;
       if (ST.embJob.status === 'running') startEmbJobPolling();
+    }
+    if (boot.visualProfileJob) {
+      ST.visualJob = boot.visualProfileJob;
+      if (ST.visualJob.status === 'running') startVisualJobPolling();
     }
 
     if (HAS_API && Array.isArray(boot.woniugouSamples)) {
@@ -1386,6 +1399,50 @@
       render();
     }).catch(function (err) {
       apiFailToast('启动向量补建', err);
+    });
+  }
+
+  /* ---------- 后台 VLM 视觉建档（3 并发增量）轮询与控制 ---------- */
+  var visualJobPollTimer = null;
+  function stopVisualJobPolling() {
+    if (visualJobPollTimer) { clearInterval(visualJobPollTimer); visualJobPollTimer = null; }
+  }
+  function startVisualJobPolling() {
+    stopVisualJobPolling();
+    if (!HAS_API) return;
+    visualJobPollTimer = setInterval(function () {
+      API.getVisualProfilesStatus().then(function (res) {
+        if (!res) return;
+        if (res.stats) ST.styleProfileStats = res.stats;
+        var prevStatus = ST.visualJob && ST.visualJob.status;
+        ST.visualJob = res.job || null;
+        if (!ST.visualJob || ST.visualJob.status !== 'running') {
+          stopVisualJobPolling();
+          if (prevStatus === 'running' && ST.visualJob) {
+            var vj = ST.visualJob;
+            toast(vj.status === 'completed'
+              ? ('VLM 视觉建档完成：新增 ' + money(vj.liveCount) + ' 款，缓存跳过 ' + money(vj.cachedCount) + ' 款')
+              : ('VLM 视觉建档已结束（' + vj.status + '）：完成 ' + money(vj.liveCount) + ' 款'));
+          }
+        }
+        if (ST.nav === 'system') render();
+      }).catch(function () {});
+    }, 1800);
+  }
+  function triggerVisualProfileJob(opts) {
+    if (!HAS_API) { toast('离线模式不支持 VLM 视觉建档'); return; }
+    API.startVisualProfiles(opts || { limit: 20 }).then(function (res) {
+      if (res && res.stats) ST.styleProfileStats = res.stats;
+      if (res && res.job) ST.visualJob = res.job;
+      if (ST.visualJob && ST.visualJob.status === 'running') {
+        startVisualJobPolling();
+        toast('已启动后台 VLM 视觉建档（3 并发增量，本次 ' + money(ST.visualJob.totalTarget) + ' 款）');
+      } else {
+        toast('待视觉建档商品已全部完成缓存');
+      }
+      render();
+    }).catch(function (err) {
+      apiFailToast('启动 VLM 视觉建档', err);
     });
   }
 
@@ -2149,12 +2206,29 @@
     });
   }
 
+  function buildAiAttributeFilterPayload() {
+    var af = ST.ai.attrFilter || {};
+    var out = {};
+    if (af.season) out.seasons = [af.season];
+    if (af.colorTone) out.colorTones = [af.colorTone];
+    if (af.minPrice !== '' && af.minPrice != null && Number(af.minPrice) > 0) out.minPrice = Number(af.minPrice);
+    if (af.maxPrice !== '' && af.maxPrice != null && Number(af.maxPrice) > 0) out.maxPrice = Number(af.maxPrice);
+    return Object.keys(out).length ? out : null;
+  }
+
   function aiPlansCacheKey() {
     var mc = ST.previewMainColor || defaultColorOf(ST.ai.mainPid);
+    var af = ST.ai.attrFilter || {};
     return [
       ST.ai.mainPid,
       mc ? mc.id : '',
       ST.ai.style,
+      ST.ai.strategy || 'balanced',
+      ST.ai.stylePreference || '',
+      af.season || '',
+      af.colorTone || '',
+      af.minPrice || '',
+      af.maxPrice || '',
       ST.ai.scope || 'all',
       ST.ai.setSize || 3,
       ST.ai.useVision ? 1 : 0,
@@ -2187,6 +2261,9 @@
       mainPid: ST.ai.mainPid,
       mainColor: mc,
       style: ST.ai.style,
+      strategy: ST.ai.strategy || 'balanced',
+      stylePreference: String(ST.ai.stylePreference || '').trim(),
+      attributeFilter: buildAiAttributeFilterPayload(),
       scope: ST.ai.scope || 'all',
       setSize: Math.max(2, Math.min(5, Number(ST.ai.setSize) || 3)),
       useVision: Boolean(ST.ai.useVision),
@@ -2435,14 +2512,63 @@
             '</div>' +
           '</div>' +
 
+          '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">' +
+            '<div class="field" style="flex:1;min-width:220px"><label>业务搭配策略</label>' +
+              '<div class="seg-group">' +
+                [
+                  { id: 'balanced', lbl: '均衡推荐' },
+                  { id: 'threePiece', lbl: '三件叠穿' },
+                  { id: 'spotOnly', lbl: '全现货秒发' },
+                  { id: 'clearanceBoost', lbl: '清仓提效' }
+                ].map(function (stItem) {
+                  var curSt = ST.ai.strategy || 'balanced';
+                  return '<button type="button" class="seg-btn' + (curSt === stItem.id ? ' on' : '') + '" style="padding:0 9px" data-act="ai-strategy" data-v="' + stItem.id + '">' + stItem.lbl + '</button>';
+                }).join('') +
+              '</div>' +
+            '</div>' +
+            '<div class="field" style="min-width:165px"><label>偏好风格词（可选）</label>' +
+              '<input class="inp" id="ai_style_pref" style="height:30px;font-size:12px" placeholder="如：法式温柔 / 老钱松弛" value="' + esc(ST.ai.stylePreference || '') + '">' +
+            '</div>' +
+          '</div>' +
+
           '<div class="field"><label>搭配风格</label>' +
             '<div class="style-pills">' +
               AI_STYLES.map(function (s) {
                 return '<button type="button" class="style-pill' + (ST.ai.style === s.id ? ' on' : '') + '" data-act="ai-style" data-v="' + s.id + '">' + s.label + '</button>';
               }).join('') +
+              '<button type="button" class="btn btn-ghost btn-xs" style="margin-left:auto" data-act="ai-toggle-attr">' + (ST.ai.filterOpen ? '收起进阶筛选 ▲' : '进阶属性筛选 ▼') + (buildAiAttributeFilterPayload() ? ' · 已生效' : '') + '</button>' +
             '</div>' +
             '<div class="hint">' + AI_STYLES.filter(function (s) { return s.id === ST.ai.style; })[0].desc + '</div>' +
           '</div>' +
+
+          (ST.ai.filterOpen
+            ? (function () {
+                var af = ST.ai.attrFilter || {};
+                return '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border);display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;align-items:end">' +
+                  '<div class="field"><label style="font-size:11px">季节</label>' +
+                    '<select class="sel" id="ai_af_season" style="height:30px;font-size:12px">' +
+                      '<option value="">不限季节</option>' +
+                      ['春秋', '夏季', '冬季', '四季'].map(function (s) { return '<option value="' + s + '"' + (af.season === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') +
+                    '</select>' +
+                  '</div>' +
+                  '<div class="field"><label style="font-size:11px">色调</label>' +
+                    '<select class="sel" id="ai_af_tone" style="height:30px;font-size:12px">' +
+                      '<option value="">不限色调</option>' +
+                      '<option value="warm"' + (af.colorTone === 'warm' ? ' selected' : '') + '>暖色系 (warm)</option>' +
+                      '<option value="cool"' + (af.colorTone === 'cool' ? ' selected' : '') + '>冷色系 (cool)</option>' +
+                      '<option value="neutral"' + (af.colorTone === 'neutral' ? ' selected' : '') + '>中性百搭 (neutral)</option>' +
+                    '</select>' +
+                  '</div>' +
+                  '<div class="field"><label style="font-size:11px">最低价 (NT$)</label>' +
+                    '<input class="inp" type="number" id="ai_af_minp" style="height:30px;font-size:12px" placeholder="不限" value="' + esc(af.minPrice || '') + '">' +
+                  '</div>' +
+                  '<div class="field"><label style="font-size:11px">最高价 (NT$)</label>' +
+                    '<input class="inp" type="number" id="ai_af_maxp" style="height:30px;font-size:12px" placeholder="不限" value="' + esc(af.maxPrice || '') + '">' +
+                  '</div>' +
+                  '<div><button type="button" class="btn btn-ghost btn-xs" data-act="ai-attr-clear">清空筛选</button></div>' +
+                '</div>';
+              })()
+            : '') +
 
           '<div class="ai-bar">' +
             '<div class="ai-checks">' +
@@ -2476,6 +2602,13 @@
                 var items = [{ role: '主品 · ' + (pl.mainRole || '核心'), pid: pl.mainPid, color: pl.mainColor, isMain: true }]
                   .concat(matchList.map(function (m) { return { role: m.role || '搭配', pid: m.pid, color: m.color, isMain: false }; }));
                 var coverImg = pl.lookUrl || (pl.mainColor && pl.mainColor.image) || (PM[pl.mainPid] ? prodImg(PM[pl.mainPid]) : '');
+                var paletteHtml = (pl.topColor || pl.bottomColor)
+                  ? '<span style="display:inline-flex;align-items:center;gap:3px;vertical-align:middle" title="套装配色色板">' +
+                      [pl.topColor, pl.innerColor, pl.bottomColor].filter(Boolean).map(function (hx) {
+                        return '<i style="display:inline-block;width:10px;height:10px;border-radius:50%;border:1px solid rgba(15,23,42,.18);background:' + esc(hx) + '"></i>';
+                      }).join('') +
+                    '</span>'
+                  : '';
                 return '<div class="ai-plan' + (isApplied ? ' applied' : '') + '">' +
                   '<div class="ai-plan-look" data-act="zoom-look" data-url="' + esc(coverImg) + '" data-key="' + esc(pl.lookKey) + '">' +
                     (coverImg ? '<img src="' + esc(coverImg) + '" alt="搭配预览">' : '<div class="pv-look-empty">' + ico('sparkles', 'sm') + '</div>') +
@@ -2485,6 +2618,9 @@
                     '<div class="ai-plan-title">' +
                       (idx === 0 ? '<span class="tag tag-purple">首推</span>' : '<span class="tag tag-gray">#' + (idx + 1) + '</span>') +
                       '<span>' + esc(pl.name) + '</span>' +
+                      paletteHtml +
+                      (pl.sceneTag ? '<span class="tag tag-gray">' + esc(pl.sceneTag) + '</span>' : '') +
+                      (pl.stockSummary ? '<span class="tag ' + (pl.allSpot ? 'tag-green' : 'tag-gray') + '">' + esc(pl.stockSummary) + '</span>' : '') +
                       (pl.recipeLabel ? '<span class="tag tag-blue">' + esc(pl.recipeLabel) + '</span>' : '') +
                       (isApplied ? '<span class="dot-status is-ok"><i></i>已采用</span>' : '') +
                     '</div>' +
@@ -2828,6 +2964,9 @@
             var regenBtnHtml = '<button class="btn btn-subtle btn-icon sm" data-act="regen-pair-img" data-id="' + esc(r.id) + '"' +
               (ST.regenPairImgId === r.id ? ' disabled' : '') +
               ' title="上传套装商品实拍图作为参考图重新生成搭配图">' + ico('sparkles', 'sm') + '</button>';
+            var renameBtnHtml = '<button class="btn btn-subtle btn-xs" data-act="rename-outfit-set" data-id="' + esc(r.id) + '"' +
+              (ST.renamingPairId === r.id ? ' disabled' : '') +
+              ' title="一键生成消费者友好的精品套装名">' + (ST.renamingPairId === r.id ? '命名中…' : 'AI重命名') + '</button>';
 
             return '<div class="bundle-card' + (!isPending && !r.enabled ? ' is-off' : '') + (isSel ? ' is-selected' : '') + '">' +
               '<div class="bundle-media' + (hasFlatlay && hasModel ? ' is-dual' : '') + '">' +
@@ -2841,6 +2980,7 @@
                     outfitGenderTagHtml(r.mainPid, r.matchPids) +
                     statusDot +
                     '<span class="tag ' + (r.source === 'ai' ? 'tag-purple' : 'tag-gray') + '">' + (r.source === 'ai' ? 'AI' : '手工') + '</span>' +
+                    (r.sceneTag ? '<span class="tag tag-gray">' + esc(r.sceneTag) + '</span>' : '') +
                   '</div>' +
                   (!isPending
                     ? '<label class="switch" title="切换启用状态"><input type="checkbox"' + (r.enabled ? ' checked' : '') + ' data-pair-toggle="' + esc(r.id) + '"><span class="track"></span></label>'
@@ -2886,6 +3026,7 @@
                   '<div class="pg-ops">' +
                     (isPending
                       ? '<button class="btn btn-primary btn-xs" data-act="approve-pair" data-id="' + esc(r.id) + '">' + ico('check', 'sm') + ' 通过</button>' +
+                        renameBtnHtml +
                         regenBtnHtml +
                         '<button class="btn btn-subtle btn-icon sm" data-act="quick-edit-pair" data-id="' + esc(r.id) + '" title="快捷编辑">' + ico('sliders', 'sm') + '</button>' +
                         '<button class="btn btn-subtle btn-icon sm" data-act="edit-pair" data-id="' + esc(r.id) + '" title="完整编辑器">' + ico('edit', 'sm') + '</button>' +
@@ -2893,6 +3034,7 @@
                       : (r.isLive
                           ? '<button class="btn btn-ghost btn-xs" data-act="publish-pair" data-id="' + esc(r.id) + '">重同步</button>'
                           : '<button class="btn btn-brand btn-xs" data-act="publish-pair" data-id="' + esc(r.id) + '">发布前台</button>') +
+                        renameBtnHtml +
                         regenBtnHtml +
                         '<button class="btn btn-subtle btn-icon sm" data-act="quick-edit-pair" data-id="' + esc(r.id) + '" title="快捷编辑名称/折扣">' + ico('sliders', 'sm') + '</button>' +
                         '<button class="btn btn-subtle btn-icon sm" data-act="edit-pair" data-id="' + esc(r.id) + '" title="完整编辑器">' + ico('edit', 'sm') + '</button>' +
@@ -3266,6 +3408,19 @@
             '<button type="button" class="seg-btn' + (scope === 'all' ? ' on' : '') + '" data-act="todo-scope" data-v="all">全库候选 (' + money(localProductTotalCount()) + ')</button>' +
             '<button type="button" class="seg-btn' + (scope === 'extended' ? ' on' : '') + '" data-act="todo-scope" data-v="extended">扩展库 (' + money(extLibTotalCount()) + ')</button>' +
             '<button type="button" class="seg-btn' + (scope === 'list' ? ' on' : '') + '" data-act="todo-scope" data-v="list">当前列表</button>' +
+          '</div>' +
+          '<span class="strip-div"></span>' +
+          '<span class="strip-lbl">策略</span>' +
+          '<div class="seg-group" title="搭配业务策略：均衡推荐 / 三件叠穿 / 全现货秒发 / 清仓提效">' +
+            [
+              { id: 'balanced', lbl: '均衡' },
+              { id: 'threePiece', lbl: '三件叠穿' },
+              { id: 'spotOnly', lbl: '全现货' },
+              { id: 'clearanceBoost', lbl: '清仓' }
+            ].map(function (stItem) {
+              var curTodoSt = ST.todoAiStrategy || 'balanced';
+              return '<button type="button" class="seg-btn' + (curTodoSt === stItem.id ? ' on' : '') + '" style="padding:0 8px" data-act="todo-strategy" data-v="' + stItem.id + '">' + stItem.lbl + '</button>';
+            }).join('') +
           '</div>' +
           '<span class="strip-div"></span>' +
           '<span class="strip-lbl">规格</span>' +
@@ -4501,22 +4656,60 @@
         '</div>';
     }
 
+    var visualProfiled = Number(st.visualProfiled) || 0;
+    var visualEligible = st.visualEligible != null ? Number(st.visualEligible) : wearableTotal;
+    var visualJob = ST.visualJob || null;
+    var isVlmRunning = Boolean(visualJob && visualJob.status === 'running');
+    var vlmScene = (cfg && cfg.scenes && cfg.scenes.outfit_visual_profile) || {};
+    var liveVlmReady = Boolean(cfg && cfg.mode === 'live' && vlmScene.enabled && vlmScene.model);
+
+    var vlmBarHtml = '';
+    if (visualJob) {
+      var vTotal = Math.max(1, Number(visualJob.totalTarget) || 0);
+      var vProc = Math.min(vTotal, Number(visualJob.processedCount) || 0);
+      var vPct = visualJob.status === 'completed' ? 100 : Math.min(99, Math.round((vProc / vTotal) * 100));
+      var vLbl = visualJob.status === 'running' ? '正在执行 VLM 视觉建档（3并发增量）…'
+        : (visualJob.status === 'completed' ? '最近一次 VLM 视觉建档已完成'
+          : (visualJob.status === 'cancelled' ? 'VLM 建档已停止' : 'VLM 建档中止'));
+      vlmBarHtml =
+        '<div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border)">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;font-weight:600;color:var(--ink)">' +
+              '<span>' + vLbl + '</span>' +
+              (visualJob.model ? '<span class="tag tag-purple">' + esc(visualJob.model) + '</span>' : '') +
+            '</div>' +
+            '<div style="display:flex;align-items:center;gap:8px">' +
+              '<span class="tnum" style="font-size:12px;color:var(--ink-2)">' + money(vProc) + ' / ' + money(visualJob.totalTarget || 0) + '（新增 ' + money(visualJob.liveCount || 0) + ' · 缓存 ' + money(visualJob.cachedCount || 0) + '）</span>' +
+              (isVlmRunning ? '<button type="button" class="btn btn-danger btn-xs" data-act="vlm-profile-cancel">停止</button>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div style="height:6px;border-radius:99px;background:var(--border);overflow:hidden">' +
+            '<div style="height:100%;width:' + vPct + '%;background:' + (visualJob.status === 'error' ? 'var(--danger)' : '#db2777') + ';transition:width .25s ease"></div>' +
+          '</div>' +
+          (visualJob.lastError ? '<div style="margin-top:6px;font-size:11px;color:var(--danger)">' + esc(visualJob.lastError) + '</div>' : '') +
+        '</div>';
+    }
+
     return '<div class="ai-cfg-card">' +
       '<div class="ai-cfg-hd">' +
         '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
-          '<h3>全池穿搭画像与向量检索索引</h3>' +
+          '<h3>全池穿搭画像、VLM 视觉建档与向量索引</h3>' +
           statusDot +
         '</div>' +
         '<button type="button" class="btn btn-ghost btn-xs" data-act="emb-index-refresh">刷新统计</button>' +
       '</div>' +
       '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-top:8px">' +
         '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border)">' +
-          '<div style="font-size:11px;color:var(--ink-3)">穿搭画像覆盖（部位/季节/风格）</div>' +
+          '<div style="font-size:11px;color:var(--ink-3)">穿搭画像覆盖（层级/色值/厚薄/版型）</div>' +
           '<div class="tnum" style="font-size:18px;font-weight:700;color:var(--ink);margin-top:2px">' + money(profiled) + ' <span style="font-size:12px;font-weight:400;color:var(--ink-3)">/ ' + money(total) + '</span></div>' +
         '</div>' +
         '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border)">' +
           '<div style="font-size:11px;color:var(--ink-3)">穿戴商品向量覆盖</div>' +
           '<div class="tnum" style="font-size:18px;font-weight:700;color:var(--ink);margin-top:2px">' + money(embeddedWearable) + ' <span style="font-size:12px;font-weight:400;color:var(--ink-3)">/ ' + money(wearableTotal) + ' (' + covPct + '%)</span></div>' +
+        '</div>' +
+        '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border)">' +
+          '<div style="font-size:11px;color:var(--ink-3)">VLM 视觉建档缓存（哈希去重）</div>' +
+          '<div class="tnum" style="font-size:18px;font-weight:700;color:var(--ink);margin-top:2px">' + money(visualProfiled) + ' <span style="font-size:12px;font-weight:400;color:var(--ink-3)">/ ' + money(visualEligible) + '</span></div>' +
         '</div>' +
         '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border)">' +
           '<div style="font-size:11px;color:var(--ink-3)">向量来源分布</div>' +
@@ -4525,10 +4718,12 @@
       '</div>' +
       '<div class="pg-m" style="margin-top:8px">' + engineHint + '</div>' +
       jobBarHtml +
+      vlmBarHtml +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">' +
         '<button type="button" class="btn btn-primary btn-sm" data-act="emb-index-start"' + (isRunning ? ' disabled' : '') + '>' + (liveEmbReady ? '后台补建 / 升级为 AI 向量' : '后台补建向量 (自动)') + '</button>' +
         '<button type="button" class="btn btn-ghost btn-sm" data-act="emb-index-local"' + (isRunning ? ' disabled' : '') + '>仅本地语义补建</button>' +
         '<button type="button" class="btn btn-ghost btn-sm" data-act="emb-index-rebuild"' + (isRunning ? ' disabled' : '') + '>强制全量重建</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-act="vlm-profile-start"' + (isVlmRunning ? ' disabled' : '') + ' title="' + (liveVlmReady ? '按 3 并发对未建档的高库存商品执行 VLM 视觉打标（每次最多 20 款）' : '请先启用上方「商品视觉建档 · VLM 增量打标」场景') + '">VLM 视觉建档 (20款/3并发)</button>' +
         '<button type="button" class="btn btn-ghost btn-sm" data-act="rebuild-style-profiles"' + (ST.profileRebuilding ? ' disabled' : '') + '>' + (ST.profileRebuilding ? '刷新画像中…' : '刷新全库穿搭画像') + '</button>' +
       '</div>' +
     '</div>';
@@ -9034,14 +9229,48 @@
         break;
       case 'emb-index-refresh':
         if (!HAS_API) break;
-        API.getEmbeddingIndexStatus().then(function (res) {
+        API.getProfileStats().then(function (res) {
           if (res && res.stats) ST.styleProfileStats = res.stats;
           if (res && res.job !== undefined) ST.embJob = res.job;
+          if (res && res.visualJob !== undefined) ST.visualJob = res.visualJob;
           if (ST.embJob && ST.embJob.status === 'running') startEmbJobPolling();
+          if (ST.visualJob && ST.visualJob.status === 'running') startVisualJobPolling();
           render();
-          toast('已刷新全库画像与向量覆盖统计');
+          toast('已刷新全库画像、视觉建档与向量覆盖统计');
         }).catch(function (err) {
           apiFailToast('刷新向量统计', err);
+        });
+        break;
+      case 'vlm-profile-start':
+        triggerVisualProfileJob({ limit: 20, force: false });
+        break;
+      case 'vlm-profile-cancel':
+        if (!HAS_API) break;
+        API.cancelVisualProfiles().then(function (res) {
+          if (res && res.stats) ST.styleProfileStats = res.stats;
+          if (res && res.job) ST.visualJob = res.job;
+          render();
+          toast('已发送停止 VLM 视觉建档请求');
+        }).catch(function (err) {
+          apiFailToast('停止 VLM 视觉建档', err);
+        });
+        break;
+      case 'rename-outfit-set':
+        if (ST.renamingPairId) break;
+        var renRec = ST.pairedSets.filter(function (x) { return x.id === recId; })[0];
+        if (!renRec) break;
+        if (!HAS_API) { toast('离线模式暂不支持套装化重命名'); break; }
+        ST.renamingPairId = renRec.id;
+        render();
+        API.renameOutfit({ pairId: renRec.id, persist: true }).then(function (res) {
+          ST.renamingPairId = null;
+          if (res && Array.isArray(res.pairedSets)) ST.pairedSets = res.pairedSets;
+          render();
+          toast('已重命名为「' + ((res && res.name) || renRec.name) + '」' + (res && res.mode === 'live' ? '（AI 生成）' : '（规则衍生）'));
+        }).catch(function (err) {
+          ST.renamingPairId = null;
+          render();
+          apiFailToast('套装化重命名', err);
         });
         break;
       case 'rebuild-style-profiles':
@@ -9497,6 +9726,11 @@
         ST.todoAiScope = v === 'all' ? 'all' : (v === 'extended' ? 'extended' : 'list');
         render();
         break;
+      case 'todo-strategy':
+        ST.todoAiStrategy = ['balanced', 'threePiece', 'spotOnly', 'clearanceBoost'].indexOf(v) > -1 ? v : 'balanced';
+        if (ST.todoAiStrategy === 'threePiece' && Number(ST.todoAiSetSize) < 3) ST.todoAiSetSize = 3;
+        render();
+        break;
       case 'todo-set-size':
         ST.todoAiSetSize = Math.max(2, Math.min(5, Math.floor(Number(v) || 3)));
         render();
@@ -9516,6 +9750,7 @@
         var checkedProds = curList.filter(function (p) { return !!checkedMap[p.id]; });
         var targets = checkedProds.length ? checkedProds : curList;
         var scope = ST.todoAiScope || 'all';
+        var batchStrategy = ST.todoAiStrategy || 'balanced';
         var setSize = Math.max(2, Math.min(5, Math.floor(Number(ST.todoAiSetSize) || 3)));
         var imgMode = ST.todoAiImageMode || 'both';
         var countInp = document.getElementById('todo_ai_count');
@@ -9523,8 +9758,8 @@
         var totalCount = Math.max(1, Math.min(30, Math.floor(Number(ST.todoAiCount) || 3)));
         var listPids = curList.map(function (p) { return p.id; });
         if (!targets.length) { toast('当前列表没有可搭配的商品'); break; }
-        if (scope === 'list' && listPids.length < setSize) {
-          toast('「当前列表商品」仅 ' + listPids.length + ' 款，不足以组成 ' + setSize + ' 件套，请放宽筛选、调小件数或切换为「全库候选 / 扩展库」');
+        if (scope === 'list' && listPids.length < 2) {
+          toast('「当前列表商品」仅 ' + listPids.length + ' 款，不足以组成搭配套装，请放宽筛选或切换为「全库候选 / 扩展库」');
           break;
         }
         var modeLbl = imgMode === 'both' ? '摆拍图 + 模特图' : (imgMode === 'flatlay' ? '摆拍图' : '模特图');
@@ -9538,7 +9773,9 @@
             listPids: listPids,
             imageMode: imgMode,
             totalCount: totalCount,
-            setSize: setSize
+            setSize: setSize,
+            strategy: batchStrategy,
+            mode: checkedProds.length >= 2 && scope === 'list' ? 'manual' : (scope === 'all' ? 'catalog' : 'scope')
           }).then(function (res) {
             if (ST.todoBatchProgress) {
               ST.todoBatchProgress.stage = 2;
@@ -10007,6 +10244,20 @@
         ST.ai.style = v;
         render();
         break;
+      case 'ai-strategy':
+        ST.ai.strategy = ['balanced', 'threePiece', 'spotOnly', 'clearanceBoost'].indexOf(v) > -1 ? v : 'balanced';
+        if (ST.ai.strategy === 'threePiece' && Number(ST.ai.setSize) < 3) ST.ai.setSize = 3;
+        render();
+        break;
+      case 'ai-toggle-attr':
+        ST.ai.filterOpen = !ST.ai.filterOpen;
+        render();
+        break;
+      case 'ai-attr-clear':
+        ST.ai.attrFilter = { season: '', colorTone: '', minPrice: '', maxPrice: '' };
+        ST.ai.stylePreference = '';
+        render();
+        break;
       case 'ai-scope':
         ST.ai.scope = v === 'extended' ? 'extended' : 'all';
         render();
@@ -10398,6 +10649,20 @@
     }
     if (t.id === 'todo_ai_count') {
       t.value = syncTodoBatchCountUi(t.value);
+      return;
+    }
+    if (t.id === 'ai_style_pref') {
+      ST.ai.stylePreference = String(t.value || '').trim().slice(0, 24);
+      render();
+      return;
+    }
+    if (t.id === 'ai_af_season' || t.id === 'ai_af_tone' || t.id === 'ai_af_minp' || t.id === 'ai_af_maxp') {
+      if (!ST.ai.attrFilter) ST.ai.attrFilter = { season: '', colorTone: '', minPrice: '', maxPrice: '' };
+      if (t.id === 'ai_af_season') ST.ai.attrFilter.season = t.value;
+      else if (t.id === 'ai_af_tone') ST.ai.attrFilter.colorTone = t.value;
+      else if (t.id === 'ai_af_minp') ST.ai.attrFilter.minPrice = t.value;
+      else if (t.id === 'ai_af_maxp') ST.ai.attrFilter.maxPrice = t.value;
+      render();
       return;
     }
     if (t.hasAttribute('data-todo-filter')) {
