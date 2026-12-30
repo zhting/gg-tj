@@ -816,11 +816,12 @@
       timeoutMs: 30000,
       availableModels: [],
       modelCatalog: [],
-      modelsByType: { chat: [], image: [], other: [] },
+      modelsByType: { chat: [], image: [], embedding: [], other: [] },
       scenes: {
-        batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '为列表商品生成单品组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
-        create_plan: { label: '新建套装 · AI 推荐方案', desc: '根据主商品与风格偏好生成多套搭配建议', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+        batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '全池分槽海选后由大模型精选组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+        create_plan: { label: '新建套装 · AI 推荐方案', desc: '从全候选池分槽召回 Top 候选后由大模型精排（支持视觉看图重排）', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
         model_persona: { label: '模特管理 · AI 生成模特档案', desc: '按受众地区/年龄/职业/兴趣生成模特人设文案', type: 'chat', model: 'gpt-4o-mini', temperature: 0.8, enabled: true },
+        outfit_embedding: { label: '全池召回 · 互补向量检索（可选）', desc: '开启后将商品与槽位互补需求向量化，用于万级商品池语义召回', type: 'embedding', model: 'text-embedding-3-small', temperature: null, enabled: false },
         img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '上传商品真实主图/色图作为参考图，合成为高一致性的平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
         img_model_look: { label: 'AI 图像 · 生成模特上身图', desc: '上传商品真实主图/色图作为参考图，结合选定模特生成高一致性全身试穿图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
         img_model_photo: { label: '模特管理 · AI 生成模特头像', desc: '按人口统计与身材条件生成模特形象照片', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true }
@@ -850,10 +851,13 @@
     ordersLoading: false,
     orderFilter: { kw: '', status: 'all' },
     analytics: null,
+    styleProfileStats: null,
+    embJob: null,
+    profileRebuilding: false,
     dbPath: 'data/ggtj.db',
     modelFilter: { kw: '', region: 'all', gender: 'all', ageGroup: 'all', occupation: 'all', heightRange: 'all', bodyType: 'all', interest: 'all', style: 'all' },
     modelFiltersExpanded: false,
-    todoAiScope: 'list', // 'list' | 'extended'
+    todoAiScope: 'all', // 'all' | 'list' | 'extended'
     todoAiImageMode: 'both', // 'both' | 'flatlay' | 'model'
     todoAiSetSize: 3, // 2 | 3 | 4 | 5 pieces per outfit
     todoAiCount: 3, // 1..30 total best-matching sets across selected scope
@@ -879,6 +883,9 @@
     ai: {
       mainPid: 250151,
       style: 'commute', // commute | street | outdoor | margin
+      scope: 'all', // all | extended
+      setSize: 3, // 2 | 3 | 4 | 5
+      useVision: false,
       skipSoldOut: true,
       matchPrefSize: true,
       generating: false,
@@ -887,7 +894,10 @@
       plansKey: '',
       plansMode: '',
       plansModel: '',
-      plansNotice: ''
+      plansNotice: '',
+      visionUsed: false,
+      recallStats: null,
+      mainProfile: null
     },
     previewMainPid: 250151,
     previewMainColor: null,
@@ -929,10 +939,15 @@
     if (Array.isArray(boot.syncLogs)) ST.syncLogs = boot.syncLogs;
     if (boot.publishedAt != null) ST.publishedAt = boot.publishedAt;
     if (boot.productStats) ST.productStats = Object.assign({}, ST.productStats, boot.productStats);
+    if (boot.styleProfileStats) ST.styleProfileStats = boot.styleProfileStats;
     if (Array.isArray(boot.productCategories)) ST.productCategories = boot.productCategories.slice();
     if (boot.woniugouSyncJob) {
       ST.wnSyncJob = boot.woniugouSyncJob;
       if (ST.wnSyncJob.status === 'running') startWnSyncPolling();
+    }
+    if (boot.embeddingJob) {
+      ST.embJob = boot.embeddingJob;
+      if (ST.embJob.status === 'running') startEmbJobPolling();
     }
 
     if (HAS_API && Array.isArray(boot.woniugouSamples)) {
@@ -1323,6 +1338,55 @@
         if (ST.nav === 'products') render();
       }).catch(function () {});
     }, 1200);
+  }
+
+  /* ---------- 后台商品向量补建轮询与控制 ---------- */
+  var embJobPollTimer = null;
+  function stopEmbJobPolling() {
+    if (embJobPollTimer) { clearInterval(embJobPollTimer); embJobPollTimer = null; }
+  }
+  function startEmbJobPolling() {
+    stopEmbJobPolling();
+    if (!HAS_API) return;
+    embJobPollTimer = setInterval(function () {
+      API.getEmbeddingIndexStatus().then(function (res) {
+        if (!res) return;
+        if (res.stats) ST.styleProfileStats = res.stats;
+        var prevStatus = ST.embJob && ST.embJob.status;
+        ST.embJob = res.job || null;
+        if (!ST.embJob || ST.embJob.status !== 'running') {
+          stopEmbJobPolling();
+          if (prevStatus === 'running' && ST.embJob) {
+            var j = ST.embJob;
+            var modeZh = j.mode === 'live' ? '外部 AI 向量' : '本地语义向量';
+            var msg = j.status === 'completed'
+              ? ('商品向量补建完成（' + modeZh + '）：新增/更新 ' + money(j.indexedCount) + ' 款')
+              : (j.status === 'cancelled'
+                ? ('已停止向量补建：已完成 ' + money(j.indexedCount) + ' 款')
+                : ('向量补建中止：已完成 ' + money(j.indexedCount) + ' 款 · ' + (j.lastError || '请检查模型配置')));
+            toast(msg);
+          }
+        }
+        if (ST.nav === 'system' || ST.nav === 'bundles') render();
+      }).catch(function () {});
+    }, 1500);
+  }
+  function triggerEmbIndexJob(opts) {
+    if (!HAS_API) { toast('离线模式不支持后台向量索引'); return; }
+    API.startEmbeddingIndex(opts || {}).then(function (res) {
+      if (res && res.stats) ST.styleProfileStats = res.stats;
+      if (res && res.job) ST.embJob = res.job;
+      if (ST.embJob && ST.embJob.status === 'running') {
+        startEmbJobPolling();
+        var modeZh = ST.embJob.mode === 'live' ? ('外部 AI · ' + ST.embJob.model) : ('本地语义 · ' + ST.embJob.model);
+        toast('已启动后台向量补建（' + modeZh + '，待处理 ' + money(ST.embJob.totalTarget) + ' 款）');
+      } else {
+        toast('全库穿戴商品已完成向量索引，无需重复构建');
+      }
+      render();
+    }).catch(function (err) {
+      apiFailToast('启动向量补建', err);
+    });
   }
 
   function buildCurrentSnailScopeQuery() {
@@ -2075,9 +2139,29 @@
     return plans.slice(0, 3);
   }
 
+  function mergeServerProductsIntoCache(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    list.forEach(function (bp) {
+      var item = cacheProductItem(bp);
+      if (item && !D.products.some(function (x) { return Number(x.id) === Number(item.id); })) {
+        D.products.push(item);
+      }
+    });
+  }
+
   function aiPlansCacheKey() {
     var mc = ST.previewMainColor || defaultColorOf(ST.ai.mainPid);
-    return [ST.ai.mainPid, mc ? mc.id : '', ST.ai.style, ST.bundle.rate, ST.ai.skipSoldOut ? 1 : 0, ST.ai.matchPrefSize ? 1 : 0].join('|');
+    return [
+      ST.ai.mainPid,
+      mc ? mc.id : '',
+      ST.ai.style,
+      ST.ai.scope || 'all',
+      ST.ai.setSize || 3,
+      ST.ai.useVision ? 1 : 0,
+      ST.bundle.rate,
+      ST.ai.skipSoldOut ? 1 : 0,
+      ST.ai.matchPrefSize ? 1 : 0
+    ].join('|');
   }
 
   function fetchAiPlans(forceToast) {
@@ -2088,6 +2172,9 @@
       ST.ai.plansMode = 'offline';
       ST.ai.plansModel = '';
       ST.ai.plansNotice = '当前为离线演示模式，显示本地规则推荐方案';
+      ST.ai.recallStats = null;
+      ST.ai.mainProfile = null;
+      ST.ai.visionUsed = false;
       ST.ai.generating = false;
       render();
       if (forceToast) toast('已刷新本地推荐方案（离线模式）');
@@ -2100,21 +2187,31 @@
       mainPid: ST.ai.mainPid,
       mainColor: mc,
       style: ST.ai.style,
+      scope: ST.ai.scope || 'all',
+      setSize: Math.max(2, Math.min(5, Number(ST.ai.setSize) || 3)),
+      useVision: Boolean(ST.ai.useVision),
       rate: ST.bundle.rate,
       skipSoldOut: ST.ai.skipSoldOut,
       matchPrefSize: ST.ai.matchPrefSize
     }).then(function (res) {
       ST.ai.generating = false;
       if (ST.ai.plansKey !== key) return;
+      if (res && Array.isArray(res.referencedProducts)) {
+        mergeServerProductsIntoCache(res.referencedProducts);
+      }
       ST.ai.plans = Array.isArray(res && res.plans) ? res.plans : [];
       ST.ai.plansMode = (res && res.mode) || 'rule';
       ST.ai.plansModel = (res && res.model) || '';
       ST.ai.plansNotice = (res && res.notice) || '';
+      ST.ai.visionUsed = Boolean(res && res.visionUsed);
+      ST.ai.recallStats = (res && res.recallStats) || null;
+      ST.ai.mainProfile = (res && res.mainProfile) || null;
       render();
       if (forceToast) {
+        var scanned = ST.ai.recallStats ? ST.ai.recallStats.scannedCount : 0;
         toast(ST.ai.plansMode === 'live'
-          ? ('AI 实时模型（' + (ST.ai.plansModel || '') + '）已生成 ' + ST.ai.plans.length + ' 套推荐方案')
-          : ('后端规则引擎已基于真实库存与成本计算 ' + ST.ai.plans.length + ' 套方案'));
+          ? ('AI ' + (ST.ai.visionUsed ? '视觉精排' : '模型') + '（' + (ST.ai.plansModel || '') + '）已从 ' + scanned + ' 款全池优选 ' + ST.ai.plans.length + ' 套方案')
+          : ('全池分槽规则引擎已扫描 ' + scanned + ' 款并精选 ' + ST.ai.plans.length + ' 套方案'));
       }
     }).catch(function (err) {
       ST.ai.generating = false;
@@ -2125,30 +2222,37 @@
   }
 
   function applyAiPlan(plan, goManual) {
-    // 调整槽位顺序，使该方案中的搭配单品排在各自槽位首位（默认推荐）
-    var pool0 = ST.bundle.slots[0] ? ST.bundle.slots[0].pool : [];
-    var pool1 = ST.bundle.slots[1] ? ST.bundle.slots[1].pool : [];
-    var allOuters = [plan.outerPid].concat(pool0).filter(function (v, i, a) { return a.indexOf(v) === i && PM[v]; });
-    var allShoes = [plan.shoePid].concat(pool1).filter(function (v, i, a) { return a.indexOf(v) === i && PM[v]; });
+    var mItems = Array.isArray(plan.matchItems) && plan.matchItems.length
+      ? plan.matchItems
+      : [
+          plan.outerPid ? { pid: plan.outerPid, role: plan.outerRole || '搭配单品 1', color: plan.outerColor } : null,
+          plan.shoePid ? { pid: plan.shoePid, role: plan.shoeRole || '搭配单品 2', color: plan.shoeColor } : null
+        ].filter(Boolean);
 
-    if (ST.bundle.slots.length < 2) {
-      ST.bundle.slots = [
-        { name: '搭配单品 1', pool: allOuters },
-        { name: '搭配单品 2', pool: allShoes }
-      ];
-    } else {
-      ST.bundle.slots[0].pool = allOuters;
-      ST.bundle.slots[1].pool = allShoes;
-    }
+    var nextSlots = [];
+    var nextPicks = {};
+    var nextSlotColors = {};
+    mItems.forEach(function (it, idx) {
+      var prevPool = (ST.bundle.slots[idx] && Array.isArray(ST.bundle.slots[idx].pool)) ? ST.bundle.slots[idx].pool : [];
+      var mergedPool = [it.pid].concat(prevPool).filter(function (v, i, a) { return v && a.indexOf(v) === i && PM[v]; });
+      nextSlots.push({
+        name: it.role || ('搭配单品 ' + (idx + 1)),
+        pool: mergedPool
+      });
+      nextPicks[idx] = it.pid;
+      nextSlotColors[idx] = it.color || defaultColorOf(it.pid);
+    });
+
+    if (nextSlots.length) ST.bundle.slots = nextSlots;
     ST.bundle.enabled = true;
     ST.previewMainPid = plan.mainPid;
     ST.previewMainColor = plan.mainColor || defaultColorOf(plan.mainPid);
-    ST.previewPicks = { 0: plan.outerPid, 1: plan.shoePid };
-    ST.previewSlotColors = { 0: plan.outerColor || defaultColorOf(plan.outerPid), 1: plan.shoeColor || defaultColorOf(plan.shoePid) };
+    ST.previewPicks = nextPicks;
+    ST.previewSlotColors = nextSlotColors;
     ST.ai.appliedId = plan.id;
     ST.draftName = plan.name;
     ST.draftSource = goManual ? 'manual' : 'ai';
-    ST.draftStyleLabel = (plan.tags && plan.tags[0]) || (plan.aiMode === 'live' ? 'AI 实时推荐' : '规则引擎推荐');
+    ST.draftStyleLabel = plan.recipeLabel || (plan.tags && plan.tags[0]) || (plan.aiMode === 'live' ? 'AI 实时推荐' : '全池优选推荐');
     markDirty();
     if (goManual) {
       ST.mode = 'manual';
@@ -2238,23 +2342,58 @@
 
   function renderAiMode() {
     var mp = PM[ST.ai.mainPid] || D.products[0];
-    var mainColor = ST.previewMainColor || defaultColorOf(mp.id);
-    var mainColors = colorOptionsOf(mp);
+    var mainColor = mp ? (ST.previewMainColor || defaultColorOf(mp.id)) : null;
+    var mainColors = mp ? colorOptionsOf(mp) : [];
     var key = aiPlansCacheKey();
-    if (!ST.ai.generating && ST.ai.plansKey !== key) {
+    if (mp && !ST.ai.generating && ST.ai.plansKey !== key) {
       setTimeout(function () { fetchAiPlans(false); }, 0);
     }
     var plans = (ST.ai.plans && ST.ai.plans.length) ? ST.ai.plans : (HAS_API ? [] : generateAiPlans());
+    var aiScope = ST.ai.scope || 'all';
+    var aiSetSize = Math.max(2, Math.min(5, Number(ST.ai.setSize) || 3));
+    var rStats = ST.ai.recallStats;
+    var mProf = ST.ai.mainProfile;
+
     var modeBadge = ST.ai.plansMode === 'live'
-      ? '<span class="dot-status is-ok"><i></i>AI 实时 · ' + esc(ST.ai.plansModel || '') + '</span>'
+      ? '<span class="dot-status is-ok"><i></i>AI ' + (ST.ai.visionUsed ? '视觉精排' : '实时') + ' · ' + esc(ST.ai.plansModel || '') + '</span>'
       : (ST.ai.plansMode === 'rule'
-        ? '<span class="dot-status is-warn"><i></i>规则引擎</span>'
+        ? '<span class="dot-status is-warn"><i></i>全池规则引擎</span>'
         : '<span class="dot-status"><i></i>离线演示</span>');
+
+    var profileBadgesHtml = mProf
+      ? '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px">' +
+          '<span class="tag tag-purple">' + esc(mProf.wearSlotLabel || mProf.wearSlot) + '</span>' +
+          '<span class="tag tag-blue">' + esc(mProf.seasonLabel || mProf.season) + '</span>' +
+          (mProf.patternLabel ? '<span class="tag tag-gray">' + esc(mProf.patternLabel) + '</span>' : '') +
+          (Array.isArray(mProf.styleLabels) && mProf.styleLabels.length ? '<span class="tag tag-gray">' + esc(mProf.styleLabels.slice(0, 2).join(' · ')) + '</span>' : '') +
+        '</div>'
+      : '';
+
+    var embBadgeHtml = '';
+    if (rStats && rStats.embeddingUsed) {
+      var embKindLbl = rStats.embeddingMode === 'live' ? 'AI 向量召回' : '语义向量召回';
+      var embHitTxt = rStats.semanticScoredCount ? (' · ' + money(rStats.semanticScoredCount) + ' 命中') : '';
+      embBadgeHtml = '<span class="tag tag-purple" title="模型：' + esc(rStats.embeddingModel || '') + '">' + embKindLbl + embHitTxt + '</span>';
+    } else if (ST.embJob && ST.embJob.status === 'running') {
+      embBadgeHtml = '<span class="tag tag-blue">向量补建中 ' + money(ST.embJob.processedCount || 0) + '/' + money(ST.embJob.totalTarget || 0) + '</span>';
+    } else if (HAS_API) {
+      embBadgeHtml = '<button type="button" class="btn btn-ghost btn-xs" data-act="emb-index-start" title="在后台为全库商品补建互补召回向量">补建向量索引</button>';
+    }
+
+    var recallBannerHtml = rStats
+      ? '<div style="margin:10px 16px 0;padding:8px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border);color:var(--ink-2);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+          '<span>全池海选漏斗：扫描 <b>' + money(rStats.scannedCount) + '</b> 款 → 性别/季节/部位硬过滤 <b>' + money(rStats.hardPassedCount) + '</b> 款 → 分槽召回 Top <b>' + money(rStats.recalledCount) + '</b> 款</span>' +
+          '<span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
+            embBadgeHtml +
+            (ST.ai.visionUsed ? '<span class="tag tag-pink">视觉看图</span>' : '') +
+          '</span>' +
+        '</div>'
+      : '';
 
     return '<div class="stack">' +
       '<div class="card">' +
         '<div class="card-hd">' +
-          '<h2>' + ico('sparkles') + ' AI 搭配条件</h2>' +
+          '<h2>' + ico('sparkles') + ' 全池智能搭配条件</h2>' +
           '<span class="tag tag-gray tnum">当前折扣 ' + esc(formatDiscLabel(ST.bundle.rate)) + '</span>' +
         '</div>' +
         '<div class="card-bd stack" style="gap:12px">' +
@@ -2265,6 +2404,7 @@
                 '<div style="min-width:0">' +
                   '<div class="mc-t">' + esc(mp.title) + ' ' + colorChipHtml(mainColor, 'on') + '</div>' +
                   '<div class="mc-s tnum">#' + mp.id + ' · ' + esc(catOf(mp.id)) + ' · NT$' + money((mainColor && mainColor.price) || mp.minPrice || listPrice(mp)) + '</div>' +
+                  profileBadgesHtml +
                   '<div class="color-chip-row">' +
                     mainColors.map(function (c) {
                       var cOn = mainColor && String(mainColor.id) === String(c.id);
@@ -2277,6 +2417,22 @@
               '</div>' +
               '<button type="button" class="btn btn-ghost btn-xs" data-act="open-create">更换主商品</button>' +
             '</div>' : '') +
+          '</div>' +
+
+          '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">' +
+            '<div class="field" style="flex:1;min-width:200px"><label>候选池范围</label>' +
+              '<div class="seg-group">' +
+                '<button type="button" class="seg-btn' + (aiScope === 'all' ? ' on' : '') + '" data-act="ai-scope" data-v="all">全库候选 (' + money(localProductTotalCount()) + ')</button>' +
+                '<button type="button" class="seg-btn' + (aiScope === 'extended' ? ' on' : '') + '" data-act="ai-scope" data-v="extended">扩展搭配库 (' + money(extLibTotalCount()) + ')</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="field"><label>套装规格</label>' +
+              '<div class="seg-group">' +
+                [2, 3, 4, 5].map(function (sz) {
+                  return '<button type="button" class="seg-btn' + (aiSetSize === sz ? ' on' : '') + '" style="padding:0 9px" data-act="ai-set-size" data-v="' + sz + '">' + sz + '件套</button>';
+                }).join('') +
+              '</div>' +
+            '</div>' +
           '</div>' +
 
           '<div class="field"><label>搭配风格</label>' +
@@ -2292,37 +2448,44 @@
             '<div class="ai-checks">' +
               '<label class="switch"><input type="checkbox"' + (ST.ai.skipSoldOut ? ' checked' : '') + ' data-ai-chk="skipSoldOut"><span class="track"></span><span>跳过零库存</span></label>' +
               '<label class="switch"><input type="checkbox"' + (ST.ai.matchPrefSize ? ' checked' : '') + ' data-ai-chk="matchPrefSize"><span class="track"></span><span>优先常用尺码</span></label>' +
+              '<label class="switch" title="开启后将携带主图与各槽位 Top 候选实拍图给多模态模型做视觉看图精排（模型不支持时自动降级纯文本）"><input type="checkbox"' + (ST.ai.useVision ? ' checked' : '') + ' data-ai-chk="useVision"><span class="track"></span><span>视觉看图精排</span></label>' +
             '</div>' +
             '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
               aiScenePill('create_plan') +
-              '<button class="btn btn-ai btn-sm" data-act="ai-run">' + ico('sparkles', 'sm') + ' 重新生成</button>' +
+              '<button class="btn btn-ai btn-sm" data-act="ai-run">' + ico('sparkles', 'sm') + ' 重新海选</button>' +
             '</div>' +
           '</div>' +
         '</div>' +
       '</div>' +
 
       (ST.ai.generating
-        ? '<div class="ai-loading">正在计算搭配方案…</div>'
+        ? '<div class="ai-loading">正在从全候选池分槽海选并精排最优方案…</div>'
         : '<div class="card">' +
             '<div class="card-hd"><h2>推荐方案 <span class="sub tnum">' + plans.length + ' 套</span></h2>' + modeBadge + '</div>' +
+            recallBannerHtml +
             (ST.ai.plansNotice ? '<div style="margin:10px 16px 0;padding:8px 11px;border-radius:7px;background:var(--warn-bg);border:1px solid var(--warn-border);color:var(--warn);font-size:12px">' + esc(ST.ai.plansNotice) + '</div>' : '') +
             '<div class="card-bd stack" style="gap:10px">' +
-              plans.map(function (pl, idx) {
+              (plans.length ? plans.map(function (pl, idx) {
                 var isApplied = ST.ai.appliedId === pl.id;
-                var items = [
-                  { role: '主品', pid: pl.mainPid, color: pl.mainColor },
-                  { role: '搭配 1', pid: pl.outerPid, color: pl.outerColor },
-                  { role: '搭配 2', pid: pl.shoePid, color: pl.shoeColor }
-                ];
+                var matchList = Array.isArray(pl.matchItems) && pl.matchItems.length
+                  ? pl.matchItems
+                  : [
+                      pl.outerPid ? { role: pl.outerRole || '搭配 1', pid: pl.outerPid, color: pl.outerColor } : null,
+                      pl.shoePid ? { role: pl.shoeRole || '搭配 2', pid: pl.shoePid, color: pl.shoeColor } : null
+                    ].filter(Boolean);
+                var items = [{ role: '主品 · ' + (pl.mainRole || '核心'), pid: pl.mainPid, color: pl.mainColor, isMain: true }]
+                  .concat(matchList.map(function (m) { return { role: m.role || '搭配', pid: m.pid, color: m.color, isMain: false }; }));
+                var coverImg = pl.lookUrl || (pl.mainColor && pl.mainColor.image) || (PM[pl.mainPid] ? prodImg(PM[pl.mainPid]) : '');
                 return '<div class="ai-plan' + (isApplied ? ' applied' : '') + '">' +
-                  '<div class="ai-plan-look" data-act="zoom-look" data-url="' + esc(pl.lookUrl) + '" data-key="' + esc(pl.lookKey) + '">' +
-                    '<img src="' + esc(pl.lookUrl) + '" alt="上身效果">' +
+                  '<div class="ai-plan-look" data-act="zoom-look" data-url="' + esc(coverImg) + '" data-key="' + esc(pl.lookKey) + '">' +
+                    (coverImg ? '<img src="' + esc(coverImg) + '" alt="搭配预览">' : '<div class="pv-look-empty">' + ico('sparkles', 'sm') + '</div>') +
                     '<span>' + pl.score + '%</span>' +
                   '</div>' +
                   '<div class="ai-plan-body">' +
                     '<div class="ai-plan-title">' +
                       (idx === 0 ? '<span class="tag tag-purple">首推</span>' : '<span class="tag tag-gray">#' + (idx + 1) + '</span>') +
                       '<span>' + esc(pl.name) + '</span>' +
+                      (pl.recipeLabel ? '<span class="tag tag-blue">' + esc(pl.recipeLabel) + '</span>' : '') +
                       (isApplied ? '<span class="dot-status is-ok"><i></i>已采用</span>' : '') +
                     '</div>' +
                     '<div class="ai-plan-reason">' + esc(pl.reason) + '</div>' +
@@ -2330,7 +2493,7 @@
                       items.map(function (it) {
                         var p = PM[it.pid];
                         if (!p) return '';
-                        return '<div class="ai-item-chip"><img src="' + esc((it.color && it.color.image) || prodImg(p)) + '" alt=""><div style="min-width:0"><div class="it-r">' + it.role + ' ' + colorChipHtml(it.color, it.role === '主品' ? 'on' : '') + '</div><div class="it-n">' + esc(p.title) + '</div></div></div>';
+                        return '<div class="ai-item-chip"><img src="' + esc((it.color && it.color.image) || prodImg(p)) + '" alt=""><div style="min-width:0"><div class="it-r">' + esc(it.role) + ' ' + colorChipHtml(it.color, it.isMain ? 'on' : '') + '</div><div class="it-n">' + esc(p.title) + '</div></div></div>';
                       }).join('') +
                     '</div>' +
                     '<div class="ai-plan-foot">' +
@@ -2347,7 +2510,7 @@
                     '</div>' +
                   '</div>' +
                 '</div>';
-              }).join('') +
+              }).join('') : '<div style="text-align:center;padding:28px;color:var(--ink-3);font-size:13px">当前筛选条件下暂无满足部位互补、性别与季节兼容的组合，可切换为「全库候选」或调整件数/库存条件</div>') +
             '</div>' +
           '</div>'
       ) +
@@ -3100,8 +3263,9 @@
         '<div class="compact-strip-l">' +
           '<span class="strip-lbl">范围</span>' +
           '<div class="seg-group">' +
-            '<button type="button" class="seg-btn' + (scope === 'list' ? ' on' : '') + '" data-act="todo-scope" data-v="list">当前列表</button>' +
+            '<button type="button" class="seg-btn' + (scope === 'all' ? ' on' : '') + '" data-act="todo-scope" data-v="all">全库候选 (' + money(localProductTotalCount()) + ')</button>' +
             '<button type="button" class="seg-btn' + (scope === 'extended' ? ' on' : '') + '" data-act="todo-scope" data-v="extended">扩展库 (' + money(extLibTotalCount()) + ')</button>' +
+            '<button type="button" class="seg-btn' + (scope === 'list' ? ' on' : '') + '" data-act="todo-scope" data-v="list">当前列表</button>' +
           '</div>' +
           '<span class="strip-div"></span>' +
           '<span class="strip-lbl">规格</span>' +
@@ -4226,8 +4390,13 @@
   function renderModelPickerHtml(fieldId, sceneType, currentValue, grouped, placeholder) {
     var val = String(currentValue || '').trim();
     var isImg = sceneType === 'image';
-    var typedList = isImg ? grouped.image : grouped.chat;
-    var presets = isImg ? COMMON_IMG_MODELS : COMMON_CHAT_MODELS;
+    var isEmb = sceneType === 'embedding';
+    var typedList = isImg
+      ? grouped.image
+      : (isEmb ? (grouped.other || []).filter(function (m) { return m.subType === 'embedding'; }) : grouped.chat);
+    var presets = isImg
+      ? COMMON_IMG_MODELS
+      : (isEmb ? ['text-embedding-3-small', 'text-embedding-3-large', 'bge-m3', 'text-embedding-v3'] : COMMON_CHAT_MODELS);
     var typedIds = {};
     typedList.forEach(function (m) { typedIds[m.id] = true; });
     var presetList = presets.filter(function (id) { return !typedIds[id]; });
@@ -4243,14 +4412,14 @@
 
     if (useCustom) {
       return '<div class="ai-picker-row">' +
-        '<input class="inp" id="' + esc(fieldId) + '" value="' + esc(val) + '" placeholder="' + esc(placeholder || (isImg ? '输入图像模型 ID' : '输入文本模型 ID')) + '">' +
+        '<input class="inp" id="' + esc(fieldId) + '" value="' + esc(val) + '" placeholder="' + esc(placeholder || (isImg ? '输入图像模型 ID' : (isEmb ? '输入向量模型 ID' : '输入文本模型 ID'))) + '">' +
         '<button type="button" class="ai-picker-toggle" data-act="ai-model-mode" data-field="' + esc(fieldId) + '" data-mode="select">选列表</button>' +
       '</div>';
     }
 
     var optsHtml = '';
     if (typedList.length) {
-      optsHtml += '<optgroup label="中转站 · ' + (isImg ? '图像' : '文本') + '模型（' + typedList.length + ' 个）">' +
+      optsHtml += '<optgroup label="中转站 · ' + (isImg ? '图像' : (isEmb ? '向量' : '文本')) + '模型（' + typedList.length + ' 个）">' +
         typedList.map(function (m) {
           return '<option value="' + esc(m.id) + '"' + (m.id === val ? ' selected' : '') + '>' + esc(m.id) + (m.ownedBy ? ' · ' + esc(m.ownedBy) : '') + '</option>';
         }).join('') +
@@ -4275,6 +4444,93 @@
     return '<div class="ai-picker-row">' +
       '<select class="inp ai-model-sel" id="' + esc(fieldId) + '" data-aic-picker="1" data-prev="' + esc(val) + '">' + optsHtml + '</select>' +
       '<button type="button" class="ai-picker-toggle" data-act="ai-model-mode" data-field="' + esc(fieldId) + '" data-mode="custom" title="切换为手动输入任意模型 ID">自定义</button>' +
+    '</div>';
+  }
+
+  function renderVectorIndexCardHtml(cfg) {
+    var st = ST.styleProfileStats || {};
+    var total = Number(st.total) || localProductTotalCount();
+    var profiled = Number(st.profiled) || 0;
+    var wearableTotal = st.wearableTotal != null ? Number(st.wearableTotal) : total;
+    var embeddedWearable = st.embeddedWearable != null ? Number(st.embeddedWearable) : (Number(st.embedded) || 0);
+    var embeddedLive = Number(st.embeddedLive) || 0;
+    var embeddedLocal = Number(st.embeddedLocal) || 0;
+    var unembedded = st.unembeddedWearable != null ? Number(st.unembeddedWearable) : Math.max(0, wearableTotal - embeddedWearable);
+    var covPct = wearableTotal > 0 ? Math.min(100, Math.round((embeddedWearable / wearableTotal) * 100)) : 0;
+
+    var embScene = (cfg && cfg.scenes && cfg.scenes.outfit_embedding) || {};
+    var liveEmbReady = Boolean(cfg && cfg.mode === 'live' && embScene.enabled && embScene.model);
+    var engineHint = liveEmbReady
+      ? ('外部 AI 向量模型（' + esc(embScene.model) + '）已就绪，点击「后台补建 / 升级向量」将自动升级全库为高精度语义向量')
+      : '当前使用内置时尚语义向量（local-fashion-vec-v1，零 API 费用，自动随启动与同步补建）；如需更高精度可开启上方「全池召回 · 互补向量检索」场景';
+
+    var job = ST.embJob || null;
+    var isRunning = Boolean(job && job.status === 'running');
+    var statusDot = isRunning
+      ? '<span class="dot-status is-ok"><i></i>后台补建中</span>'
+      : (wearableTotal > 0 && unembedded === 0
+        ? '<span class="dot-status is-ok"><i></i>全库已就绪 (' + covPct + '%)</span>'
+        : '<span class="dot-status is-warn"><i></i>已覆盖 ' + covPct + '%</span>');
+
+    var jobBarHtml = '';
+    if (job) {
+      var jTotal = Math.max(1, Number(job.totalTarget) || 0);
+      var jProc = Math.min(jTotal, Number(job.processedCount) || 0);
+      var jPct = job.status === 'completed' ? 100 : Math.min(99, Math.round((jProc / jTotal) * 100));
+      var jModeTag = job.mode === 'live'
+        ? '<span class="tag tag-purple">外部 AI · ' + esc(job.model || '') + '</span>'
+        : '<span class="tag tag-blue">本地语义 · ' + esc(job.model || 'local-fashion-vec-v1') + '</span>';
+      var jStatusLbl = job.status === 'running' ? '正在后台构建向量索引…'
+        : (job.status === 'completed' ? '最近一次后台补建已完成'
+          : (job.status === 'cancelled' ? '任务已手动停止' : '任务异常中止'));
+      jobBarHtml =
+        '<div style="margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border)">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;font-weight:600;color:var(--ink)">' +
+              '<span>' + jStatusLbl + '</span>' + jModeTag +
+            '</div>' +
+            '<div style="display:flex;align-items:center;gap:8px">' +
+              '<span class="tnum" style="font-size:12px;color:var(--ink-2)">' + money(jProc) + ' / ' + money(job.totalTarget || 0) + ' 款（已写入 ' + money(job.indexedCount || 0) + '）</span>' +
+              (isRunning ? '<button type="button" class="btn btn-danger btn-xs" data-act="emb-index-cancel">停止</button>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div style="height:6px;border-radius:99px;background:var(--border);overflow:hidden">' +
+            '<div style="height:100%;width:' + jPct + '%;background:' + (job.status === 'error' ? 'var(--danger)' : (job.mode === 'live' ? '#7c3aed' : '#2563eb')) + ';transition:width .25s ease"></div>' +
+          '</div>' +
+          (job.lastError ? '<div style="margin-top:6px;font-size:11px;color:var(--danger)">' + esc(job.lastError) + '</div>' : '') +
+        '</div>';
+    }
+
+    return '<div class="ai-cfg-card">' +
+      '<div class="ai-cfg-hd">' +
+        '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+          '<h3>全池穿搭画像与向量检索索引</h3>' +
+          statusDot +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost btn-xs" data-act="emb-index-refresh">刷新统计</button>' +
+      '</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-top:8px">' +
+        '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border)">' +
+          '<div style="font-size:11px;color:var(--ink-3)">穿搭画像覆盖（部位/季节/风格）</div>' +
+          '<div class="tnum" style="font-size:18px;font-weight:700;color:var(--ink);margin-top:2px">' + money(profiled) + ' <span style="font-size:12px;font-weight:400;color:var(--ink-3)">/ ' + money(total) + '</span></div>' +
+        '</div>' +
+        '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border)">' +
+          '<div style="font-size:11px;color:var(--ink-3)">穿戴商品向量覆盖</div>' +
+          '<div class="tnum" style="font-size:18px;font-weight:700;color:var(--ink);margin-top:2px">' + money(embeddedWearable) + ' <span style="font-size:12px;font-weight:400;color:var(--ink-3)">/ ' + money(wearableTotal) + ' (' + covPct + '%)</span></div>' +
+        '</div>' +
+        '<div style="padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border)">' +
+          '<div style="font-size:11px;color:var(--ink-3)">向量来源分布</div>' +
+          '<div class="tnum" style="font-size:12px;color:var(--ink-2);margin-top:6px">外部 AI <b>' + money(embeddedLive) + '</b> · 本地语义 <b>' + money(embeddedLocal) + '</b> · 待补 <b>' + money(unembedded) + '</b></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="pg-m" style="margin-top:8px">' + engineHint + '</div>' +
+      jobBarHtml +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">' +
+        '<button type="button" class="btn btn-primary btn-sm" data-act="emb-index-start"' + (isRunning ? ' disabled' : '') + '>' + (liveEmbReady ? '后台补建 / 升级为 AI 向量' : '后台补建向量 (自动)') + '</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-act="emb-index-local"' + (isRunning ? ' disabled' : '') + '>仅本地语义补建</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-act="emb-index-rebuild"' + (isRunning ? ' disabled' : '') + '>强制全量重建</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-act="rebuild-style-profiles"' + (ST.profileRebuilding ? ' disabled' : '') + '>' + (ST.profileRebuilding ? '刷新画像中…' : '刷新全库穿搭画像') + '</button>' +
+      '</div>' +
     '</div>';
   }
 
@@ -4377,13 +4633,14 @@
             sceneKeys.map(function (k) {
               var sc = scenes[k];
               var isImg = sc.type === 'image';
+              var isEmb = sc.type === 'embedding';
               var st = (ST.aiSceneTestMap && ST.aiSceneTestMap[k]) || null;
               return '<tr>' +
                 '<td><label class="switch"><input type="checkbox" id="ais_en_' + esc(k) + '"' + (sc.enabled !== false ? ' checked' : '') + '><span class="track"></span></label></td>' +
                 '<td><div style="font-weight:600;color:var(--ink)">' + esc(sc.label) + '</div><div class="pg-m">' + esc(sc.desc) + '</div></td>' +
-                '<td><span class="tag ' + (isImg ? 'tag-pink' : 'tag-blue') + '">' + (isImg ? '图像' : '文本') + '</span></td>' +
-                '<td>' + renderModelPickerHtml('ais_model_' + k, sc.type, sc.model || '', grouped, isImg ? 'gpt-image-1' : 'gpt-4o-mini') + '</td>' +
-                '<td>' + (isImg
+                '<td><span class="tag ' + (isImg ? 'tag-pink' : (isEmb ? 'tag-purple' : 'tag-blue')) + '">' + (isImg ? '图像' : (isEmb ? '向量' : '文本')) + '</span></td>' +
+                '<td>' + renderModelPickerHtml('ais_model_' + k, sc.type, sc.model || '', grouped, isImg ? 'gpt-image-1' : (isEmb ? 'text-embedding-3-small' : 'gpt-4o-mini')) + '</td>' +
+                '<td>' + ((isImg || isEmb)
                   ? '<span class="pg-m">—</span>'
                   : '<input class="inp tnum" type="number" step="0.1" min="0" max="2" style="width:70px;height:28px;font-size:12px" id="ais_temp_' + esc(k) + '" value="' + esc(sc.temperature != null ? sc.temperature : 0.7) + '">') +
                 '</td>' +
@@ -4396,6 +4653,8 @@
           '</tbody>' +
         '</table></div>' +
       '</div>' +
+
+      renderVectorIndexCardHtml(cfg) +
 
       '<div class="ai-cfg-card">' +
         '<div class="ai-cfg-hd">' +
@@ -8121,6 +8380,15 @@
         ST.sysApiSub = (v === 'woniugou' || v === 'open_api') ? v : 'ai';
         render();
         if (HAS_API && ST.sysApiSub === 'open_api') fetchOpenApiConfig(true);
+        if (HAS_API && ST.sysApiSub === 'ai') {
+          API.getEmbeddingIndexStatus().then(function (res) {
+            if (!res) return;
+            if (res.stats) ST.styleProfileStats = res.stats;
+            if (res.job !== undefined) ST.embJob = res.job;
+            if (ST.embJob && ST.embJob.status === 'running') startEmbJobPolling();
+            if (ST.nav === 'system' && ST.sysApiSub === 'ai') render();
+          }).catch(function () {});
+        }
         break;
       case 'oapi-save-config':
         var oEn = document.getElementById('oapi_enabled') ? !!document.getElementById('oapi_enabled').checked : false;
@@ -8744,6 +9012,55 @@
           render();
         });
         break;
+      case 'emb-index-start':
+        triggerEmbIndexJob({ mode: 'auto', force: false });
+        break;
+      case 'emb-index-local':
+        triggerEmbIndexJob({ mode: 'local', force: false, onlyMissing: true });
+        break;
+      case 'emb-index-rebuild':
+        triggerEmbIndexJob({ mode: 'auto', force: true });
+        break;
+      case 'emb-index-cancel':
+        if (!HAS_API) break;
+        API.cancelEmbeddingIndex().then(function (res) {
+          if (res && res.stats) ST.styleProfileStats = res.stats;
+          if (res && res.job) ST.embJob = res.job;
+          render();
+          toast('已发送停止向量补建请求，当前批次完成后自动停止');
+        }).catch(function (err) {
+          apiFailToast('停止向量补建', err);
+        });
+        break;
+      case 'emb-index-refresh':
+        if (!HAS_API) break;
+        API.getEmbeddingIndexStatus().then(function (res) {
+          if (res && res.stats) ST.styleProfileStats = res.stats;
+          if (res && res.job !== undefined) ST.embJob = res.job;
+          if (ST.embJob && ST.embJob.status === 'running') startEmbJobPolling();
+          render();
+          toast('已刷新全库画像与向量覆盖统计');
+        }).catch(function (err) {
+          apiFailToast('刷新向量统计', err);
+        });
+        break;
+      case 'rebuild-style-profiles':
+        if (!HAS_API) { toast('离线模式无需重建数据库画像'); break; }
+        if (ST.profileRebuilding) break;
+        ST.profileRebuilding = true;
+        render();
+        API.rebuildProfiles().then(function (res) {
+          ST.profileRebuilding = false;
+          if (res && res.stats) ST.styleProfileStats = res.stats;
+          render();
+          var updCnt = (res && res.summary && res.summary.updatedCount) || 0;
+          toast('已刷新全库 ' + money(updCnt) + ' 款商品的部位/季节/风格/色系画像');
+        }).catch(function (err) {
+          ST.profileRebuilding = false;
+          render();
+          apiFailToast('刷新穿搭画像', err);
+        });
+        break;
       case 'regen-pair-img':
         if (ST.regenPairImgId) break;
         if (!HAS_API) { toast('离线模式无法调用 AI 中转站参考原图生图'); break; }
@@ -9177,7 +9494,7 @@
         render();
         break;
       case 'todo-scope':
-        ST.todoAiScope = v === 'extended' ? 'extended' : 'list';
+        ST.todoAiScope = v === 'all' ? 'all' : (v === 'extended' ? 'extended' : 'list');
         render();
         break;
       case 'todo-set-size':
@@ -9198,7 +9515,7 @@
         var checkedMap = ST.todoFilter.checked || {};
         var checkedProds = curList.filter(function (p) { return !!checkedMap[p.id]; });
         var targets = checkedProds.length ? checkedProds : curList;
-        var scope = ST.todoAiScope || 'list';
+        var scope = ST.todoAiScope || 'all';
         var setSize = Math.max(2, Math.min(5, Math.floor(Number(ST.todoAiSetSize) || 3)));
         var imgMode = ST.todoAiImageMode || 'both';
         var countInp = document.getElementById('todo_ai_count');
@@ -9207,11 +9524,11 @@
         var listPids = curList.map(function (p) { return p.id; });
         if (!targets.length) { toast('当前列表没有可搭配的商品'); break; }
         if (scope === 'list' && listPids.length < setSize) {
-          toast('「当前列表商品」仅 ' + listPids.length + ' 款，不足以组成 ' + setSize + ' 件套，请放宽筛选、调小件数或切换为「扩展搭配库」');
+          toast('「当前列表商品」仅 ' + listPids.length + ' 款，不足以组成 ' + setSize + ' 件套，请放宽筛选、调小件数或切换为「全库候选 / 扩展库」');
           break;
         }
         var modeLbl = imgMode === 'both' ? '摆拍图 + 模特图' : (imgMode === 'flatlay' ? '摆拍图' : '模特图');
-        var scopeLbl = scope === 'extended' ? '扩展搭配库' : '当前列表商品';
+        var scopeLbl = scope === 'all' ? '全库候选池' : (scope === 'extended' ? '扩展搭配库' : '当前列表商品');
         if (HAS_API) {
           startBatchProgress({ totalCount: totalCount, setSize: setSize, modeLbl: modeLbl, scopeLbl: scopeLbl });
           render();
@@ -9228,15 +9545,22 @@
               ST.todoBatchProgress.pct = 100;
               updateBatchProgressDom();
             }
+            if (res && Array.isArray(res.referencedProducts)) {
+              mergeServerProductsIntoCache(res.referencedProducts);
+            }
             if (res && Array.isArray(res.pairedSets)) ST.pairedSets = res.pairedSets;
             ST.todoFilter.checked = {};
             var cntCreated = (res && Array.isArray(res.created)) ? res.created.length : 0;
-            var engineLbl = (res && res.mode === 'live') ? 'AI 实时' : '后端规则引擎';
+            var engineLbl = (res && res.mode === 'live') ? 'AI 实时' : '全池规则引擎';
+            var scannedTxt = (res && res.recallStats && res.recallStats.scannedCount) ? (' · 扫描 ' + res.recallStats.scannedCount + ' 款') : '';
+            var vecTxt = (res && res.embeddingUsed)
+              ? (res.embeddingMode === 'live' ? ' · AI向量召回' : ' · 语义向量召回')
+              : '';
             var warnTxt = (res && Array.isArray(res.warnings) && res.warnings.length) ? ('（提示：' + res.warnings[0] + '）') : '';
             setTimeout(function () {
               stopBatchProgress();
               render();
-              toast(engineLbl + '（' + scopeLbl + ' · ' + setSize + '件套 · ' + modeLbl + '）已优选生成 ' + cntCreated + ' 套搭配写入待审核库' + warnTxt, {
+              toast(engineLbl + '（' + scopeLbl + scannedTxt + vecTxt + ' · ' + setSize + '件套 · ' + modeLbl + '）已优选生成 ' + cntCreated + ' 套搭配写入待审核库' + warnTxt, {
                 actionText: '立即去审核 →',
                 onAction: goPendingAudit
               });
@@ -9681,6 +10005,14 @@
         break;
       case 'ai-style':
         ST.ai.style = v;
+        render();
+        break;
+      case 'ai-scope':
+        ST.ai.scope = v === 'extended' ? 'extended' : 'all';
+        render();
+        break;
+      case 'ai-set-size':
+        ST.ai.setSize = Math.max(2, Math.min(5, Math.floor(Number(v) || 3)));
         render();
         break;
       case 'ai-run':
