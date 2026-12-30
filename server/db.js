@@ -396,6 +396,20 @@ function initSchema(d) {
       payload_json TEXT DEFAULT '{}',
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS open_api_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      app_key TEXT DEFAULT '',
+      method TEXT NOT NULL DEFAULT 'GET',
+      path TEXT NOT NULL,
+      query_str TEXT DEFAULT '',
+      status_code INTEGER NOT NULL DEFAULT 200,
+      err_code TEXT DEFAULT '',
+      result_count INTEGER DEFAULT 0,
+      latency_ms INTEGER DEFAULT 0,
+      ip TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );
   `);
 
   const ensureCol = (table, col, ddl) => {
@@ -432,7 +446,10 @@ function initSchema(d) {
     CREATE INDEX IF NOT EXISTS idx_products_cat_path ON products(cat_l1, cat_l2, cat_l3);
     CREATE INDEX IF NOT EXISTS idx_products_ext ON products(in_ext_lib);
     CREATE INDEX IF NOT EXISTS idx_products_cat_id ON products(category_id);
+    CREATE INDEX IF NOT EXISTS idx_products_outer_id ON products(outer_product_id);
     CREATE INDEX IF NOT EXISTS idx_skus_product_id ON product_skus(product_id);
+    CREATE INDEX IF NOT EXISTS idx_paired_sets_audit_en ON paired_sets(audit_status, enabled);
+    CREATE INDEX IF NOT EXISTS idx_open_api_logs_created ON open_api_logs(id DESC);
   `);
 }
 
@@ -1542,6 +1559,167 @@ function updateWoniugouConfig(payload) {
   return getWoniugouConfig(false);
 }
 
+function findProductIdsByOuterProductId(outerIds) {
+  const list = (Array.isArray(outerIds) ? outerIds : String(outerIds || '').split(/[\s,，;；]+/))
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .slice(0, 200);
+  if (!list.length) return [];
+  const d = getDb();
+  const placeholders = list.map(() => '?').join(',');
+  const rows = d.prepare(`SELECT id FROM products WHERE outer_product_id IN (${placeholders})`).all(...list);
+  return rows.map((r) => Number(r.id)).filter(Boolean);
+}
+
+function getOpenApiConfig(includeSecrets = false) {
+  const d = getDb();
+  const envEnabled = /^(1|true|yes)$/i.test(String(process.env.OPEN_API_ENABLED || '').trim());
+  const enabledRaw = getSetting(d, 'open_api_enabled', envEnabled ? '1' : '0');
+  const enabled = enabledRaw === '1' || enabledRaw === 'true';
+  const appKey = String(getSetting(d, 'open_api_app_key', process.env.OPEN_API_APP_KEY || 'woniugou_outfit')).trim();
+  const appSecret = String(getSetting(d, 'open_api_app_secret', process.env.OPEN_API_APP_SECRET || '')).trim();
+  const publicBaseUrl = String(getSetting(d, 'open_api_public_base_url', process.env.OPEN_API_PUBLIC_BASE_URL || '')).trim().replace(/\/+$/, '');
+  const onlyWoniugouRaw = getSetting(d, 'open_api_only_woniugou', '0');
+  const onlyWoniugouDefault = onlyWoniugouRaw === '1' || onlyWoniugouRaw === 'true';
+  const secretUpdatedAt = String(getSetting(d, 'open_api_secret_updated_at', '')).trim();
+  const hasAppKey = Boolean(appKey);
+  const hasAppSecret = Boolean(appSecret);
+  const appSecretPreview = appSecret
+    ? (appSecret.length > 8 ? appSecret.slice(0, 4) + '••••' + appSecret.slice(-4) : '••••')
+    : '';
+  const out = {
+    enabled,
+    appKey,
+    hasAppKey,
+    hasAppSecret,
+    appSecretPreview,
+    publicBaseUrl,
+    onlyWoniugouDefault,
+    secretUpdatedAt,
+    ready: Boolean(enabled && hasAppKey && hasAppSecret)
+  };
+  if (includeSecrets) {
+    out.appSecret = appSecret;
+  }
+  return out;
+}
+
+function updateOpenApiConfig(payload = {}) {
+  const d = getDb();
+  let generatedSecret = '';
+  if (typeof payload.appKey === 'string') {
+    const k = payload.appKey.trim();
+    if (k && !/^[a-zA-Z0-9._-]{3,64}$/.test(k)) {
+      const err = new Error('App Key 需为 3~64 位字母、数字或 . _ - 字符');
+      err.status = 400;
+      throw err;
+    }
+    setSetting(d, 'open_api_app_key', k);
+  }
+  if (payload.publicBaseUrl != null) {
+    const cleanBase = String(payload.publicBaseUrl || '').trim().replace(/\/+$/, '');
+    if (cleanBase && !/^https?:\/\/[^/\s]+/i.test(cleanBase)) {
+      const err = new Error('对外公网地址需以 http:// 或 https:// 开头');
+      err.status = 400;
+      throw err;
+    }
+    setSetting(d, 'open_api_public_base_url', cleanBase);
+  }
+  if (typeof payload.onlyWoniugouDefault === 'boolean') {
+    setSetting(d, 'open_api_only_woniugou', payload.onlyWoniugouDefault ? '1' : '0');
+  }
+  if (payload.clearSecret) {
+    setSetting(d, 'open_api_app_secret', '');
+    setSetting(d, 'open_api_secret_updated_at', '');
+    setSetting(d, 'open_api_enabled', '0');
+  } else if (payload.rotateSecret) {
+    generatedSecret = crypto.randomBytes(24).toString('hex');
+    setSetting(d, 'open_api_app_secret', generatedSecret);
+    setSetting(d, 'open_api_secret_updated_at', nowShort());
+    if (!String(getSetting(d, 'open_api_app_key', '')).trim()) {
+      setSetting(d, 'open_api_app_key', 'woniugou_outfit');
+    }
+  } else if (typeof payload.appSecret === 'string' && payload.appSecret.trim()) {
+    const sec = payload.appSecret.trim();
+    if (sec.length < 16) {
+      const err = new Error('App Secret 长度至少需 16 位字符');
+      err.status = 400;
+      throw err;
+    }
+    setSetting(d, 'open_api_app_secret', sec);
+    setSetting(d, 'open_api_secret_updated_at', nowShort());
+  }
+
+  if (typeof payload.enabled === 'boolean' && !payload.clearSecret) {
+    setSetting(d, 'open_api_enabled', payload.enabled ? '1' : '0');
+    if (payload.enabled) {
+      const curSec = String(getSetting(d, 'open_api_app_secret', process.env.OPEN_API_APP_SECRET || '')).trim();
+      if (!curSec) {
+        generatedSecret = crypto.randomBytes(24).toString('hex');
+        setSetting(d, 'open_api_app_secret', generatedSecret);
+        setSetting(d, 'open_api_secret_updated_at', nowShort());
+      }
+      const curKey = String(getSetting(d, 'open_api_app_key', process.env.OPEN_API_APP_KEY || '')).trim();
+      if (!curKey) {
+        setSetting(d, 'open_api_app_key', 'woniugou_outfit');
+      }
+    }
+  }
+
+  return {
+    config: getOpenApiConfig(false),
+    generatedSecret
+  };
+}
+
+function addOpenApiLog(entry = {}) {
+  try {
+    const d = getDb();
+    d.prepare(`
+      INSERT INTO open_api_logs (
+        app_key, method, path, query_str, status_code, err_code, result_count, latency_ms, ip, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      String(entry.appKey || '').slice(0, 80),
+      String(entry.method || 'GET').slice(0, 12),
+      String(entry.path || '').slice(0, 160),
+      String(entry.queryStr || '').slice(0, 300),
+      Number(entry.statusCode) || 200,
+      String(entry.errCode || '').slice(0, 64),
+      Number(entry.resultCount) || 0,
+      Math.max(0, Math.round(Number(entry.latencyMs) || 0)),
+      String(entry.ip || '').slice(0, 80),
+      nowIso()
+    );
+    d.prepare(`
+      DELETE FROM open_api_logs
+      WHERE id NOT IN (SELECT id FROM open_api_logs ORDER BY id DESC LIMIT 200)
+    `).run();
+  } catch (e) {}
+}
+
+function listOpenApiLogs(limit = 50) {
+  const n = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
+  return getDb().prepare(`
+    SELECT id, app_key, method, path, query_str, status_code, err_code, result_count, latency_ms, ip, created_at
+    FROM open_api_logs
+    ORDER BY id DESC
+    LIMIT ?
+  `).all(n).map((r) => ({
+    id: r.id,
+    appKey: r.app_key,
+    method: r.method,
+    path: r.path,
+    queryStr: r.query_str,
+    statusCode: r.status_code,
+    errCode: r.err_code,
+    resultCount: r.result_count,
+    latencyMs: r.latency_ms,
+    ip: r.ip,
+    createdAt: r.created_at
+  }));
+}
+
 const DEFAULT_AI_SCENES = {
   batch_pair: { label: '待搭配商品 · AI 一键搭配', desc: '为列表商品生成单品组合、命名与风格标签', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
   create_plan: { label: '新建套装 · AI 推荐方案', desc: '根据主商品与风格偏好生成多套搭配建议', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
@@ -2339,6 +2517,11 @@ module.exports = {
   deleteModel,
   getWoniugouConfig,
   updateWoniugouConfig,
+  findProductIdsByOuterProductId,
+  getOpenApiConfig,
+  updateOpenApiConfig,
+  addOpenApiLog,
+  listOpenApiLogs,
   DEFAULT_AI_SCENES,
   getAiRelayConfig,
   updateAiRelayConfig,
