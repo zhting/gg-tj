@@ -214,6 +214,79 @@ function purgeLegacyPreHmacProductsOnce(d) {
   return summary;
 }
 
+const GENDER_RECOMPUTE_MIGRATION_KEY = 'migration_recompute_product_genders_v1';
+
+function getGenderRecomputeSummary(d) {
+  const conn = d || getDb();
+  const raw = getSetting(conn, GENDER_RECOMPUTE_MIGRATION_KEY, '');
+  return raw ? safeJsonParse(raw, null) : null;
+}
+
+function recomputeProductGendersOnce(d) {
+  if (getSetting(d, GENDER_RECOMPUTE_MIGRATION_KEY, '')) return null;
+  const rows = d.prepare(`
+    SELECT id, title, original_title, keywords, cat_l1, cat_l2, cat_l3, organize, category_name, category_names_json, gender
+    FROM products
+  `).all();
+  let updatedCount = 0;
+  let femaleCount = 0;
+  let maleCount = 0;
+  let unisexCount = 0;
+  const upd = d.prepare('UPDATE products SET gender = ? WHERE id = ?');
+  d.exec('BEGIN');
+  try {
+    for (const r of rows) {
+      const nextGender = woniugou.inferGenderFromProduct(
+        [r.cat_l1, r.cat_l2, r.cat_l3],
+        r.title,
+        0,
+        {
+          organize: r.organize || '',
+          categoryName: r.category_name || '',
+          categoryNames: safeJsonParse(r.category_names_json, []),
+          originalTitle: r.original_title || '',
+          keywords: r.keywords || ''
+        }
+      );
+      if (nextGender === 2) femaleCount++;
+      else if (nextGender === 1) maleCount++;
+      else unisexCount++;
+      if (Number(r.gender) !== nextGender) {
+        upd.run(nextGender, Number(r.id));
+        updatedCount++;
+      }
+    }
+    const summary = {
+      ranAt: nowIso(),
+      scannedCount: rows.length,
+      updatedCount,
+      femaleCount,
+      maleCount,
+      unisexCount
+    };
+    setSetting(d, GENDER_RECOMPUTE_MIGRATION_KEY, JSON.stringify(summary));
+    if (updatedCount > 0) {
+      d.prepare(`
+        INSERT INTO sync_logs (action, mode, target, count, status, detail, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        '重算商品性别',
+        'local',
+        `全库 ${rows.length} 款`,
+        updatedCount,
+        'ok',
+        `自动迁移：修正 ${updatedCount} 款商品性别（女款 ${femaleCount} / 男款 ${maleCount} / 中性 ${unisexCount}）`,
+        nowIso()
+      );
+    }
+    d.exec('COMMIT');
+    return summary;
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch (e) {}
+    throw err;
+  }
+}
+
 function getDb() {
   if (db) return db;
   const dbPath = DEFAULT_DB_PATH;
@@ -225,6 +298,7 @@ function getDb() {
   seedIfEmpty(db);
   purgeLegacyPrototypeOutfitImages(db);
   purgeLegacyPreHmacProductsOnce(db);
+  recomputeProductGendersOnce(db);
   return db;
 }
 
@@ -2794,6 +2868,7 @@ module.exports = {
   deleteProduct,
   deleteProductsCascade,
   getLegacyCleanupSummary,
+  getGenderRecomputeSummary,
   isLegacyPreHmacProductRow,
   saveDictionaries,
   getDictionaries,
