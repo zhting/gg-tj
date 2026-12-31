@@ -1865,6 +1865,7 @@
       openModal: openModal,
       openDrawer: openDrawer,
       closeModal: closeModal,
+      getProductCount: function () { return localProductTotalCount(); },
       renderSearchBox: renderSearchBox,
       renderTableSkeleton: renderTableSkeleton
     });
@@ -1926,11 +1927,15 @@
         });
       },
       getCategories: function () {
-        if (HAS_API && Array.isArray(ST.productCategories) && ST.productCategories.length) {
-          return ST.productCategories.slice();
-        }
         var seen = {};
         var list = [];
+        if (HAS_API && Array.isArray(ST.productCategories) && ST.productCategories.length) {
+          ST.productCategories.forEach(function (c) {
+            var l1 = Array.isArray(c) ? String(c[0] || '').trim() : String(c || '').trim();
+            if (l1 && !seen[l1]) { seen[l1] = true; list.push(l1); }
+          });
+          return list;
+        }
         (D.products || []).forEach(function (p) {
           var c = (p.catPath && p.catPath[0]) || p.catL1 || (B && B.categories && B.categories[p.id]) || '';
           if (c && !seen[c]) { seen[c] = true; list.push(c); }
@@ -6074,11 +6079,6 @@
             '<span class="adm-nav-lbl">待搭配商品</span>' +
             '<span class="adm-nav-badge tnum">' + money(localProductTotalCount()) + '</span>' +
           '</button>' +
-          '<button class="adm-nav-item' + (isProducts ? ' on' : '') + '" data-act="nav-products" data-prodtab="' + esc(ST.prodTab || 'snail') + '" title="商品管理 (3)">' +
-            '<span class="ico">' + ico('box') + (unpulledCount > 0 ? '<i class="adm-ico-dot"></i>' : '') + '</span>' +
-            '<span class="adm-nav-lbl">商品管理</span>' +
-            (unpulledCount > 0 ? '<span class="adm-nav-badge">' + unpulledCount + '</span>' : '') +
-          '</button>' +
           '<button class="adm-nav-item' + (isModels ? ' on' : '') + '" data-act="nav-models" title="模特档案 (4)">' +
             '<span class="ico">' + ico('users') + '</span>' +
             '<span class="adm-nav-lbl">模特档案</span>' +
@@ -6093,7 +6093,7 @@
           '</button>' +
           (RAW
             ? '<div class="adm-nav-group' + (rawOpen ? ' is-open' : '') + '">' +
-                '<button class="adm-nav-item' + (isRaw && !rawOpen ? ' on' : '') + '" data-act="toggle-raw-menu" title="原始数据 (6)">' +
+                '<button class="adm-nav-item' + ((isRaw || isProducts) && !rawOpen ? ' on' : '') + '" data-act="toggle-raw-menu" title="原始数据 (6)">' +
                   '<span class="ico">' + ico('database') + '</span>' +
                   '<span class="adm-nav-lbl">原始数据</span>' +
                   '<span class="adm-nav-badge tnum">' + rawDatasets.length + '</span>' +
@@ -6102,6 +6102,14 @@
                 (rawOpen
                   ? '<div class="adm-nav-sub">' +
                       rawDatasets.map(function (ds) {
+                        if (ds.categoryKey === 'products') {
+                          var prodTotalCnt = localProductTotalCount();
+                          return '<button class="adm-nav-sub-item' + (isProducts ? ' on' : '') + '" data-act="nav-products" data-prodtab="' + esc(ST.prodTab || 'snail') + '" title="商品管理 (3) · 蜗牛购 API 拉取与已导入商品库">' +
+                            '<span class="ico">' + ico('box', 'sm') + (unpulledCount > 0 ? '<i class="adm-ico-dot"></i>' : '') + '</span>' +
+                            '<span class="adm-nav-lbl">商品管理</span>' +
+                            (prodTotalCnt ? '<span class="adm-nav-badge tnum">' + money(prodTotalCnt) + '</span>' : (unpulledCount > 0 ? '<span class="adm-nav-badge tnum">' + unpulledCount + '</span>' : '')) +
+                          '</button>';
+                        }
                         var subOn = isRaw && rawActiveCat === ds.categoryKey;
                         return '<button class="adm-nav-sub-item' + (subOn ? ' on' : '') + '" data-act="nav-raw-cat" data-rawcat="' + esc(ds.categoryKey) + '" title="' + esc(ds.categoryName) + '（样本 ' + money(ds.storedCount) + ' / 远端 ' + money(ds.totalElements) + '）">' +
                           '<span class="ico">' + ico(ds.icon || 'fileText', 'sm') + '</span>' +
@@ -6112,7 +6120,10 @@
                     '</div>'
                   : '') +
               '</div>'
-            : '') +
+            : '<button class="adm-nav-item' + (isProducts ? ' on' : '') + '" data-act="nav-products" data-prodtab="' + esc(ST.prodTab || 'snail') + '" title="商品管理 (3)">' +
+                '<span class="ico">' + ico('box') + '</span>' +
+                '<span class="adm-nav-lbl">商品管理</span>' +
+              '</button>') +
           (GGHT || PTEST
             ? '<div class="adm-nav-group' + (snailProOpen ? ' is-open' : '') + '">' +
                 '<button class="adm-nav-item' + ((isGghtReco || isProductTest) && !snailProOpen ? ' on' : '') + '" data-act="toggle-snailpro-menu" title="蜗牛pro (7)">' +
@@ -6714,11 +6725,11 @@
       ST.nav = 'todo'; ST.todoTab = 'main'; render();
       if (HAS_API) fetchTodoProductsPage(!ST.todoProdPage.loaded, false);
     }, '2');
-    push('页面导航', '商品管理 · 蜗牛购拉取', '从蜗牛购接口拉取商品入库', 'box', '', function () {
-      ST.nav = 'products'; ST.prodTab = 'snail'; render(); if (HAS_API) refreshWoniugouCatalog(true);
+    push('页面导航', '原始数据 · 商品管理（蜗牛购拉取）', '从蜗牛购接口拉取商品入库', 'box', '', function () {
+      ST.nav = 'products'; ST.prodTab = 'snail'; ST.rawMenuOpen = true; render(); if (HAS_API) refreshWoniugouCatalog(true);
     }, '3');
-    push('页面导航', '商品管理 · 已导入商品', '管理已通过 API 导入的商品', 'box', '', function () {
-      ST.nav = 'products'; ST.prodTab = 'local'; render();
+    push('页面导航', '原始数据 · 商品管理（已导入商品）', '管理已通过 API 导入的商品', 'box', '', function () {
+      ST.nav = 'products'; ST.prodTab = 'local'; ST.rawMenuOpen = true; render();
       if (HAS_API) fetchLocalProductsPage(!ST.localProdPage.loaded, false);
     });
     push('页面导航', '模特档案', '管理受众画像与试穿模特', 'users', '', function () {
@@ -6729,6 +6740,7 @@
     }, '5');
     if (RAW) {
       RAW.getDatasets().forEach(function (ds, idx) {
+        if (ds.categoryKey === 'products') return;
         push('页面导航', '原始数据 · ' + ds.categoryName, ds.description || ('查看原始数据分类（' + ds.storedCount + ' 条）'), ds.icon || 'database', '', function () {
           ST.nav = 'raw'; ST.rawMenuOpen = true; RAW.selectCategory(ds.categoryKey, false);
         }, idx === 0 ? '6' : '');
@@ -8624,7 +8636,8 @@
         break;
       case 'nav-products':
         ST.nav = 'products';
-        ST.prodTab = el.getAttribute('data-prodtab') || 'snail';
+        ST.rawMenuOpen = true;
+        ST.prodTab = el.getAttribute('data-prodtab') || ST.prodTab || 'snail';
         render();
         if (HAS_API) {
           if (ST.prodTab === 'local') fetchLocalProductsPage(!ST.localProdPage.loaded, false);
@@ -8821,11 +8834,13 @@
         }
         break;
       case 'toggle-raw-menu':
-        if (ST.sidebarCollapsed || ST.nav !== 'raw') {
+        if (ST.sidebarCollapsed || (ST.nav !== 'raw' && ST.nav !== 'products')) {
           ST.nav = 'raw';
           ST.rawMenuOpen = true;
-          if (RAW) RAW.selectCategory(RAW.getActiveCategory(), false);
-          else render();
+          if (RAW) {
+            var initCat = RAW.getActiveCategory();
+            RAW.selectCategory(initCat === 'products' ? 'orders' : initCat, false);
+          } else render();
           window.scrollTo(0, 0);
         } else {
           ST.rawMenuOpen = !ST.rawMenuOpen;
@@ -8834,6 +8849,17 @@
         break;
       case 'nav-raw-cat': {
         var reqRawCat = el.getAttribute('data-rawcat') || (RAW ? RAW.getActiveCategory() : 'orders');
+        if (reqRawCat === 'products') {
+          ST.nav = 'products';
+          ST.rawMenuOpen = true;
+          render();
+          if (HAS_API) {
+            if (ST.prodTab === 'local') fetchLocalProductsPage(!ST.localProdPage.loaded, false);
+            else refreshWoniugouCatalog(true);
+          }
+          window.scrollTo(0, 0);
+          break;
+        }
         ST.nav = 'raw';
         ST.rawMenuOpen = true;
         if (RAW) RAW.selectCategory(reqRawCat, false);
@@ -11493,11 +11519,12 @@
       var targetNav = navMap[key];
       ST.nav = targetNav;
       if (targetNav === 'bundles') { ST.view = 'list'; ST.editingId = null; ST.bundleChecked = {}; ST.lastCheckedBundleId = null; }
-      if (targetNav === 'raw') ST.rawMenuOpen = true;
+      if (targetNav === 'raw' || targetNav === 'products') ST.rawMenuOpen = true;
       if (targetNav === 'gght-reco') ST.snailProMenuOpen = true;
       if (targetNav === 'system') ST.sysMenuOpen = true;
       if (targetNav === 'raw' && RAW) {
-        RAW.selectCategory(RAW.getActiveCategory(), false);
+        var kbRawCat = RAW.getActiveCategory();
+        RAW.selectCategory(kbRawCat === 'products' ? 'orders' : kbRawCat, false);
         window.scrollTo(0, 0);
         return;
       }

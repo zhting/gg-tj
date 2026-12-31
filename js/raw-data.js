@@ -298,6 +298,13 @@
       '<span class="adm-top-sep"></span>' +
       '<div class="seg-group raw-top-tabs">' +
         dsList.map(function (ds) {
+          if (ds.categoryKey === 'products') {
+            var prodCnt = (ctx && ctx.getProductCount) ? ctx.getProductCount() : ds.storedCount;
+            return '<button type="button" class="seg-btn" data-act="nav-products" title="切换到商品管理（蜗牛购 API 拉取与已导入商品库）">' +
+              '商品管理' +
+              ' <span class="cnt tnum">' + fmtInt(prodCnt) + '</span>' +
+            '</button>';
+          }
           var on = ds.categoryKey === state.activeCat;
           return '<button type="button" class="seg-btn' + (on ? ' on' : '') + '" data-act="nav-raw-cat" data-rawcat="' + esc(ds.categoryKey) + '">' +
             esc(ds.shortName || ds.categoryName) +
