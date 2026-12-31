@@ -180,7 +180,21 @@
     }
 
     if (st && st.ready) {
+      var diag = st.proxyDiag || {};
+      var nginxSnippet = 'location /nanobot/ws {\n  proxy_pass http://127.0.0.1:13002;\n  proxy_http_version 1.1;\n  proxy_set_header Upgrade $http_upgrade;\n  proxy_set_header Connection "upgrade";\n  proxy_set_header Host $host;\n  proxy_read_timeout 3600s;\n}';
+      var wsWarnHtml = diag.wsUpgradeMissing
+        ? '<div class="raw-meta-bar" style="border-color:var(--warn);background:var(--warn-bg)">' +
+            '<div class="raw-meta-main">' +
+              '<span class="tag tag-warn">⚠ 检测到前置 Nginx 未转发 WebSocket</span>' +
+              '<span class="raw-meta-desc">已收到 ' + diag.nonUpgradeWsHits + ' 次未带 Upgrade 头的 /nanobot/ws 请求（最近 ' + esc(diag.lastNonUpgradeWsAt) + '），会导致页面提示「本地网关已断开」。请在服务器 Nginx 配置中添加 WebSocket 转发并 reload。</span>' +
+            '</div>' +
+            '<div class="raw-meta-details">' +
+              '<button type="button" class="btn btn-primary btn-xs" data-act="copy-text" data-copy="' + esc(nginxSnippet) + '">' + ico('copy', 'sm') + ' 复制 Nginx WebSocket 配置</button>' +
+            '</div>' +
+          '</div>'
+        : '';
       return '<div class="nb-workbench">' +
+        wsWarnHtml +
         '<div class="nb-prompt-bar">' +
           '<span class="nb-prompt-lbl">' + ico('sparkles', 'sm') + ' 快捷指令（点击复制后在下方发送）：</span>' +
           '<div class="nb-prompt-list">' +
@@ -284,11 +298,15 @@
     var canWrite = !(ctx && ctx.isViewer && ctx.isViewer());
     var isExt = cfg.mode === 'external';
 
+    var diag = st.proxyDiag || {};
+    var wsSub = diag.wsUpgradeMissing
+      ? '<span style="color:var(--warn);font-weight:600">前置 Nginx 未转发 WebSocket（拦截 ' + diag.nonUpgradeWsHits + ' 次）</span>'
+      : ('健康端口 ' + esc(cfg.gatewayPort || 18790) + ' · WS 活跃 ' + (diag.wsActiveCount || 0) + ' / 累计 ' + (diag.wsUpgradeCount || 0));
     var kpis = '<div class="kpi-strip">' +
       '<div class="kpi-cell"><div class="k-lbl">运行状态</div><div class="k-val" style="color:' + (st.ready ? 'var(--ok)' : 'var(--ink-2)') + '">' + (st.ready ? '在线运行' : (st.installed ? '已停止' : '未安装')) + '</div><div class="k-sub tnum">' + (st.pid ? ('PID ' + st.pid + ' · 启动于 ' + esc(st.startedAt)) : ('模式：' + (isExt ? '外部服务' : '后台托管'))) + '</div></div>' +
       '<div class="kpi-cell"><div class="k-lbl">Nanobot 版本</div><div class="k-val" style="font-size:16px">' + esc(st.version || '未检测到') + '</div><div class="k-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(st.binPath || '') + '">' + esc(st.binPath || '运行 bash nanobot/setup-nanobot.sh 安装') + '</div></div>' +
       '<div class="kpi-cell"><div class="k-lbl">当前默认模型</div><div class="k-val" style="font-size:16px">' + esc(st.activeModel || st.aiRelayModel || '待配置') + '</div><div class="k-sub">' + (st.aiRelayReady ? '已就绪：可自动同步系统 AI 中转站' : '未检测到 AI 中转站 Key，可在 WebUI 中直接配置') + '</div></div>' +
-      '<div class="kpi-cell"><div class="k-lbl">网关与 WebUI 端口</div><div class="k-val tnum">' + esc(cfg.webPort || 18765) + '</div><div class="k-sub tnum">健康检查端口 ' + esc(cfg.gatewayPort || 18790) + ' · trustedProxyAuth 已开启</div></div>' +
+      '<div class="kpi-cell"><div class="k-lbl">网关与 WebSocket 隧道</div><div class="k-val tnum">' + esc(cfg.webPort || 18765) + '</div><div class="k-sub tnum">' + wsSub + '</div></div>' +
     '</div>';
 
     var formHtml = '<div class="card">' +

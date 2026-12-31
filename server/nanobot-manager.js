@@ -601,6 +601,7 @@ module.exports = {
   syncConfigAndWorkspace,
   getStatus,
   getLogs,
+  pushLog,
   start,
   stop,
   restart,
