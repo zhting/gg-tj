@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>逛逛海淘推荐原型 · 示例入口</title>
+  <link rel="icon" href="../image/logo-72.png" />
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body data-page="examples">
+  <a class="hub-link-out" href="../admin/index.html">‹ 返回管理后台</a>
+
+  <main class="ex-wrap">
+    <div class="ex-top-banner">
+      <span id="ex-meta-source"><strong>实时联动后台三档推荐引擎</strong>：数据来自订单表真实同单共购关系，支持在管理后台导入新订单重算与导出 3 档 Excel。</span>
+      <span id="ex-meta-date">加载中…</span>
+    </div>
+
+    <header class="ex-head">
+      <span class="ex-badge">RECOMMENDATION PROTOTYPE · LIVE</span>
+      <h1>逛逛海淘推荐原型</h1>
+      <p>
+        面向商品详情页中段「其他顧客還買了」（1档搭配，上限 16 个）、底部「相似商品」（2档同类替代，上限 16 个），以及从详情页点击「首頁」后的首页承接（3档与三屏排布，每段上限 16 个）。支持逐个商品查看推荐理由、核对共购订单数，并在 298439 详情页附带线上现状快照对照。
+      </p>
+    </header>
+
+    <section class="ex-stats" id="ex-stats">
+      <div class="ex-stat"><strong>—</strong><span>去重订单总数</span></div>
+      <div class="ex-stat"><strong>—</strong><span>可推荐在售商品</span></div>
+      <div class="ex-stat"><strong>—</strong><span>共购 ≥ 2 单商品对</span></div>
+      <div class="ex-stat"><strong>—</strong><span>已补全真实图片商品</span></div>
+    </section>
+
+    <div class="ex-toolbar">
+      <h2>示例商品（代表场景）</h2>
+      <form class="ex-search" id="ex-search-form">
+        <input type="text" id="ex-search-input" placeholder="输入商品 ID 或标题关键词" />
+        <button type="submit">查找</button>
+      </form>
+    </div>
+
+    <div id="ex-search-res"></div>
+
+    <section class="ex-grid" id="ex-grid">
+      <div style="grid-column:1/-1;text-align:center;padding:36px;color:#6b7280">正在从后端引擎加载推荐数据…</div>
+    </section>
+
+    <section class="ex-notes">
+      <div>
+        <h3>可走通的体验路径</h3>
+        <ul>
+          <li>点击任一示例商品进入移动端详情页（<code>product.html?id=</code>）。</li>
+          <li>查看中段「其他顧客還買了」：共购 ≥ 2 单才标「同单共购」，不足时显示「搭配补位」，支持点击「查看全部」展开全部 16 款。</li>
+          <li>查看底部「相似商品」：同类替代与价格放宽说明，不使用全站热销填充。</li>
+          <li>点击底部「首頁」进入 <code>home.html?from=</code>，查看第一屏相关承接；继续点进第二个商品再回首页，第二屏会保留「之前浏览同类」。</li>
+        </ul>
+      </div>
+      <div>
+        <h3>后台联动与数据口径</h3>
+        <ul id="ex-notes-right">
+          <li>实时读取后端三档推荐引擎（支持在管理后台「海淘三档推荐」导入新订单 <code>.xlsx/.csv/.json</code> 合并或全量重算）。</li>
+          <li>支持在管理后台一键按「后台导出模板.xlsx」导出完整双工作表 3 档 Excel（<code>汇总与说明</code> + <code>商品三档推荐列表</code>）。</li>
+          <li>严格执行 6 项硬性校验：自推为 0、档内重复为 0、3 档与 1/2 档重复为 0、下架为 0、跨性别为 0、夏冬冲突为 0。</li>
+          <li>暂未取到图片的商品显示「暂无图片」，不使用假图；298439 页面底部另附线上接口快照供对照。</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

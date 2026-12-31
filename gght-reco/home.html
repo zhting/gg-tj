@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>首頁承接 · 逛逛海淘推荐原型</title>
+  <link rel="icon" href="../image/logo-72.png" />
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body data-page="home">
+  <a class="hub-link-out" href="../admin/index.html">‹ 管理后台</a>
+  <a class="hub-link-examples" href="index.html">示例入口</a>
+
+  <div class="proto-stage">
+    <main class="mobile-shell" id="home-shell">
+      <div class="proto-banner">
+        <strong>原型模拟（实时联动后端）</strong>，从详情页点「首頁」后，第一屏按刚才那件商品的三档推荐交错排布。
+      </div>
+
+      <div class="mall-dark-head">
+        <div class="mall-brand">
+          <div class="mall-logo-box">逛逛<br />海淘</div>
+          <div class="mall-brand-text">
+            <strong>逛逛海淘</strong>
+            <span>好生活 樂優惠</span>
+          </div>
+        </div>
+        <button class="mall-dl-btn" type="button" data-toast="原型模拟：未跳转下载">下載熱遊</button>
+      </div>
+
+      <div class="mall-search-row">
+        <div class="mall-search-pill">
+          <span class="mall-search-left"><b>HOT</b><span>我想找...</span></span>
+          <span class="mall-search-btn">搜索</span>
+        </div>
+      </div>
+
+      <nav class="mall-nav-tabs" aria-label="首页频道">
+        <span class="mall-nav-tab is-active">精選</span>
+        <span class="mall-nav-tab" data-toast="原型聚焦「精選」首屏承接">新品</span>
+        <span class="mall-nav-tab" data-toast="原型聚焦「精選」首屏承接">家居</span>
+        <span class="mall-nav-tab" data-toast="原型聚焦「精選」首屏承接">女裝</span>
+        <span class="mall-nav-tab" data-toast="原型聚焦「精選」首屏承接">男裝</span>
+        <span class="mall-nav-tab" data-toast="原型聚焦「精選」首屏承接">女鞋</span>
+      </nav>
+
+      <header class="topbar">
+        <a class="topbar-back" href="index.html" id="hm-back" aria-label="返回">‹</a>
+        <div class="topbar-title">首頁承接</div>
+        <label class="reason-toggle" for="reason-switch">
+          <input type="checkbox" id="reason-switch" checked />
+          <span class="reason-check" aria-hidden="true"></span>
+          <span>推荐理由</span>
+        </label>
+      </header>
+
+      <div id="home-root">
+        <div class="source-card" style="justify-content:center;padding:36px 20px;color:#6b7280">正在加载首页三屏承接数据…</div>
+      </div>
+
+      <nav class="home-bottom-tabs" aria-label="底部导航">
+        <a class="is-active" href="javascript:void(0)">首頁</a>
+        <a href="index.html">示例</a>
+        <a href="index.html" id="hm-return-detail">返回詳情</a>
+      </nav>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

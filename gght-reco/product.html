@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>商品詳情 · 逛逛海淘推荐原型</title>
+  <link rel="icon" href="../image/logo-72.png" />
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body data-page="product">
+  <a class="hub-link-out" href="../admin/index.html">‹ 管理后台</a>
+  <a class="hub-link-examples" href="index.html">示例入口</a>
+
+  <div class="proto-stage">
+    <main class="mobile-shell" id="product-shell">
+      <div class="proto-banner">
+        <strong>原型模拟（实时联动后端）</strong>，推荐结果来自管理后台三档推荐引擎计算，支持导入新订单后实时刷新。
+      </div>
+
+      <header class="topbar">
+        <a class="topbar-back" href="index.html" id="pd-back" aria-label="返回">‹</a>
+        <div class="topbar-title">商品詳情</div>
+        <label class="reason-toggle" for="reason-switch">
+          <input type="checkbox" id="reason-switch" checked />
+          <span class="reason-check" aria-hidden="true"></span>
+          <span>推荐理由</span>
+        </label>
+      </header>
+
+      <div id="product-root">
+        <div class="card-section" style="text-align:center;padding:48px 20px;color:#6b7280">正在加载商品与三档推荐…</div>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

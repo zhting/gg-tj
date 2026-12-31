@@ -480,6 +480,42 @@
     resetRawData: function (categoryKey) {
       return req('POST', '/api/raw-data/reset', categoryKey ? { categoryKey: categoryKey } : {});
     },
+    // GGHT 3-tier recommendations
+    getGghtRecoSummary: function () { return req('GET', '/api/gght-reco/summary'); },
+    queryGghtRecoProducts: function (query) { return req('GET', '/api/gght-reco/products', undefined, query); },
+    getGghtRecoProduct: function (pid) { return req('GET', '/api/gght-reco/products/' + encodeURIComponent(pid)); },
+    importGghtRecoFromRaw: function (mode) { return req('POST', '/api/gght-reco/import-from-raw', { mode: mode || 'merge' }); },
+    recomputeGghtReco: function () { return req('POST', '/api/gght-reco/recompute', {}); },
+    resetGghtReco: function () { return req('POST', '/api/gght-reco/reset', {}); },
+    getGghtRecoExportUrl: function (query) { return buildUrl('/api/gght-reco/export.xlsx', query); },
+    importGghtRecoFile: function (file, mode) {
+      var url = buildUrl('/api/gght-reco/import-orders', {
+        filename: file && file.name ? file.name : 'orders.xlsx',
+        mode: mode || 'merge'
+      });
+      return fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          Accept: 'application/json',
+          'X-Visitor-Id': getVisitorId()
+        },
+        body: file
+      }).then(function (resp) {
+        return resp.text().then(function (txt) {
+          var data = null;
+          try { data = txt ? JSON.parse(txt) : null; } catch (e) { data = null; }
+          if (!resp.ok) {
+            var err = new Error((data && data.error) || ('HTTP ' + resp.status));
+            err.status = resp.status;
+            err.data = data;
+            throw err;
+          }
+          return data;
+        });
+      });
+    },
     resetDemoData: function () { return req('POST', '/api/admin/reset', {}); },
     // Public Shop persistence
     listShopProducts: function (query) { return req('GET', '/api/shop/products', undefined, query); },

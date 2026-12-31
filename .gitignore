@@ -6,4 +6,5 @@ Thumbs.db
 .env
 data/*.db
 data/*.db-*
+data/gght-reco-state.json.gz*
 

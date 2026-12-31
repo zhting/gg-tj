@@ -3741,6 +3741,30 @@ input[type="checkbox"] {
 }
 .raw-upload-hint { font-size: 12px; color: var(--ink-2); }
 
+/* 海淘三档推荐 · 校验状态条 */
+.gght-val-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.gght-val-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.gght-val-chip b {
+  color: var(--ink);
+  font-weight: 700;
+}
+
 /* ==========================================================
    响应式断点
    ========================================================== */
