@@ -11,6 +11,7 @@ const auth = require('./auth');
 const ai = require('./ai');
 const outfitEngine = require('./outfit-engine');
 const openApi = require('./open-api');
+const gghtReco = require('./gght-reco-engine');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
@@ -73,6 +74,28 @@ function readBody(req, maxBytes) {
       if (!raw.trim()) return resolve({});
       try { resolve(JSON.parse(raw)); } catch (e) { reject(new Error('Invalid JSON body')); }
     });
+    req.on('error', reject);
+  });
+}
+
+function readRawBody(req, maxBytes) {
+  const limit = maxBytes || (80 * 1024 * 1024);
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += b.length;
+      if (total > limit) {
+        const err = new Error(`上传文件超过上限（最大 ${Math.round(limit / 1024 / 1024)} MB）`);
+        err.status = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(b);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks, total)));
     req.on('error', reject);
   });
 }
@@ -849,7 +872,8 @@ function buildBootstrapPayload(adminSession) {
       bundleOrderCount: analytics.bundleOrderCount,
       gmv: analytics.gmv
     },
-    rawDatasets: db.listRawDatasets()
+    rawDatasets: db.listRawDatasets(),
+    gghtRecoSummary: gghtReco.getSummaryFast()
   };
 }
 
@@ -944,6 +968,7 @@ function serveStatic(reqPath, res) {
   if (cleanPath === '/') cleanPath = '/index.html';
   else if (cleanPath === '/admin' || cleanPath === '/admin/') cleanPath = '/admin/index.html';
   else if (cleanPath === '/shop' || cleanPath === '/shop/') cleanPath = '/shop/index.html';
+  else if (cleanPath === '/gght-reco' || cleanPath === '/gght-reco/') cleanPath = '/gght-reco/index.html';
 
   const resolved = path.resolve(ROOT_DIR, '.' + cleanPath);
   if (!resolved.startsWith(ROOT_DIR + path.sep) && resolved !== ROOT_DIR) {
@@ -1138,6 +1163,26 @@ async function handleApi(req, res, urlObj) {
       const body = await readBody(req);
       db.recordShopEvent(vid, body && body.event, body && body.params);
       return sendJson(res, 200, { ok: true });
+    }
+
+    /* ---------- 公开逛逛海淘推荐原型接口（供 /gght-reco/ 移动端原型实时读取） ---------- */
+    if (method === 'GET' && pathname === '/api/gght-reco/public/summary') {
+      return sendJson(res, 200, { ok: true, ...gghtReco.getSummary() });
+    }
+    if (method === 'GET' && pathname === '/api/gght-reco/public/search') {
+      const resPage = gghtReco.queryProducts({
+        kw: query.q || query.kw || '',
+        domain: query.domain || 'all',
+        page: 1,
+        pageSize: Math.min(30, Math.max(1, Number(query.limit) || 15))
+      });
+      return sendJson(res, 200, { ok: true, items: resPage.items, total: resPage.total });
+    }
+    const pubRecoMatch = pathname.match(/^\/api\/gght-reco\/public\/product\/([^/]+)$/);
+    if (method === 'GET' && pubRecoMatch) {
+      const det = gghtReco.getProductDetail(decodeURIComponent(pubRecoMatch[1]));
+      if (!det) return sendJson(res, 404, { ok: false, error: '该商品不在当前在售推荐池中' });
+      return sendJson(res, 200, { ok: true, ...det });
     }
 
     /* ---------- 对外开放接口（供蜗牛购拉取已审核搭配套装，HMAC-SHA256 签名鉴权） ---------- */
@@ -2571,6 +2616,109 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true, ...data });
     }
 
+    /* ---------- 管理端：逛逛海淘三档推荐（订单导入 / 推荐计算 / 模板 Excel 导出） ---------- */
+    if (method === 'GET' && pathname === '/api/gght-reco/summary') {
+      return sendJson(res, 200, { ok: true, ...gghtReco.getSummary() });
+    }
+
+    if (method === 'GET' && pathname === '/api/gght-reco/products') {
+      const data = gghtReco.queryProducts(query);
+      return sendJson(res, 200, { ok: true, ...data });
+    }
+
+    if (method === 'GET' && pathname === '/api/gght-reco/export.xlsx') {
+      const exp = gghtReco.generateExcelBuffer(query);
+      const asciiFallback = exp.fileName.replace(/[^\x20-\x7E]/g, '_');
+      const utf8Name = encodeURIComponent(exp.fileName);
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="${asciiFallback}"; filename*=UTF-8''${utf8Name}`,
+        'Content-Length': String(exp.buffer.length),
+        'Cache-Control': 'no-store'
+      });
+      res.end(exp.buffer);
+      return;
+    }
+
+    const adminRecoProdMatch = pathname.match(/^\/api\/gght-reco\/products\/([^/]+)$/);
+    if (method === 'GET' && adminRecoProdMatch) {
+      const det = gghtReco.getProductDetail(decodeURIComponent(adminRecoProdMatch[1]));
+      if (!det) return sendJson(res, 404, { ok: false, error: '未找到该商品的三档推荐记录' });
+      return sendJson(res, 200, { ok: true, ...det });
+    }
+
+    if (method === 'POST' && pathname === '/api/gght-reco/import-orders') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权导入订单数据' });
+      }
+      const rawBuf = await readRawBody(req, 80 * 1024 * 1024);
+      if (!rawBuf.length) {
+        return sendJson(res, 400, { ok: false, error: '上传文件内容为空' });
+      }
+      const fileName = query.filename || req.headers['x-file-name'] || 'orders_upload.xlsx';
+      const mode = query.mode === 'replace' ? 'replace' : 'merge';
+      const resImp = gghtReco.importOrdersFromBuffer(rawBuf, { fileName, mode });
+      db.addSyncLog(
+        '海淘三档推荐·导入订单',
+        mode,
+        fileName,
+        resImp.batch.rowCount,
+        'ok',
+        `操作人：${adminSession.username} · 导入 ${resImp.batch.rowCount} 行 / ${resImp.batch.orderCount} 单，在售商品 ${resImp.batch.onSaleAfter} 款，校验${resImp.summary.meta.validation.passed ? '通过' : '异常'}`
+      );
+      return sendJson(res, 200, { ok: true, ...resImp });
+    }
+
+    if (method === 'POST' && pathname === '/api/gght-reco/import-from-raw') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权同步原始订单' });
+      }
+      const body = await readBody(req);
+      const mode = body && body.mode === 'replace' ? 'replace' : 'merge';
+      const resImp = gghtReco.importOrdersFromRawDb(db.getDb(), { mode });
+      db.addSyncLog(
+        '海淘三档推荐·同步原始订单',
+        mode,
+        'raw_data:orders',
+        resImp.batch.rowCount,
+        'ok',
+        `操作人：${adminSession.username} · 合并 ${resImp.batch.rowCount} 条订单商品行 / ${resImp.batch.orderCount} 单，在售商品 ${resImp.batch.onSaleAfter} 款`
+      );
+      return sendJson(res, 200, { ok: true, ...resImp });
+    }
+
+    if (method === 'POST' && pathname === '/api/gght-reco/recompute') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权重算推荐结果' });
+      }
+      const summary = gghtReco.recomputeCurrentState();
+      db.addSyncLog(
+        '海淘三档推荐·全量重算',
+        'local',
+        `${summary.meta.stats.onSale} 款在售`,
+        summary.meta.stats.onSale,
+        'ok',
+        `操作人：${adminSession.username} · 耗时 ${summary.meta.tierStats.elapsedMs}ms，校验${summary.meta.validation.passed ? '全部通过' : '有异常'}`
+      );
+      return sendJson(res, 200, { ok: true, summary });
+    }
+
+    if (method === 'POST' && pathname === '/api/gght-reco/reset') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权重置基线数据' });
+      }
+      const summary = gghtReco.resetToBaseline();
+      db.addSyncLog(
+        '海淘三档推荐·恢复基线',
+        'local',
+        `${summary.meta.stats.onSale} 款在售`,
+        summary.meta.stats.onSale,
+        'ok',
+        `操作人：${adminSession.username} · 已恢复 15,096 款在售基线并重算三档推荐`
+      );
+      return sendJson(res, 200, { ok: true, summary });
+    }
+
     if (method === 'POST' && pathname === '/api/admin/reset') {
       db.resetDemoData();
       return sendJson(res, 200, { ok: true, bootstrap: buildBootstrapPayload(adminSession) });
@@ -2604,6 +2752,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  向量检索覆盖  : ${pStats.embeddedWearable}/${pStats.wearableTotal} 款穿戴品（AI向量 ${pStats.embeddedLive} · 本地语义 ${pStats.embeddedLocal}）`);
   console.log(`  管理后台地址  : http://127.0.0.1:${PORT}/admin/index.html`);
   console.log(`  前台商城地址  : http://127.0.0.1:${PORT}/shop/index.html`);
+  console.log(`  海淘推荐原型  : http://127.0.0.1:${PORT}/gght-reco/index.html`);
   console.log(`========================================================`);
   setTimeout(async () => {
     try {
@@ -2621,4 +2770,14 @@ server.listen(PORT, HOST, () => {
       }
     }
   }, 300);
+  if (process.env.DISABLE_GGHT_RECO_WARMUP !== '1') {
+    setTimeout(() => {
+      try {
+        const s = gghtReco.getSummary();
+        console.log(`[GGHT-RECO] 逛逛海淘三档推荐引擎已就绪：${s.meta.stats.onSale} 款在售商品`);
+      } catch (err) {
+        console.warn('[GGHT-RECO] 后台预热异常:', err && err.message ? err.message : err);
+      }
+    }, 3500);
+  }
 });

@@ -746,9 +746,10 @@
   }
 
   var RAW = window.GG_RAW_DATA || null;
+  var GGHT = window.GG_GGHT_RECO || null;
   var meta = loadMeta();
   var ST = {
-    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'raw' | 'system'
+    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'raw' | 'gght-reco' | 'system'
     auditTab: 'approved', // 'approved' | 'pending'
     listViewMode: 'grid', // 'grid' | 'table'
     todoTab: 'main', // 'main' | 'extended'
@@ -962,6 +963,7 @@
     if (Array.isArray(boot.adminUsers)) ST.adminUsers = boot.adminUsers;
     if (boot.orderSummary) ST.orderSummary = boot.orderSummary;
     if (Array.isArray(boot.rawDatasets) && RAW) RAW.setDatasets(boot.rawDatasets);
+    if (boot.gghtRecoSummary && GGHT) GGHT.setInitialSummary(boot.gghtRecoSummary);
     if (boot.settings) ST.settings = boot.settings;
     if (boot.aiConfig) {
       var prevScenes = ST.aiConfig && ST.aiConfig.scenes ? ST.aiConfig.scenes : {};
@@ -1846,6 +1848,24 @@
       api: API,
       hasApi: function () { return HAS_API; },
       isRawNav: function () { return ST.nav === 'raw'; },
+      isViewer: function () { return !!(ST.currentUser && ST.currentUser.role === 'viewer'); },
+      esc: esc,
+      ico: ico,
+      render: render,
+      toast: toast,
+      copyText: copyText,
+      openModal: openModal,
+      openDrawer: openDrawer,
+      closeModal: closeModal,
+      renderSearchBox: renderSearchBox,
+      renderTableSkeleton: renderTableSkeleton
+    });
+  }
+  if (GGHT) {
+    GGHT.init({
+      api: API,
+      hasApi: function () { return HAS_API; },
+      isGghtRecoNav: function () { return ST.nav === 'gght-reco'; },
       isViewer: function () { return !!(ST.currentUser && ST.currentUser.role === 'viewer'); },
       esc: esc,
       ico: ico,
@@ -5736,7 +5756,8 @@
     var isSystem = ST.nav === 'system';
     var isOrders = ST.nav === 'orders';
     var isRaw = ST.nav === 'raw';
-    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders && !isRaw;
+    var isGghtReco = ST.nav === 'gght-reco';
+    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders && !isRaw && !isGghtReco;
     var isCreate = isBundles && ST.view === 'create';
     var isPickMain = isBundles && ST.view === 'pick-main';
     var combo = isCreate ? computePreviewCombo() : null;
@@ -5755,7 +5776,11 @@
       : '<span class="sync-pill" title="前台配置已同步"><i></i>' + (ST.publishedAt ? '已同步 ' + ST.publishedAt : '已同步') + '</span>';
 
     var topLeft, topRight, bodyHtml;
-    if (isRaw && RAW) {
+    if (isGghtReco && GGHT) {
+      topLeft = GGHT.renderTopLeft();
+      topRight = GGHT.renderTopRight();
+      bodyHtml = GGHT.renderView();
+    } else if (isRaw && RAW) {
       topLeft = RAW.renderTopLeft();
       topRight = RAW.renderTopRight();
       bodyHtml = RAW.renderView();
@@ -5957,8 +5982,15 @@
                   : '') +
               '</div>'
             : '') +
+          (GGHT
+            ? '<button class="adm-nav-item' + (isGghtReco ? ' on' : '') + '" data-act="nav-gght-reco" title="海淘三档推荐 (7)">' +
+                '<span class="ico">' + ico('trendingUp') + '</span>' +
+                '<span class="adm-nav-lbl">海淘三档推荐</span>' +
+                (GGHT.getOnSaleCount() ? '<span class="adm-nav-badge tnum">' + money(GGHT.getOnSaleCount()) + '</span>' : '') +
+              '</button>'
+            : '') +
           '<div class="adm-nav-group' + (sysOpen ? ' is-open' : '') + '">' +
-            '<button class="adm-nav-item' + (isSystem && !sysOpen ? ' on' : '') + '" data-act="toggle-sys-menu" title="系统管理 (7)">' +
+            '<button class="adm-nav-item' + (isSystem && !sysOpen ? ' on' : '') + '" data-act="toggle-sys-menu" title="系统管理 (8)">' +
               '<span class="ico">' + ico('settings') + '</span>' +
               '<span class="adm-nav-lbl">系统管理</span>' +
               '<span class="adm-nav-caret">' + ico('chevronRight', 'sm') + '</span>' +
@@ -5988,6 +6020,7 @@
           '</div>' +
           '<div class="adm-side-links">' +
             '<a class="adm-side-link" href="../shop/index.html" target="_blank" title="打开前台商城">' + ico('external', 'sm') + '<span>前台商城</span></a>' +
+            '<a class="adm-side-link" href="../gght-reco/index.html" target="_blank" title="打开逛逛海淘移动端推荐原型">' + ico('external', 'sm') + '<span>海淘推荐原型</span></a>' +
             '<button type="button" class="adm-side-link" data-act="open-shortcuts" title="快捷键说明 (?)">' + ico('keyboard', 'sm') + '<span>快捷键</span><span class="kbd">?</span></button>' +
             '<button type="button" class="adm-side-link is-danger" data-act="reset-all" title="恢复系统默认数据">' + ico('rotateCcw', 'sm') + '<span>恢复默认</span></button>' +
           '</div>' +
@@ -6558,9 +6591,23 @@
         }, idx === 0 ? '6' : '');
       });
     }
+    if (GGHT) {
+      push('页面导航', '海淘三档推荐', '管理 1档搭配 / 2档相似 / 3档首页推荐、订单导入与模板导出', 'trendingUp', '', function () {
+        ST.nav = 'gght-reco'; render(); GGHT.fetchList({ silentRender: false });
+      }, '7');
+      push('快捷操作', '海淘三档推荐 · 导入订单数据', '上传 .xlsx / .csv / .json 订单表或同步原始订单重算三档推荐', 'upload', '', function () {
+        ST.nav = 'gght-reco'; render(); GGHT.handleClick('gght-open-import');
+      });
+      push('快捷操作', '海淘三档推荐 · 导出 3 档 Excel', '按后台导出模板.xlsx 导出双工作表 3 档推荐结果', 'download', '', function () {
+        GGHT.handleClick('gght-export-all');
+      });
+      push('快捷操作', '打开海淘移动端推荐原型', '新标签页查看 gght-reco/index.html（实时联动最新结果）', 'external', '', function () {
+        window.open('../gght-reco/index.html', '_blank');
+      });
+    }
     push('页面导航', '系统管理 · 用户管理', '管理后台登录账号、角色权限与密码', 'userCheck', '', function () {
       ST.nav = 'system'; ST.sysTab = 'users'; ST.sysMenuOpen = true; render(); fetchAdminUsers(false);
-    }, '7');
+    }, '8');
     push('页面导航', '系统管理 · API 配置（AI 中转站）', '管理中转站地址、模型目录与分场景路由', 'cpu', '', function () {
       ST.nav = 'system'; ST.sysTab = 'api'; ST.sysApiSub = 'ai'; ST.sysMenuOpen = true; render();
     });
@@ -6747,7 +6794,7 @@
             '<div class="kbd-row"><span>聚焦当前搜索框</span><span class="kbd-keys"><span class="kbd">/</span></span></div>' +
             '<div class="kbd-row"><span>关闭弹窗 / 清空勾选</span><span class="kbd-keys"><span class="kbd">Esc</span></span></div>' +
             '<div class="kbd-row"><span>折叠 / 展开侧栏</span><span class="kbd-keys"><span class="kbd">[</span></span></div>' +
-            '<div class="kbd-row"><span>切换模块 1–7</span><span class="kbd-keys"><span class="kbd">1</span>–<span class="kbd">7</span></span></div>' +
+            '<div class="kbd-row"><span>切换模块 1–8</span><span class="kbd-keys"><span class="kbd">1</span>–<span class="kbd">8</span></span></div>' +
             '<div class="kbd-row"><span>快捷键指南</span><span class="kbd-keys"><span class="kbd">?</span></span></div>' +
           '</div>' +
           '<div class="kbd-sec"><h4>高效批量与审核</h4>' +
@@ -8608,6 +8655,12 @@
         window.scrollTo(0, 0);
         break;
       }
+      case 'nav-gght-reco':
+        ST.nav = 'gght-reco';
+        render();
+        if (GGHT) GGHT.fetchList({ silentRender: false });
+        window.scrollTo(0, 0);
+        break;
       case 'toggle-sys-menu':
         if (ST.sidebarCollapsed || ST.nav !== 'system') {
           ST.nav = 'system';
@@ -10063,6 +10116,7 @@
         else if (clearTarget === 'order_kw') ST.orderFilter.kw = '';
         else if (clearTarget === 'user_kw') ST.userFilter.kw = '';
         else if (clearTarget === 'raw_kw' && RAW) { RAW.handleClearSearch('raw_kw'); break; }
+        else if (clearTarget === 'gght_reco_kw' && GGHT) { GGHT.handleClearSearch('gght_reco_kw'); break; }
         render();
         var clearedInp = clearTarget ? document.getElementById(clearTarget) : null;
         if (clearedInp) clearedInp.focus();
@@ -10452,7 +10506,8 @@
         markDirty(); closeModal(); render(); toast('已新增组合上身图：' + lk);
         break;
       default:
-        if (RAW) RAW.handleClick(act, el, e);
+        if (RAW && RAW.handleClick(act, el, e)) break;
+        if (GGHT && GGHT.handleClick(act, el, e)) break;
         break;
     }
   });
@@ -10597,6 +10652,8 @@
         return true;
       case 'raw_kw':
         return !!(RAW && RAW.handleSearchInput(t, immediate));
+      case 'gght_reco_kw':
+        return !!(GGHT && GGHT.handleSearchInput(t, immediate));
       case 'pm_kw':
         if (ST.pairModal) {
           scheduleSearchRender(t, function (v) { if (ST.pairModal) ST.pairModal.kw = v; }, function () { if (ST.pairModal) openPairLibraryModal(); }, immediate);
@@ -10691,6 +10748,7 @@
   document.addEventListener('change', function (e) {
     var t = e.target;
     if (RAW && RAW.handleChange(t)) return;
+    if (GGHT && GGHT.handleChange(t)) return;
     var bind = t.getAttribute('data-bind');
     if (t.id === 'dm_rate_zhe') {
       if (ST.discountModal) {
@@ -11196,9 +11254,9 @@
       render();
       return;
     }
-    if (key >= '1' && key <= '7') {
+    if (key >= '1' && key <= '8') {
       e.preventDefault();
-      var navMap = { '1': 'bundles', '2': 'todo', '3': 'products', '4': 'models', '5': 'orders', '6': 'raw', '7': 'system' };
+      var navMap = { '1': 'bundles', '2': 'todo', '3': 'products', '4': 'models', '5': 'orders', '6': 'raw', '7': 'gght-reco', '8': 'system' };
       var targetNav = navMap[key];
       ST.nav = targetNav;
       if (targetNav === 'bundles') { ST.view = 'list'; ST.editingId = null; ST.bundleChecked = {}; ST.lastCheckedBundleId = null; }
@@ -11210,6 +11268,9 @@
         return;
       }
       render();
+      if (targetNav === 'gght-reco' && GGHT) {
+        GGHT.fetchList({ silentRender: false });
+      }
       if (targetNav === 'todo' && HAS_API) {
         if (ST.todoTab === 'extended') fetchExtProductsPage(!ST.extProdPage.loaded, false);
         else fetchTodoProductsPage(!ST.todoProdPage.loaded, false);
