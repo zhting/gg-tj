@@ -468,6 +468,18 @@
     testOpenApi: function (payload) { return req('POST', '/api/open-api/test', payload || {}); },
     getOpenApiLogs: function (limit) { return req('GET', '/api/open-api/logs', undefined, { limit: limit || 50 }); },
     getOpenApiDoc: function () { return req('GET', '/api/open-api/doc'); },
+    // Raw Data datasets
+    listRawDatasets: function () { return req('GET', '/api/raw-data/datasets'); },
+    queryRawData: function (categoryKey, query) {
+      return req('GET', '/api/raw-data/' + encodeURIComponent(categoryKey), undefined, query);
+    },
+    getRawDataRecord: function (categoryKey, rowId) {
+      return req('GET', '/api/raw-data/' + encodeURIComponent(categoryKey) + '/' + encodeURIComponent(rowId));
+    },
+    importRawData: function (payload) { return req('POST', '/api/raw-data/import', payload); },
+    resetRawData: function (categoryKey) {
+      return req('POST', '/api/raw-data/reset', categoryKey ? { categoryKey: categoryKey } : {});
+    },
     resetDemoData: function () { return req('POST', '/api/admin/reset', {}); },
     // Public Shop persistence
     listShopProducts: function (query) { return req('GET', '/api/shop/products', undefined, query); },
