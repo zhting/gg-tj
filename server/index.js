@@ -12,6 +12,8 @@ const ai = require('./ai');
 const outfitEngine = require('./outfit-engine');
 const openApi = require('./open-api');
 const gghtReco = require('./gght-reco-engine');
+const nanobotManager = require('./nanobot-manager');
+const nanobotProxy = require('./nanobot-proxy');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
@@ -873,7 +875,11 @@ function buildBootstrapPayload(adminSession) {
       gmv: analytics.gmv
     },
     rawDatasets: db.listRawDatasets(),
-    gghtRecoSummary: gghtReco.getSummaryFast()
+    gghtRecoSummary: gghtReco.getSummaryFast(),
+    nanobotSummary: {
+      installed: Boolean(nanobotManager.detectNanobotBinary()),
+      mode: nanobotManager.getSettings().mode
+    }
   };
 }
 
@@ -1266,10 +1272,149 @@ async function handleApi(req, res, urlObj) {
       }
     }
 
-    /* ---------- 以下所有接口均需管理端登录鉴权 ---------- */
-    const adminSession = getAdminSessionFromReq(req);
+    /* ---------- 以下所有接口均需管理端登录鉴权（或本机回环受限 MCP 内部令牌） ---------- */
+    let adminSession = getAdminSessionFromReq(req);
+    if (!adminSession && nanobotManager.verifyInternalMcpToken(req)) {
+      const mcpAllowed = (
+        pathname.startsWith('/api/internal/mcp/') ||
+        pathname.startsWith('/api/raw-data/') ||
+        pathname.startsWith('/api/gght-reco/') ||
+        pathname === '/api/products' ||
+        pathname === '/api/paired-sets' ||
+        pathname === '/api/orders' ||
+        pathname === '/api/analytics' ||
+        pathname === '/api/ai/recommend-plans'
+      );
+      if (!mcpAllowed) {
+        return sendJson(res, 403, { error: 'MCP 内部令牌无权访问系统配置或账号接口' });
+      }
+      adminSession = { id: 0, username: 'nanobot-mcp', role: 'operator', isInternalMcp: true };
+    }
     if (!adminSession) {
       return sendJson(res, 401, { error: '请先登录管理后台', code: 'AUTH_REQUIRED' });
+    }
+
+    if (method === 'GET' && pathname === '/api/internal/mcp/overview') {
+      const analytics = db.getShopAnalytics();
+      const rawDatasets = db.listRawDatasets();
+      const pairedSets = db.listPairedSets();
+      const approvedSets = pairedSets.filter((s) => (s.auditStatus || 'approved') === 'approved').length;
+      const pendingSets = pairedSets.filter((s) => s.auditStatus === 'pending').length;
+      const recoSummary = gghtReco.getSummaryFast();
+      return sendJson(res, 200, {
+        ok: true,
+        productStats: db.getProductStats(),
+        pairedSets: { total: pairedSets.length, approved: approvedSets, pending: pendingSets },
+        shopOrders: {
+          orderCount: analytics.orderCount,
+          bundleOrderCount: analytics.bundleOrderCount,
+          gmv: analytics.gmv
+        },
+        rawDatasets: rawDatasets.map((d) => ({
+          key: d.categoryKey,
+          name: d.categoryName,
+          storedCount: d.storedCount,
+          totalElements: d.totalElements
+        })),
+        gghtReco: recoSummary && recoSummary.meta ? {
+          onSale: recoSummary.meta.stats && recoSummary.meta.stats.onSale,
+          orders: recoSummary.meta.stats && recoSummary.meta.stats.orders,
+          validation: recoSummary.meta.validation || null,
+          tierStats: recoSummary.meta.tierStats || null,
+          recomputedAt: recoSummary.meta.recomputedAt || ''
+        } : null
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/internal/mcp/raw-profit-analysis') {
+      const kw = String(query.kw || '').trim();
+      const limit = Math.min(30, Math.max(3, Number(query.limit) || 10));
+      const allRes = db.queryRawData('order_profit', { kw, page: 1, pageSize: 5000, sort: 'profit_desc' });
+      const items = (allRes.items || []).map((it) => it._computed || it);
+      let orderAmtTotal = 0;
+      let profitTotal = 0;
+      let adUsdTotal = 0;
+      let purchRmbTotal = 0;
+      let logRmbTotal = 0;
+      let whRmbTotal = 0;
+      let profitOrders = 0;
+      let lossOrders = 0;
+      let zeroOrders = 0;
+      const byMall = {};
+      const byDay = {};
+      for (const c of items) {
+        const amt = Number(c.orderAmt) || 0;
+        const prof = Number(c.profit) || 0;
+        orderAmtTotal += amt;
+        profitTotal += prof;
+        adUsdTotal += Number(c.adCostUsd) || 0;
+        purchRmbTotal += (Number(c.purchCostRmb) || 0) + (Number(c.purchShipRmb) || 0);
+        logRmbTotal += Number(c.logCostRmb) || 0;
+        whRmbTotal += Number(c.whCostRmb) || 0;
+        if (prof > 0) profitOrders++;
+        else if (prof < 0) lossOrders++;
+        else zeroOrders++;
+
+        const mall = c.mall || '未知商城';
+        if (!byMall[mall]) byMall[mall] = { mall, orders: 0, orderAmtTwd: 0, profitTotal: 0, lossOrders: 0 };
+        byMall[mall].orders++;
+        byMall[mall].orderAmtTwd += amt;
+        byMall[mall].profitTotal += prof;
+        if (prof < 0) byMall[mall].lossOrders++;
+
+        const day = String(c.orderTime || '').slice(0, 10) || '未知日期';
+        if (!byDay[day]) byDay[day] = { date: day, orders: 0, orderAmtTwd: 0, profitTotal: 0, lossOrders: 0 };
+        byDay[day].orders++;
+        byDay[day].orderAmtTwd += amt;
+        byDay[day].profitTotal += prof;
+        if (prof < 0) byDay[day].lossOrders++;
+      }
+      const round2 = (v) => Math.round(v * 100) / 100;
+      const slimOrder = (c) => ({
+        orderNo: c.orderNo,
+        orderTime: c.orderTime,
+        mall: c.mall,
+        status: c.status,
+        orderAmtTwd: c.orderAmt,
+        adCostUsd: c.adCostUsd,
+        purchCostRmb: c.purchCostRmb,
+        logCostRmb: c.logCostRmb,
+        profit: c.profit,
+        margin: c.margin
+      });
+      const sortedDesc = items.slice().sort((a, b) => (Number(b.profit) || 0) - (Number(a.profit) || 0));
+      const sortedAsc = items.slice().sort((a, b) => (Number(a.profit) || 0) - (Number(b.profit) || 0));
+      return sendJson(res, 200, {
+        ok: true,
+        filterKw: kw,
+        totalOrders: items.length,
+        profitOrders,
+        lossOrders,
+        zeroOrders,
+        lossRatePct: items.length ? round2((lossOrders / items.length) * 100) : 0,
+        orderAmtTwdTotal: round2(orderAmtTotal),
+        profitTotal: round2(profitTotal),
+        adCostUsdTotal: round2(adUsdTotal),
+        purchCostRmbTotal: round2(purchRmbTotal),
+        logCostRmbTotal: round2(logRmbTotal),
+        whCostRmbTotal: round2(whRmbTotal),
+        byMall: Object.values(byMall).map((m) => ({
+          mall: m.mall,
+          orders: m.orders,
+          lossOrders: m.lossOrders,
+          orderAmtTwd: round2(m.orderAmtTwd),
+          profitTotal: round2(m.profitTotal)
+        })).sort((a, b) => b.orders - a.orders),
+        byDay: Object.values(byDay).map((d) => ({
+          date: d.date,
+          orders: d.orders,
+          lossOrders: d.lossOrders,
+          orderAmtTwd: round2(d.orderAmtTwd),
+          profitTotal: round2(d.profitTotal)
+        })).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 14),
+        topProfitOrders: sortedDesc.slice(0, limit).map(slimOrder),
+        topLossOrders: sortedAsc.filter((x) => (Number(x.profit) || 0) < 0).slice(0, limit).map(slimOrder)
+      });
     }
 
     if (method === 'GET' && pathname === '/api/bootstrap') {
@@ -2719,6 +2864,68 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true, summary });
     }
 
+    /* ---------- 管理端：蜗牛bot（官方 HKUDS/nanobot 边车服务） ---------- */
+    if (method === 'GET' && pathname === '/api/nanobot/status') {
+      const status = await nanobotManager.getStatus();
+      return sendJson(res, 200, { ok: true, status });
+    }
+
+    if (method === 'GET' && pathname === '/api/nanobot/logs') {
+      const limit = Number(query.limit) || 120;
+      return sendJson(res, 200, { ok: true, logs: nanobotManager.getLogs(limit) });
+    }
+
+    if (method === 'POST' && pathname === '/api/nanobot/start') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权启停蜗牛bot 服务' });
+      }
+      const status = await nanobotManager.start({ serverPort: PORT });
+      db.addSyncLog('蜗牛bot·启动服务', status.mode, status.version || 'nanobot', 0, status.ready ? 'ok' : 'warn', `操作人：${adminSession.username} · PID ${status.pid || '-'}`);
+      return sendJson(res, 200, { ok: true, status });
+    }
+
+    if (method === 'POST' && pathname === '/api/nanobot/stop') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权启停蜗牛bot 服务' });
+      }
+      const status = await nanobotManager.stop();
+      db.addSyncLog('蜗牛bot·停止服务', status.mode, 'nanobot', 0, 'ok', `操作人：${adminSession.username}`);
+      return sendJson(res, 200, { ok: true, status });
+    }
+
+    if (method === 'POST' && pathname === '/api/nanobot/restart') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权启停蜗牛bot 服务' });
+      }
+      const status = await nanobotManager.restart({ serverPort: PORT });
+      db.addSyncLog('蜗牛bot·重启服务', status.mode, status.version || 'nanobot', 0, status.ready ? 'ok' : 'warn', `操作人：${adminSession.username} · PID ${status.pid || '-'}`);
+      return sendJson(res, 200, { ok: true, status });
+    }
+
+    if (method === 'POST' && pathname === '/api/nanobot/sync-config') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权同步蜗牛bot 配置' });
+      }
+      const sync = nanobotManager.syncConfigAndWorkspace({ serverPort: PORT });
+      let status = await nanobotManager.getStatus();
+      if (status.managedRunning) {
+        status = await nanobotManager.restart({ serverPort: PORT });
+      }
+      db.addSyncLog('蜗牛bot·同步配置与技能', status.mode, sync.syncedModel || 'MCP+Skills', sync.mcpToolCount, 'ok', `操作人：${adminSession.username} · Skills ${sync.syncedSkills.join(',')}`);
+      return sendJson(res, 200, { ok: true, sync, status });
+    }
+
+    if (method === 'PUT' && pathname === '/api/nanobot/settings') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权修改蜗牛bot 配置' });
+      }
+      const body = await readBody(req);
+      const settings = nanobotManager.updateSettings(body || {});
+      const sync = nanobotManager.syncConfigAndWorkspace({ serverPort: PORT });
+      const status = await nanobotManager.getStatus();
+      return sendJson(res, 200, { ok: true, settings, sync, status });
+    }
+
     if (method === 'POST' && pathname === '/api/admin/reset') {
       db.resetDemoData();
       return sendJson(res, 200, { ok: true, bootstrap: buildBootstrapPayload(adminSession) });
@@ -2739,12 +2946,30 @@ const server = http.createServer((req, res) => {
     handleApi(req, res, urlObj);
     return;
   }
+  if (nanobotProxy.isNanobotProxyPath(urlObj.pathname)) {
+    nanobotProxy.proxyNanobotHttp(req, res, urlObj, getAdminSessionFromReq(req));
+    return;
+  }
   serveStatic(urlObj.pathname, res);
 });
 
+server.on('upgrade', (req, socket, head) => {
+  nanobotProxy.handleNanobotUpgrade(req, socket, head, getAdminSessionFromReq);
+});
+
+['SIGTERM', 'SIGINT'].forEach((sig) => {
+  process.on(sig, () => {
+    nanobotManager.shutdownSync();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  });
+});
+
 server.listen(PORT, HOST, () => {
+  nanobotManager.setServerPort(PORT);
   const cfg = db.getWoniugouConfig(false);
   const pStats = db.getProductStyleProfileStats();
+  const nbBin = nanobotManager.detectNanobotBinary();
   console.log(`========================================================`);
   console.log(`  逛逛运动 · 老客套装搭配生产系统 已在本地启动`);
   console.log(`  SQLite 数据库 : ${path.relative(ROOT_DIR, db.dbPath)}`);
@@ -2753,6 +2978,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  管理后台地址  : http://127.0.0.1:${PORT}/admin/index.html`);
   console.log(`  前台商城地址  : http://127.0.0.1:${PORT}/shop/index.html`);
   console.log(`  海淘推荐原型  : http://127.0.0.1:${PORT}/gght-reco/index.html`);
+  console.log(`  蜗牛bot 边车  : ${nbBin || '未安装（运行 bash nanobot/setup-nanobot.sh 安装）'}`);
   console.log(`========================================================`);
   setTimeout(async () => {
     try {
@@ -2770,6 +2996,9 @@ server.listen(PORT, HOST, () => {
       }
     }
   }, 300);
+  setTimeout(() => {
+    nanobotManager.maybeAutostart(PORT);
+  }, 2500);
   if (process.env.DISABLE_GGHT_RECO_WARMUP !== '1') {
     setTimeout(() => {
       try {

@@ -747,9 +747,10 @@
 
   var RAW = window.GG_RAW_DATA || null;
   var GGHT = window.GG_GGHT_RECO || null;
+  var NB = window.GG_NANOBOT || null;
   var meta = loadMeta();
   var ST = {
-    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'raw' | 'gght-reco' | 'system'
+    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'raw' | 'gght-reco' | 'nanobot' | 'system'
     auditTab: 'approved', // 'approved' | 'pending'
     listViewMode: 'grid', // 'grid' | 'table'
     todoTab: 'main', // 'main' | 'extended'
@@ -965,6 +966,7 @@
     if (boot.orderSummary) ST.orderSummary = boot.orderSummary;
     if (Array.isArray(boot.rawDatasets) && RAW) RAW.setDatasets(boot.rawDatasets);
     if (boot.gghtRecoSummary && GGHT) GGHT.setInitialSummary(boot.gghtRecoSummary);
+    if (boot.nanobotSummary && NB) NB.setInitialSummary(boot.nanobotSummary);
     if (boot.settings) ST.settings = boot.settings;
     if (boot.aiConfig) {
       var prevScenes = ST.aiConfig && ST.aiConfig.scenes ? ST.aiConfig.scenes : {};
@@ -1878,6 +1880,19 @@
       closeModal: closeModal,
       renderSearchBox: renderSearchBox,
       renderTableSkeleton: renderTableSkeleton
+    });
+  }
+  if (NB) {
+    NB.init({
+      api: API,
+      hasApi: function () { return HAS_API; },
+      isNanobotNav: function () { return ST.nav === 'nanobot'; },
+      isViewer: function () { return !!(ST.currentUser && ST.currentUser.role === 'viewer'); },
+      esc: esc,
+      ico: ico,
+      render: render,
+      toast: toast,
+      copyText: copyText
     });
   }
 
@@ -5758,7 +5773,8 @@
     var isOrders = ST.nav === 'orders';
     var isRaw = ST.nav === 'raw';
     var isGghtReco = ST.nav === 'gght-reco';
-    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders && !isRaw && !isGghtReco;
+    var isNanobot = ST.nav === 'nanobot';
+    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders && !isRaw && !isGghtReco && !isNanobot;
     var isCreate = isBundles && ST.view === 'create';
     var isPickMain = isBundles && ST.view === 'pick-main';
     var combo = isCreate ? computePreviewCombo() : null;
@@ -5777,7 +5793,11 @@
       : '<span class="sync-pill" title="前台配置已同步"><i></i>' + (ST.publishedAt ? '已同步 ' + ST.publishedAt : '已同步') + '</span>';
 
     var topLeft, topRight, bodyHtml;
-    if (isGghtReco && GGHT) {
+    if (isNanobot && NB) {
+      topLeft = NB.renderTopLeft();
+      topRight = NB.renderTopRight();
+      bodyHtml = NB.renderView();
+    } else if (isGghtReco && GGHT) {
       topLeft = GGHT.renderTopLeft();
       topRight = GGHT.renderTopRight();
       bodyHtml = GGHT.renderView();
@@ -6002,8 +6022,18 @@
                   : '') +
               '</div>'
             : '') +
+          (NB
+            ? (function () {
+                var nbBadge = NB.getSidebarBadge();
+                return '<button class="adm-nav-item' + (isNanobot ? ' on' : '') + '" data-act="nav-nanobot" title="蜗牛bot · AI 工作台 (8)">' +
+                  '<span class="ico">' + ico('sparkles') + '</span>' +
+                  '<span class="adm-nav-lbl">蜗牛bot</span>' +
+                  (nbBadge && nbBadge.text ? '<span class="adm-nav-badge' + (nbBadge.cls ? ' ' + nbBadge.cls : '') + '">' + esc(nbBadge.text) + '</span>' : '') +
+                '</button>';
+              })()
+            : '') +
           '<div class="adm-nav-group' + (sysOpen ? ' is-open' : '') + '">' +
-            '<button class="adm-nav-item' + (isSystem && !sysOpen ? ' on' : '') + '" data-act="toggle-sys-menu" title="系统管理 (8)">' +
+            '<button class="adm-nav-item' + (isSystem && !sysOpen ? ' on' : '') + '" data-act="toggle-sys-menu" title="系统管理 (9)">' +
               '<span class="ico">' + ico('settings') + '</span>' +
               '<span class="adm-nav-lbl">系统管理</span>' +
               '<span class="adm-nav-caret">' + ico('chevronRight', 'sm') + '</span>' +
@@ -6618,9 +6648,17 @@
         window.open('../gght-reco/index.html', '_blank');
       });
     }
+    if (NB) {
+      push('页面导航', '蜗牛bot · AI 工作台', '打开官方 HKUDS/nanobot 多会话工作台、查数分析与智能运营', 'sparkles', '', function () {
+        ST.nav = 'nanobot'; render(); NB.fetchStatus({ silentRender: false });
+      }, '8');
+      push('快捷操作', '蜗牛bot · 同步 AI 与 MCP 技能', '将当前 AI 中转站配置与 12 项业务 MCP 工具同步到 Nanobot', 'sliders', '', function () {
+        ST.nav = 'nanobot'; render(); NB.handleClick('nb-sync');
+      });
+    }
     push('页面导航', '系统管理 · 用户管理', '管理后台登录账号、角色权限与密码', 'userCheck', '', function () {
       ST.nav = 'system'; ST.sysTab = 'users'; ST.sysMenuOpen = true; render(); fetchAdminUsers(false);
-    }, '8');
+    }, '9');
     push('页面导航', '系统管理 · API 配置（AI 中转站）', '管理中转站地址、模型目录与分场景路由', 'cpu', '', function () {
       ST.nav = 'system'; ST.sysTab = 'api'; ST.sysApiSub = 'ai'; ST.sysMenuOpen = true; render();
     });
@@ -6807,7 +6845,7 @@
             '<div class="kbd-row"><span>聚焦当前搜索框</span><span class="kbd-keys"><span class="kbd">/</span></span></div>' +
             '<div class="kbd-row"><span>关闭弹窗 / 清空勾选</span><span class="kbd-keys"><span class="kbd">Esc</span></span></div>' +
             '<div class="kbd-row"><span>折叠 / 展开侧栏</span><span class="kbd-keys"><span class="kbd">[</span></span></div>' +
-            '<div class="kbd-row"><span>切换模块 1–8</span><span class="kbd-keys"><span class="kbd">1</span>–<span class="kbd">8</span></span></div>' +
+            '<div class="kbd-row"><span>切换模块 1–9</span><span class="kbd-keys"><span class="kbd">1</span>–<span class="kbd">9</span></span></div>' +
             '<div class="kbd-row"><span>快捷键指南</span><span class="kbd-keys"><span class="kbd">?</span></span></div>' +
           '</div>' +
           '<div class="kbd-sec"><h4>高效批量与审核</h4>' +
@@ -8687,6 +8725,12 @@
         if (GGHT) GGHT.fetchList({ silentRender: false });
         window.scrollTo(0, 0);
         break;
+      case 'nav-nanobot':
+        ST.nav = 'nanobot';
+        render();
+        if (NB) NB.fetchStatus({ silentRender: false });
+        window.scrollTo(0, 0);
+        break;
       case 'toggle-sys-menu':
         if (ST.sidebarCollapsed || ST.nav !== 'system') {
           ST.nav = 'system';
@@ -10534,6 +10578,7 @@
       default:
         if (RAW && RAW.handleClick(act, el, e)) break;
         if (GGHT && GGHT.handleClick(act, el, e)) break;
+        if (NB && NB.handleClick(act, el, e)) break;
         break;
     }
   });
@@ -11280,9 +11325,9 @@
       render();
       return;
     }
-    if (key >= '1' && key <= '8') {
+    if (key >= '1' && key <= '9') {
       e.preventDefault();
-      var navMap = { '1': 'bundles', '2': 'todo', '3': 'products', '4': 'models', '5': 'orders', '6': 'raw', '7': 'gght-reco', '8': 'system' };
+      var navMap = { '1': 'bundles', '2': 'todo', '3': 'products', '4': 'models', '5': 'orders', '6': 'raw', '7': 'gght-reco', '8': 'nanobot', '9': 'system' };
       var targetNav = navMap[key];
       ST.nav = targetNav;
       if (targetNav === 'bundles') { ST.view = 'list'; ST.editingId = null; ST.bundleChecked = {}; ST.lastCheckedBundleId = null; }
@@ -11297,6 +11342,9 @@
       render();
       if (targetNav === 'gght-reco' && GGHT) {
         GGHT.fetchList({ silentRender: false });
+      }
+      if (targetNav === 'nanobot' && NB) {
+        NB.fetchStatus({ silentRender: false });
       }
       if (targetNav === 'todo' && HAS_API) {
         if (ST.todoTab === 'extended') fetchExtProductsPage(!ST.extProdPage.loaded, false);

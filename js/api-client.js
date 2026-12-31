@@ -516,6 +516,14 @@
         });
       });
     },
+    // Nanobot (蜗牛bot) sidecar management
+    getNanobotStatus: function () { return req('GET', '/api/nanobot/status'); },
+    startNanobot: function () { return req('POST', '/api/nanobot/start', {}); },
+    stopNanobot: function () { return req('POST', '/api/nanobot/stop', {}); },
+    restartNanobot: function () { return req('POST', '/api/nanobot/restart', {}); },
+    syncNanobotConfig: function () { return req('POST', '/api/nanobot/sync-config', {}); },
+    saveNanobotSettings: function (payload) { return req('PUT', '/api/nanobot/settings', payload || {}); },
+    getNanobotLogs: function (limit) { return req('GET', '/api/nanobot/logs', undefined, { limit: limit || 120 }); },
     resetDemoData: function () { return req('POST', '/api/admin/reset', {}); },
     // Public Shop persistence
     listShopProducts: function (query) { return req('GET', '/api/shop/products', undefined, query); },
