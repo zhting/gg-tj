@@ -813,10 +813,32 @@
     loadPickerPage(1);
   }
 
+  function extractLevel1Cats(rawCats) {
+    var seen = {};
+    var out = [];
+    (rawCats || []).forEach(function (c) {
+      var l1 = Array.isArray(c) ? String(c[0] || '').trim() : String(c || '').trim();
+      if (l1 && !seen[l1]) { seen[l1] = true; out.push(l1); }
+    });
+    return out;
+  }
+
+  function syncPickerFormFields() {
+    if (!state.picker) return;
+    var nameEl = document.getElementById('pt_man_name');
+    var profEl = document.getElementById('pt_man_profile');
+    var kwEl = document.getElementById('pt_pick_kw');
+    if (nameEl) state.picker.name = nameEl.value;
+    if (profEl) state.picker.budgetProfile = profEl.value;
+    if (kwEl) state.picker.kw = kwEl.value;
+  }
+
   function loadPickerPage(page) {
     var pk = state.picker;
     if (!pk) return;
+    syncPickerFormFields();
     pk.page = page || 1;
+    pk.error = '';
     if (!ctx.hasApi()) {
       var all = (ctx.getLocalProducts ? ctx.getLocalProducts() : []);
       var kw = (pk.kw || '').trim().toLowerCase();
@@ -832,38 +854,55 @@
       renderManualPickerModal();
       return;
     }
+    var listFn = ctx.api && (ctx.api.listLocalProducts || ctx.api.listProducts);
+    if (typeof listFn !== 'function') {
+      pk.loading = false;
+      pk.error = '商品库接口未就绪，请刷新页面后重试';
+      renderManualPickerModal();
+      return;
+    }
     pk.loading = true;
     renderManualPickerModal();
-    ctx.api.listProducts({
+    listFn({
       page: pk.page,
       pageSize: pk.pageSize,
-      kw: pk.kw || undefined,
-      cat: pk.cat !== 'all' ? pk.cat : undefined,
+      kw: (pk.kw || '').trim() || undefined,
+      cat1: pk.cat !== 'all' ? pk.cat : undefined,
       light: 1
     }).then(function (res) {
       if (!state.picker) return;
       state.picker.loading = false;
-      state.picker.items = Array.isArray(res.items) ? res.items : [];
-      state.picker.total = Number(res.total) || 0;
-      state.picker.totalPages = Math.max(1, Number(res.totalPages) || 1);
+      state.picker.error = '';
+      var arr = Array.isArray(res && res.items) ? res.items : (Array.isArray(res && res.products) ? res.products : []);
+      state.picker.items = arr;
+      state.picker.total = Number(res && res.total) || arr.length || 0;
+      state.picker.totalPages = Math.max(1, Number(res && res.totalPages) || 1);
+      if (Array.isArray(res && res.categories) && res.categories.length) {
+        state.picker.categories = extractLevel1Cats(res.categories);
+      }
       renderManualPickerModal();
     }).catch(function (err) {
       if (!state.picker) return;
       state.picker.loading = false;
+      state.picker.error = (err && err.message) || '加载商品库失败';
       renderManualPickerModal();
-      ctx.toast('加载商品库失败：' + ((err && err.message) || ''));
+      ctx.toast('加载商品库失败：' + state.picker.error);
     });
   }
 
   function renderManualPickerModal() {
     var pk = state.picker;
     if (!pk) return;
-    var cats = (ctx && ctx.getCategories) ? ctx.getCategories() : [];
+    var cats = (Array.isArray(pk.categories) && pk.categories.length)
+      ? pk.categories
+      : extractLevel1Cats((ctx && ctx.getCategories) ? ctx.getCategories() : []);
     var selCount = Object.keys(pk.selected).filter(function (k) { return pk.selected[k]; }).length;
     var isAppend = pk.mode === 'append';
 
     var listHtml = pk.loading
       ? '<div style="padding:36px;text-align:center;color:var(--ink-3)">正在检索商品库…</div>'
+      : pk.error
+        ? '<div style="padding:32px;text-align:center;color:var(--danger);font-size:12.5px">加载商品库失败：' + esc(pk.error) + '</div>'
       : (pk.items.length
           ? '<div class="pt-picker-list">' +
               pk.items.map(function (p) {
@@ -871,8 +910,8 @@
                 var inSet = !!pk.existingMap[pid];
                 var checked = !!pk.selected[pid];
                 var img = p.productImageUrl || ((p.productSkus && p.productSkus[0] && p.productSkus[0].productImageUrl)) || '../image/placeholder.png';
-                var price = Math.round(Number(p.minPrice) || Number(p.maxPrice) || 0);
-                var catTxt = Array.isArray(p.catPath) ? p.catPath.join(' / ') : (p.catL1 || '');
+                var price = Math.round(Number(p.minPrice) || Number(p.maxPrice) || Number(p.originalPrice) || 0);
+                var catTxt = Array.isArray(p.catPath) ? p.catPath.filter(Boolean).join(' / ') : (p.categoryName || p.catL1 || '');
                 return '<label class="pt-picker-row' + (checked ? ' is-sel' : '') + (inSet ? ' is-disabled' : '') + '">' +
                   '<input type="checkbox"' + (checked ? ' checked' : '') + (inSet ? ' disabled' : '') + ' data-pt-pick-pid="' + pid + '">' +
                   '<img src="' + esc(img) + '" alt="">' +
@@ -1567,6 +1606,7 @@
         return true;
       case 'pt-pick-select-page':
         if (state.picker) {
+          syncPickerFormFields();
           (state.picker.items || []).forEach(function (p) {
             if (!state.picker.existingMap[p.id]) state.picker.selected[p.id] = true;
           });
@@ -1956,6 +1996,7 @@
       return true;
     }
     if (t.hasAttribute('data-pt-pick-pid') && state.picker) {
+      syncPickerFormFields();
       var pid = Number(t.getAttribute('data-pt-pick-pid'));
       if (t.checked) state.picker.selected[pid] = true;
       else delete state.picker.selected[pid];

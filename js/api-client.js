@@ -430,6 +430,7 @@
     getUpDownLogs: function (query) { return req('GET', '/api/woniugou/updown-logs', undefined, query); },
     // Admin domain data
     listLocalProducts: function (query) { return req('GET', '/api/products', undefined, query); },
+    listProducts: function (query) { return req('GET', '/api/products', undefined, query); },
     getLocalProduct: function (pid) { return req('GET', '/api/products/' + encodeURIComponent(pid)); },
     getProfileStats: function () { return req('GET', '/api/products/profile-stats'); },
     rebuildProfiles: function () { return req('POST', '/api/products/rebuild-profiles', {}); },

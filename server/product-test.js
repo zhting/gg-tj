@@ -736,8 +736,8 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
   // Pull candidate catalog from SQLite products table
   const qRes = dbMod.queryProducts({
     page: 1,
-    pageSize: 400,
-    cat: catFilter && catFilter !== 'all' ? catFilter : undefined,
+    pageSize: 200,
+    cat1: catFilter && catFilter !== 'all' ? catFilter : undefined,
     kw: kwFilter || undefined,
     light: true
   });
@@ -748,17 +748,19 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
     throw err;
   }
 
+  const isOffShelf = (p) => p && p.status !== null && p.status !== undefined && p.status !== '' && Number(p.status) === 0;
+
   // Filter out existing in target set & (optionally) already active tested items
   let filtered = pool.filter((p) => {
     const pid = Number(p.id);
     if (existingInTarget.has(pid)) return false;
     if (excludeTested && alreadyTestedPids.has(pid)) return false;
-    if (Number(p.status) === 0) return false;
+    if (isOffShelf(p)) return false;
     return true;
   });
   if (!filtered.length && excludeTested) {
     // Relax excludeTested if all items have been tested
-    filtered = pool.filter((p) => !existingInTarget.has(Number(p.id)) && Number(p.status) !== 0);
+    filtered = pool.filter((p) => !existingInTarget.has(Number(p.id)) && !isOffShelf(p));
   }
   if (!filtered.length) {
     const err = new Error('符合条件的商品均已加入当前测试集');
