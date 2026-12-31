@@ -58,12 +58,13 @@ function sendJson(res, status, data, extraHeaders) {
   res.end(body);
 }
 
-function readBody(req) {
+function readBody(req, maxBytes) {
+  const limit = maxBytes || (10 * 1024 * 1024);
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 10 * 1024 * 1024) {
+      if (raw.length > limit) {
         reject(new Error('Payload too large'));
         req.destroy();
       }
@@ -847,7 +848,8 @@ function buildBootstrapPayload(adminSession) {
       orderCount: analytics.orderCount,
       bundleOrderCount: analytics.bundleOrderCount,
       gmv: analytics.gmv
-    }
+    },
+    rawDatasets: db.listRawDatasets()
   };
 }
 
@@ -2510,6 +2512,63 @@ async function handleApi(req, res, urlObj) {
         db.addSyncLog('删除用户', 'auth', deleted.username, 1, 'ok', `操作人：${adminSession.username}`);
         return sendJson(res, 200, { ok: true, deleted, users: db.listAdminUsers() });
       }
+    }
+
+    if (method === 'GET' && pathname === '/api/raw-data/datasets') {
+      return sendJson(res, 200, { ok: true, datasets: db.listRawDatasets() });
+    }
+
+    if (method === 'POST' && pathname === '/api/raw-data/import') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权导入原始数据' });
+      }
+      const body = await readBody(req, 30 * 1024 * 1024);
+      const resImport = db.importRawDataPayload(body);
+      const totalInserted = (resImport.results || []).reduce((s, r) => s + (Number(r.insertedCount) || 0), 0);
+      const targetNames = (resImport.results || []).map((r) => r.categoryName).join('、');
+      db.addSyncLog(
+        '导入原始数据',
+        'local',
+        targetNames || '原始数据',
+        totalInserted,
+        'ok',
+        `操作人：${adminSession.username} · 导入 ${(resImport.results || []).length} 个分类，共 ${totalInserted} 条记录`
+      );
+      return sendJson(res, 200, { ok: true, ...resImport });
+    }
+
+    if (method === 'POST' && pathname === '/api/raw-data/reset') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权重置原始数据' });
+      }
+      const body = await readBody(req);
+      const categoryKey = body && body.categoryKey ? String(body.categoryKey).trim() : '';
+      const resReset = db.resetRawDataToSeed(categoryKey || undefined);
+      const totalCount = (resReset.results || []).reduce((s, r) => s + (Number(r.insertedCount) || 0), 0);
+      db.addSyncLog(
+        '重置原始数据',
+        'local',
+        categoryKey || '全部 6 个分类',
+        totalCount,
+        'ok',
+        `操作人：${adminSession.username} · 恢复默认样本 ${totalCount} 条`
+      );
+      return sendJson(res, 200, { ok: true, ...resReset });
+    }
+
+    const rawRecordMatch = pathname.match(/^\/api\/raw-data\/([^/]+)\/(\d+)$/);
+    if (method === 'GET' && rawRecordMatch) {
+      const catKey = decodeURIComponent(rawRecordMatch[1]);
+      const rec = db.getRawDataRecord(catKey, rawRecordMatch[2]);
+      if (!rec) return sendJson(res, 404, { ok: false, error: '未找到该条原始数据记录' });
+      return sendJson(res, 200, { ok: true, record: rec });
+    }
+
+    const rawCatMatch = pathname.match(/^\/api\/raw-data\/([^/]+)$/);
+    if (method === 'GET' && rawCatMatch) {
+      const catKey = decodeURIComponent(rawCatMatch[1]);
+      const data = db.queryRawData(catKey, query);
+      return sendJson(res, 200, { ok: true, ...data });
     }
 
     if (method === 'POST' && pathname === '/api/admin/reset') {

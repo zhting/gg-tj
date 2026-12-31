@@ -9,6 +9,7 @@ const woniugou = require('./woniugou');
 const auth = require('./auth');
 const ai = require('./ai');
 const outfitEngine = require('./outfit-engine');
+const rawData = require('./raw-data');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DEFAULT_DB_PATH = path.resolve(ROOT_DIR, process.env.DB_PATH || 'data/ggtj.db');
@@ -670,6 +671,7 @@ function getDb(opts = {}) {
   db.exec('PRAGMA foreign_keys = ON;');
   initSchema(db);
   seedIfEmpty(db);
+  rawData.seedRawDataIfEmpty(db);
   purgeLegacyPrototypeOutfitImages(db);
   purgeLegacyPreHmacProductsOnce(db);
   recomputeProductGendersOnce(db);
@@ -979,6 +981,7 @@ function initSchema(d) {
     CREATE INDEX IF NOT EXISTS idx_paired_sets_canonical ON paired_sets(canonical_key);
     CREATE INDEX IF NOT EXISTS idx_open_api_logs_created ON open_api_logs(id DESC);
   `);
+  rawData.initRawDataSchema(d);
 }
 
 function setSetting(d, key, val) {
@@ -4036,5 +4039,10 @@ module.exports = {
   createShopOrder,
   listShopOrders,
   recordShopEvent,
-  getShopAnalytics
+  getShopAnalytics,
+  listRawDatasets: () => rawData.listRawDatasets(getDb()),
+  queryRawData: (categoryKey, opts) => rawData.queryRawData(getDb(), categoryKey, opts),
+  getRawDataRecord: (categoryKey, rowId) => rawData.getRawDataRecord(getDb(), categoryKey, rowId),
+  importRawDataPayload: (payload) => rawData.importRawDataPayload(getDb(), payload),
+  resetRawDataToSeed: (categoryKey) => rawData.resetRawDataToSeed(getDb(), categoryKey)
 };

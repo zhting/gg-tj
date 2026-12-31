@@ -94,7 +94,12 @@
     puzzle: '<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>',
     shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
     key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
-    userCheck: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/>'
+    userCheck: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/>',
+    database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
+    activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+    trendingUp: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+    shoppingCart: '<circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/>',
+    dollarSign: '<line x1="12" y1="2" x2="12" y2="22"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>'
   };
   function ico(name, cls) {
     return '<svg class="ico-svg' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
@@ -740,15 +745,17 @@
     '</button>';
   }
 
+  var RAW = window.GG_RAW_DATA || null;
   var meta = loadMeta();
   var ST = {
-    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'system'
+    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'raw' | 'system'
     auditTab: 'approved', // 'approved' | 'pending'
     listViewMode: 'grid', // 'grid' | 'table'
     todoTab: 'main', // 'main' | 'extended'
     prodTab: 'snail', // 'snail' | 'local'
     sysTab: 'users', // 'users' | 'api'
     sysApiSub: 'ai', // 'ai' | 'woniugou'
+    rawMenuOpen: true,
     sysMenuOpen: true,
     view: 'list', // 'list' | 'pick-main' | 'create'
     detailMainPid: null,
@@ -954,6 +961,7 @@
     }
     if (Array.isArray(boot.adminUsers)) ST.adminUsers = boot.adminUsers;
     if (boot.orderSummary) ST.orderSummary = boot.orderSummary;
+    if (Array.isArray(boot.rawDatasets) && RAW) RAW.setDatasets(boot.rawDatasets);
     if (boot.settings) ST.settings = boot.settings;
     if (boot.aiConfig) {
       var prevScenes = ST.aiConfig && ST.aiConfig.scenes ? ST.aiConfig.scenes : {};
@@ -1831,6 +1839,25 @@
     }
     if (onDone) onDone(added, null);
     return added;
+  }
+
+  if (RAW) {
+    RAW.init({
+      api: API,
+      hasApi: function () { return HAS_API; },
+      isRawNav: function () { return ST.nav === 'raw'; },
+      isViewer: function () { return !!(ST.currentUser && ST.currentUser.role === 'viewer'); },
+      esc: esc,
+      ico: ico,
+      render: render,
+      toast: toast,
+      copyText: copyText,
+      openModal: openModal,
+      openDrawer: openDrawer,
+      closeModal: closeModal,
+      renderSearchBox: renderSearchBox,
+      renderTableSkeleton: renderTableSkeleton
+    });
   }
 
   if (HAS_API) {
@@ -5708,7 +5735,8 @@
     var isModels = ST.nav === 'models';
     var isSystem = ST.nav === 'system';
     var isOrders = ST.nav === 'orders';
-    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders;
+    var isRaw = ST.nav === 'raw';
+    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders && !isRaw;
     var isCreate = isBundles && ST.view === 'create';
     var isPickMain = isBundles && ST.view === 'pick-main';
     var combo = isCreate ? computePreviewCombo() : null;
@@ -5727,7 +5755,11 @@
       : '<span class="sync-pill" title="前台配置已同步"><i></i>' + (ST.publishedAt ? '已同步 ' + ST.publishedAt : '已同步') + '</span>';
 
     var topLeft, topRight, bodyHtml;
-    if (isOrders) {
+    if (isRaw && RAW) {
+      topLeft = RAW.renderTopLeft();
+      topRight = RAW.renderTopRight();
+      bodyHtml = RAW.renderView();
+    } else if (isOrders) {
       topLeft = '<div class="adm-top-l"><h1>订单与转化</h1></div>';
       topRight = '<div class="adm-top-r">' +
         '<button class="btn btn-ghost btn-sm" data-act="refresh-orders">' + ico('refresh', 'sm') + ' 刷新</button>' +
@@ -5853,7 +5885,10 @@
     }
 
     var sideCol = !!ST.sidebarCollapsed;
+    var rawOpen = ST.rawMenuOpen !== false;
     var sysOpen = ST.sysMenuOpen !== false;
+    var rawDatasets = RAW ? RAW.getDatasets() : [];
+    var rawActiveCat = RAW ? RAW.getActiveCategory() : 'orders';
     var userInitial = ((ST.currentUser && ST.currentUser.username) || 'A').slice(0, 1).toUpperCase();
     root.innerHTML = '<div class="adm-shell' + (sideCol ? ' is-side-collapsed' : '') + '">' +
       '<aside class="adm-side">' +
@@ -5900,8 +5935,30 @@
             '<span class="adm-nav-lbl">订单与转化</span>' +
             ((ST.orderSummary && ST.orderSummary.orderCount) ? '<span class="adm-nav-badge">' + ST.orderSummary.orderCount + '</span>' : '') +
           '</button>' +
+          (RAW
+            ? '<div class="adm-nav-group' + (rawOpen ? ' is-open' : '') + '">' +
+                '<button class="adm-nav-item' + (isRaw && !rawOpen ? ' on' : '') + '" data-act="toggle-raw-menu" title="原始数据 (6)">' +
+                  '<span class="ico">' + ico('database') + '</span>' +
+                  '<span class="adm-nav-lbl">原始数据</span>' +
+                  '<span class="adm-nav-badge tnum">' + rawDatasets.length + '</span>' +
+                  '<span class="adm-nav-caret">' + ico('chevronRight', 'sm') + '</span>' +
+                '</button>' +
+                (rawOpen
+                  ? '<div class="adm-nav-sub">' +
+                      rawDatasets.map(function (ds) {
+                        var subOn = isRaw && rawActiveCat === ds.categoryKey;
+                        return '<button class="adm-nav-sub-item' + (subOn ? ' on' : '') + '" data-act="nav-raw-cat" data-rawcat="' + esc(ds.categoryKey) + '" title="' + esc(ds.categoryName) + '（样本 ' + money(ds.storedCount) + ' / 远端 ' + money(ds.totalElements) + '）">' +
+                          '<span class="ico">' + ico(ds.icon || 'fileText', 'sm') + '</span>' +
+                          '<span class="adm-nav-lbl">' + esc(ds.shortName || ds.categoryName) + '</span>' +
+                          (ds.storedCount ? '<span class="adm-nav-badge tnum">' + money(ds.storedCount) + '</span>' : '') +
+                        '</button>';
+                      }).join('') +
+                    '</div>'
+                  : '') +
+              '</div>'
+            : '') +
           '<div class="adm-nav-group' + (sysOpen ? ' is-open' : '') + '">' +
-            '<button class="adm-nav-item' + (isSystem && !sysOpen ? ' on' : '') + '" data-act="toggle-sys-menu" title="系统管理 (6)">' +
+            '<button class="adm-nav-item' + (isSystem && !sysOpen ? ' on' : '') + '" data-act="toggle-sys-menu" title="系统管理 (7)">' +
               '<span class="ico">' + ico('settings') + '</span>' +
               '<span class="adm-nav-lbl">系统管理</span>' +
               '<span class="adm-nav-caret">' + ico('chevronRight', 'sm') + '</span>' +
@@ -6494,9 +6551,16 @@
     push('页面导航', '订单与转化', '查看实时订单与转化漏斗', 'receipt', '', function () {
       ST.nav = 'orders'; render(); fetchOrdersAndAnalytics(false);
     }, '5');
+    if (RAW) {
+      RAW.getDatasets().forEach(function (ds, idx) {
+        push('页面导航', '原始数据 · ' + ds.categoryName, ds.description || ('查看原始数据分类（' + ds.storedCount + ' 条）'), ds.icon || 'database', '', function () {
+          ST.nav = 'raw'; ST.rawMenuOpen = true; RAW.selectCategory(ds.categoryKey, false);
+        }, idx === 0 ? '6' : '');
+      });
+    }
     push('页面导航', '系统管理 · 用户管理', '管理后台登录账号、角色权限与密码', 'userCheck', '', function () {
       ST.nav = 'system'; ST.sysTab = 'users'; ST.sysMenuOpen = true; render(); fetchAdminUsers(false);
-    }, '6');
+    }, '7');
     push('页面导航', '系统管理 · API 配置（AI 中转站）', '管理中转站地址、模型目录与分场景路由', 'cpu', '', function () {
       ST.nav = 'system'; ST.sysTab = 'api'; ST.sysApiSub = 'ai'; ST.sysMenuOpen = true; render();
     });
@@ -6683,7 +6747,7 @@
             '<div class="kbd-row"><span>聚焦当前搜索框</span><span class="kbd-keys"><span class="kbd">/</span></span></div>' +
             '<div class="kbd-row"><span>关闭弹窗 / 清空勾选</span><span class="kbd-keys"><span class="kbd">Esc</span></span></div>' +
             '<div class="kbd-row"><span>折叠 / 展开侧栏</span><span class="kbd-keys"><span class="kbd">[</span></span></div>' +
-            '<div class="kbd-row"><span>切换模块 1–6</span><span class="kbd-keys"><span class="kbd">1</span>–<span class="kbd">6</span></span></div>' +
+            '<div class="kbd-row"><span>切换模块 1–7</span><span class="kbd-keys"><span class="kbd">1</span>–<span class="kbd">7</span></span></div>' +
             '<div class="kbd-row"><span>快捷键指南</span><span class="kbd-keys"><span class="kbd">?</span></span></div>' +
           '</div>' +
           '<div class="kbd-sec"><h4>高效批量与审核</h4>' +
@@ -8523,6 +8587,27 @@
           });
         }
         break;
+      case 'toggle-raw-menu':
+        if (ST.sidebarCollapsed || ST.nav !== 'raw') {
+          ST.nav = 'raw';
+          ST.rawMenuOpen = true;
+          if (RAW) RAW.selectCategory(RAW.getActiveCategory(), false);
+          else render();
+          window.scrollTo(0, 0);
+        } else {
+          ST.rawMenuOpen = !ST.rawMenuOpen;
+          render();
+        }
+        break;
+      case 'nav-raw-cat': {
+        var reqRawCat = el.getAttribute('data-rawcat') || (RAW ? RAW.getActiveCategory() : 'orders');
+        ST.nav = 'raw';
+        ST.rawMenuOpen = true;
+        if (RAW) RAW.selectCategory(reqRawCat, false);
+        else render();
+        window.scrollTo(0, 0);
+        break;
+      }
       case 'toggle-sys-menu':
         if (ST.sidebarCollapsed || ST.nav !== 'system') {
           ST.nav = 'system';
@@ -9977,6 +10062,7 @@
         else if (clearTarget === 'aic_catalog_kw') { syncAiFormToState(); ST.aiCatalogKw = ''; }
         else if (clearTarget === 'order_kw') ST.orderFilter.kw = '';
         else if (clearTarget === 'user_kw') ST.userFilter.kw = '';
+        else if (clearTarget === 'raw_kw' && RAW) { RAW.handleClearSearch('raw_kw'); break; }
         render();
         var clearedInp = clearTarget ? document.getElementById(clearTarget) : null;
         if (clearedInp) clearedInp.focus();
@@ -10365,6 +10451,9 @@
         ST.outfitLooks[lk] = lu;
         markDirty(); closeModal(); render(); toast('已新增组合上身图：' + lk);
         break;
+      default:
+        if (RAW) RAW.handleClick(act, el, e);
+        break;
     }
   });
 
@@ -10506,6 +10595,8 @@
       case 'user_kw':
         scheduleSearchRender(t, function (v) { ST.userFilter.kw = v; }, render, immediate);
         return true;
+      case 'raw_kw':
+        return !!(RAW && RAW.handleSearchInput(t, immediate));
       case 'pm_kw':
         if (ST.pairModal) {
           scheduleSearchRender(t, function (v) { if (ST.pairModal) ST.pairModal.kw = v; }, function () { if (ST.pairModal) openPairLibraryModal(); }, immediate);
@@ -10599,6 +10690,7 @@
 
   document.addEventListener('change', function (e) {
     var t = e.target;
+    if (RAW && RAW.handleChange(t)) return;
     var bind = t.getAttribute('data-bind');
     if (t.id === 'dm_rate_zhe') {
       if (ST.discountModal) {
@@ -11104,13 +11196,19 @@
       render();
       return;
     }
-    if (key >= '1' && key <= '6') {
+    if (key >= '1' && key <= '7') {
       e.preventDefault();
-      var navMap = { '1': 'bundles', '2': 'todo', '3': 'products', '4': 'models', '5': 'orders', '6': 'system' };
+      var navMap = { '1': 'bundles', '2': 'todo', '3': 'products', '4': 'models', '5': 'orders', '6': 'raw', '7': 'system' };
       var targetNav = navMap[key];
       ST.nav = targetNav;
       if (targetNav === 'bundles') { ST.view = 'list'; ST.editingId = null; ST.bundleChecked = {}; ST.lastCheckedBundleId = null; }
+      if (targetNav === 'raw') ST.rawMenuOpen = true;
       if (targetNav === 'system') ST.sysMenuOpen = true;
+      if (targetNav === 'raw' && RAW) {
+        RAW.selectCategory(RAW.getActiveCategory(), false);
+        window.scrollTo(0, 0);
+        return;
+      }
       render();
       if (targetNav === 'todo' && HAS_API) {
         if (ST.todoTab === 'extended') fetchExtProductsPage(!ST.extProdPage.loaded, false);
