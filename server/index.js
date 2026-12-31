@@ -1756,7 +1756,7 @@ async function handleApi(req, res, urlObj) {
         }
         updatedRec = Object.assign({}, existingRec, {
           name: renRes.name,
-          updatedAt: db.nowShort()
+          updatedAt: db.nowIso()
         });
         db.upsertPairedSet(updatedRec);
       }
