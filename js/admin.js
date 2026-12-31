@@ -302,16 +302,16 @@
 
   function defaultPairedSets() {
     return [
-      { id: 'ps_250151_250105_249800', code: 'DP-1001', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249800], name: '经典百搭小白鞋方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: true, updatedAt: '今天 10:15' },
-      { id: 'ps_250151_250105_249802', code: 'DP-1002', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249802], name: '潮流飞织机能方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '今天 10:15' },
-      { id: 'ps_250151_250105_249858', code: 'DP-1003', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249858], name: '大地色户外工装方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '手工精调', enabled: true, isLive: false, updatedAt: '昨天 18:40' },
-      { id: 'ps_250358_250151_249800', code: 'DP-1004', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249800], name: '女士灰T夹克小白鞋套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: false, updatedAt: '今天 11:02' },
-      { id: 'ps_250358_250151_249802', code: 'DP-1005', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249802], name: '女士运动飞织叠穿套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '今天 11:02' },
-      { id: 'ps_250358_250151_249858', code: 'DP-1006', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249858], name: '女士机能工装高帮套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '手工精调', enabled: false, isLive: false, updatedAt: '昨天 16:20' },
-      { id: 'ps_250105_250151_249800', code: 'DP-1007', auditStatus: 'approved', mainPid: 250105, matchPids: [250151, 249800], name: '马甲叠穿夹克小白鞋套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: false, updatedAt: '今天 09:30' },
-      { id: 'ps_250105_250151_249802', code: 'DP-1008', auditStatus: 'approved', mainPid: 250105, matchPids: [250151, 249802], name: '马甲潮流飞织运动套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '今天 09:30' },
-      { id: 'ps_249800_250151_250105', code: 'DP-1009', auditStatus: 'pending', mainPid: 249800, matchPids: [250151, 250105], name: '小白鞋通勤夹克马甲套', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: 'AI 一键搭配', enabled: true, isLive: false, updatedAt: '今天 14:20' },
-      { id: 'ps_249878_250358_249800', code: 'DP-1010', auditStatus: 'pending', mainPid: 249878, matchPids: [250358, 249800], name: '月牙包轻运动出行套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '单独选品搭配', enabled: true, isLive: false, updatedAt: '今天 14:35' }
+      { id: 'ps_250151_250105_249800', code: 'DP-1001', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249800], name: '经典百搭小白鞋方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: true, updatedAt: '2026-12-29 10:15:00' },
+      { id: 'ps_250151_250105_249802', code: 'DP-1002', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249802], name: '潮流飞织机能方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '2026-12-29 10:15:00' },
+      { id: 'ps_250151_250105_249858', code: 'DP-1003', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249858], name: '大地色户外工装方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '手工精调', enabled: true, isLive: false, updatedAt: '2026-12-28 18:40:00' },
+      { id: 'ps_250358_250151_249800', code: 'DP-1004', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249800], name: '女士灰T夹克小白鞋套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: false, updatedAt: '2026-12-29 11:02:00' },
+      { id: 'ps_250358_250151_249802', code: 'DP-1005', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249802], name: '女士运动飞织叠穿套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '2026-12-29 11:02:00' },
+      { id: 'ps_250358_250151_249858', code: 'DP-1006', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249858], name: '女士机能工装高帮套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '手工精调', enabled: false, isLive: false, updatedAt: '2026-12-28 16:20:00' },
+      { id: 'ps_250105_250151_249800', code: 'DP-1007', auditStatus: 'approved', mainPid: 250105, matchPids: [250151, 249800], name: '马甲叠穿夹克小白鞋套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: false, updatedAt: '2026-12-29 09:30:00' },
+      { id: 'ps_250105_250151_249802', code: 'DP-1008', auditStatus: 'approved', mainPid: 250105, matchPids: [250151, 249802], name: '马甲潮流飞织运动套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '2026-12-29 09:30:00' },
+      { id: 'ps_249800_250151_250105', code: 'DP-1009', auditStatus: 'pending', mainPid: 249800, matchPids: [250151, 250105], name: '小白鞋通勤夹克马甲套', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: 'AI 一键搭配', enabled: true, isLive: false, updatedAt: '2026-12-29 14:20:00' },
+      { id: 'ps_249878_250358_249800', code: 'DP-1010', auditStatus: 'pending', mainPid: 249878, matchPids: [250358, 249800], name: '月牙包轻运动出行套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '单独选品搭配', enabled: true, isLive: false, updatedAt: '2026-12-29 14:35:00' }
     ];
   }
 
@@ -351,7 +351,9 @@
 
   function nowTimeLabel() {
     var now = new Date();
-    return '今天 ' + now.getHours().toString().padStart(2, '0') + ':' + now.getMinutes().toString().padStart(2, '0');
+    var pad = function (n) { return String(n).padStart(2, '0'); };
+    return now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + ' '
+      + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
   }
 
   function defaultModels() {

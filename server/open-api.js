@@ -169,9 +169,7 @@ function toAbsoluteUrl(rawUrl, baseUrl) {
 }
 
 function formatServerTime(date) {
-  const d = date || new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return db.formatDateTime(date);
 }
 
 function parseTimeMs(raw) {
@@ -180,19 +178,13 @@ function parseTimeMs(raw) {
   if (!s) return null;
   if (/^\d{10}$/.test(s)) return Number(s) * 1000;
   if (/^\d{13}$/.test(s)) return Number(s);
-  const norm = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(:\d{2})?$/.test(s)
-    ? s.replace(' ', 'T')
-    : s;
-  const ms = Date.parse(norm);
-  return Number.isFinite(ms) ? ms : null;
+  if (/^(今天|昨天|前天|刚刚)/.test(s)) return null;
+  const d = db.parseDateTime(s);
+  return d ? d.getTime() : null;
 }
 
 function normalizeUpdatedAt(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return '';
-  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}$/.test(s)) return `${s}:00`;
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(s)) return s.slice(0, 19).replace('T', ' ');
-  return s;
+  return db.normalizeDateTime(raw);
 }
 
 function formatDiscountLabel(rate) {
@@ -499,7 +491,7 @@ function queryExternalOutfits(params = {}, baseUrl = '', cfg = {}) {
     if (pieceCount != null && allPids.length !== pieceCount) return false;
     if (isLiveParam != null && Boolean(s.isLive) !== isLiveParam) return false;
     if (sinceMs != null) {
-      const uMs = parseTimeMs(s.updatedAt);
+      const uMs = parseTimeMs(normalizeUpdatedAt(s.updatedAt));
       if (uMs == null || uMs < sinceMs) return false;
     }
     return true;
@@ -590,8 +582,8 @@ function queryExternalOutfitsByProduct(params = {}, baseUrl = '', cfg = {}) {
   ranked.sort((a, b) => {
     if (a.matchTier !== b.matchTier) return a.matchTier - b.matchTier;
     if (Boolean(a.set.isLive) !== Boolean(b.set.isLive)) return b.set.isLive ? 1 : -1;
-    const ta = parseTimeMs(a.set.updatedAt) || 0;
-    const tb = parseTimeMs(b.set.updatedAt) || 0;
+    const ta = parseTimeMs(normalizeUpdatedAt(a.set.updatedAt)) || 0;
+    const tb = parseTimeMs(normalizeUpdatedAt(b.set.updatedAt)) || 0;
     return tb - ta;
   });
 
@@ -641,6 +633,7 @@ module.exports = {
   toAbsoluteUrl,
   formatServerTime,
   parseTimeMs,
+  normalizeUpdatedAt,
   buildOutfitDto,
   queryExternalOutfits,
   queryExternalOutfitsByProduct,

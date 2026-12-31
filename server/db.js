@@ -15,16 +15,89 @@ const DEFAULT_DB_PATH = path.resolve(ROOT_DIR, process.env.DB_PATH || 'data/ggtj
 
 let db = null;
 
-function nowIso() {
-  const d = new Date();
+function formatDateTime(date) {
+  const d = (date instanceof Date && Number.isFinite(date.getTime())) ? date : new Date();
   const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+function nowIso() {
+  return formatDateTime(new Date());
+}
+
 function nowShort() {
-  const d = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  return `今天 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return nowIso();
+}
+
+function parseDateTime(raw, refDate) {
+  if (raw == null || raw === '') return null;
+  if (raw instanceof Date) {
+    return Number.isFinite(raw.getTime()) ? raw : null;
+  }
+  const s = String(raw).trim();
+  if (!s) return null;
+  const ref = (refDate instanceof Date && Number.isFinite(refDate.getTime())) ? refDate : new Date();
+
+  if (/^\d{10}$/.test(s)) {
+    const d = new Date(Number(s) * 1000);
+    return Number.isFinite(d.getTime()) ? d : null;
+  }
+  if (/^\d{13}$/.test(s)) {
+    const d = new Date(Number(s));
+    return Number.isFinite(d.getTime()) ? d : null;
+  }
+
+  const mStd = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?(?:\.\d+)?)?$/);
+  if (mStd) {
+    const yr = Number(mStd[1]);
+    const mo = Number(mStd[2]);
+    const dy = Number(mStd[3]);
+    const hr = mStd[4] != null ? Number(mStd[4]) : 0;
+    const mi = mStd[5] != null ? Number(mStd[5]) : 0;
+    const sc = mStd[6] != null ? Number(mStd[6]) : 0;
+    if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31 && hr >= 0 && hr <= 23 && mi >= 0 && mi <= 59 && sc >= 0 && sc <= 59) {
+      const d = new Date(yr, mo - 1, dy, hr, mi, sc);
+      if (Number.isFinite(d.getTime()) && d.getFullYear() === yr && d.getMonth() === mo - 1 && d.getDate() === dy) {
+        return d;
+      }
+    }
+    return null;
+  }
+
+  const mRel = s.match(/^(今天|昨天|前天)\s*(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/);
+  if (mRel) {
+    const dayOffset = mRel[1] === '昨天' ? -1 : (mRel[1] === '前天' ? -2 : 0);
+    const hr = Number(mRel[2]);
+    const mi = Number(mRel[3]);
+    const sc = mRel[4] != null ? Number(mRel[4]) : 0;
+    if (hr >= 0 && hr <= 23 && mi >= 0 && mi <= 59 && sc >= 0 && sc <= 59) {
+      const d = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + dayOffset, hr, mi, sc);
+      if (dayOffset === 0 && d.getTime() > ref.getTime() + 5 * 60 * 1000) {
+        d.setDate(d.getDate() - 1);
+      }
+      return d;
+    }
+    return null;
+  }
+  if (s === '刚刚') return new Date(ref.getTime());
+
+  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}[T\s]\d{1,2}:\d{1,2}/.test(s) || /(?:GMT|UTC|Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const ms = Date.parse(s);
+    if (Number.isFinite(ms)) {
+      return new Date(ms);
+    }
+  }
+  return null;
+}
+
+function normalizeDateTime(raw, opts = {}) {
+  const ref = (opts && opts.refDate instanceof Date && Number.isFinite(opts.refDate.getTime()))
+    ? opts.refDate
+    : new Date();
+  const parsed = parseDateTime(raw, ref);
+  if (parsed) return formatDateTime(parsed);
+  if (opts && opts.fallbackNow === false) return '';
+  return formatDateTime(ref);
 }
 
 function safeJsonParse(str, fallback) {
@@ -65,16 +138,16 @@ const NATIVE_COST_MAP = {
 
 function defaultPairedSets() {
   return [
-    { id: 'ps_250151_250105_249800', code: 'DP-1001', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249800], name: '经典百搭小白鞋方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: true, updatedAt: '今天 10:15' },
-    { id: 'ps_250151_250105_249802', code: 'DP-1002', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249802], name: '潮流飞织机能方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '今天 10:15' },
-    { id: 'ps_250151_250105_249858', code: 'DP-1003', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249858], name: '大地色户外工装方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '手工精调', enabled: true, isLive: false, updatedAt: '昨天 18:40' },
-    { id: 'ps_250358_250151_249800', code: 'DP-1004', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249800], name: '女士灰T夹克小白鞋套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: false, updatedAt: '今天 11:02' },
-    { id: 'ps_250358_250151_249802', code: 'DP-1005', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249802], name: '女士运动飞织叠穿套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '今天 11:02' },
-    { id: 'ps_250358_250151_249858', code: 'DP-1006', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249858], name: '女士机能工装高帮套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '手工精调', enabled: false, isLive: false, updatedAt: '昨天 16:20' },
-    { id: 'ps_250105_250151_249800', code: 'DP-1007', auditStatus: 'approved', mainPid: 250105, matchPids: [250151, 249800], name: '马甲叠穿夹克小白鞋套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: false, updatedAt: '今天 09:30' },
-    { id: 'ps_250105_250151_249802', code: 'DP-1008', auditStatus: 'approved', mainPid: 250105, matchPids: [250151, 249802], name: '马甲潮流飞织运动套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '今天 09:30' },
-    { id: 'ps_249800_250151_250105', code: 'DP-1009', auditStatus: 'pending', mainPid: 249800, matchPids: [250151, 250105], name: '小白鞋通勤夹克马甲套', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: 'AI 一键搭配', enabled: true, isLive: false, updatedAt: '今天 14:20' },
-    { id: 'ps_249878_250358_249800', code: 'DP-1010', auditStatus: 'pending', mainPid: 249878, matchPids: [250358, 249800], name: '月牙包轻运动出行套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '单独选品搭配', enabled: true, isLive: false, updatedAt: '今天 14:35' }
+    { id: 'ps_250151_250105_249800', code: 'DP-1001', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249800], name: '经典百搭小白鞋方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: true, updatedAt: '2026-12-29 10:15:00' },
+    { id: 'ps_250151_250105_249802', code: 'DP-1002', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249802], name: '潮流飞织机能方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '2026-12-29 10:15:00' },
+    { id: 'ps_250151_250105_249858', code: 'DP-1003', auditStatus: 'approved', mainPid: 250151, matchPids: [250105, 249858], name: '大地色户外工装方案', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '手工精调', enabled: true, isLive: false, updatedAt: '2026-12-28 18:40:00' },
+    { id: 'ps_250358_250151_249800', code: 'DP-1004', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249800], name: '女士灰T夹克小白鞋套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: false, updatedAt: '2026-12-29 11:02:00' },
+    { id: 'ps_250358_250151_249802', code: 'DP-1005', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249802], name: '女士运动飞织叠穿套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '2026-12-29 11:02:00' },
+    { id: 'ps_250358_250151_249858', code: 'DP-1006', auditStatus: 'approved', mainPid: 250358, matchPids: [250151, 249858], name: '女士机能工装高帮套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '手工精调', enabled: false, isLive: false, updatedAt: '2026-12-28 16:20:00' },
+    { id: 'ps_250105_250151_249800', code: 'DP-1007', auditStatus: 'approved', mainPid: 250105, matchPids: [250151, 249800], name: '马甲叠穿夹克小白鞋套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '百搭通勤', enabled: true, isLive: false, updatedAt: '2026-12-29 09:30:00' },
+    { id: 'ps_250105_250151_249802', code: 'DP-1008', auditStatus: 'approved', mainPid: 250105, matchPids: [250151, 249802], name: '马甲潮流飞织运动套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: '运动街头', enabled: true, isLive: false, updatedAt: '2026-12-29 09:30:00' },
+    { id: 'ps_249800_250151_250105', code: 'DP-1009', auditStatus: 'pending', mainPid: 249800, matchPids: [250151, 250105], name: '小白鞋通勤夹克马甲套', tplName: '運動穿搭三件組', rate: 0.8, source: 'ai', styleLabel: 'AI 一键搭配', enabled: true, isLive: false, updatedAt: '2026-12-29 14:20:00' },
+    { id: 'ps_249878_250358_249800', code: 'DP-1010', auditStatus: 'pending', mainPid: 249878, matchPids: [250358, 249800], name: '月牙包轻运动出行套装', tplName: '運動穿搭三件組', rate: 0.8, source: 'manual', styleLabel: '单独选品搭配', enabled: true, isLive: false, updatedAt: '2026-12-29 14:35:00' }
   ];
 }
 
@@ -568,6 +641,26 @@ async function backfillProductStyleProfilesOnceAsync(dArg, opts = {}) {
   return payload;
 }
 
+function normalizeLegacyPairedSetTimestamps(d) {
+  const STRICT_DT_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+  const rows = d.prepare('SELECT id, updated_at FROM paired_sets').all();
+  const toFix = rows.filter((r) => !STRICT_DT_RE.test(String(r.updated_at || '').trim()));
+  if (!toFix.length) return 0;
+  const refNow = new Date();
+  const upd = d.prepare('UPDATE paired_sets SET updated_at = ? WHERE id = ?');
+  d.exec('BEGIN');
+  try {
+    for (const r of toFix) {
+      upd.run(normalizeDateTime(r.updated_at, { refDate: refNow }), r.id);
+    }
+    d.exec('COMMIT');
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch (e) {}
+    throw err;
+  }
+  return toFix.length;
+}
+
 function getDb(opts = {}) {
   if (db) return db;
   const dbPath = DEFAULT_DB_PATH;
@@ -580,6 +673,7 @@ function getDb(opts = {}) {
   purgeLegacyPrototypeOutfitImages(db);
   purgeLegacyPreHmacProductsOnce(db);
   recomputeProductGendersOnce(db);
+  normalizeLegacyPairedSetTimestamps(db);
   if (!opts || !opts.deferStyleProfileBackfill) {
     backfillProductStyleProfilesOnce(db);
   }
@@ -2490,7 +2584,7 @@ function listPairedSets() {
       isMock: r.is_mock !== 0,
       aiMode: r.ai_mode || '',
       aiNote: r.ai_note || '',
-      updatedAt: r.updated_at
+      updatedAt: normalizeDateTime(r.updated_at)
     };
   });
 }
@@ -2610,7 +2704,7 @@ function upsertPairedSet(r) {
     r.source || 'ai', JSON.stringify(r.genImages || ['model']), sanitizeNonPrototypeUrl(r.flatlayUrl), sanitizeNonPrototypeUrl(r.modelLookUrl),
     r.matchedModel ? JSON.stringify(r.matchedModel) : null, r.styleLabel || '',
     r.enabled === false ? 0 : 1, r.isLive ? 1 : 0, isMock,
-    String(r.aiMode || ''), String(r.aiNote || ''), r.updatedAt || nowShort(),
+    String(r.aiMode || ''), String(r.aiNote || ''), normalizeDateTime(r.updatedAt),
     canonicalKey,
     String(r.batchId || ''),
     String(r.genMode || ''),
@@ -2684,7 +2778,8 @@ function savePairedSetWithBatchDisambiguation(rec, opts = {}) {
   if (usedKeys && finalKey) usedKeys.add(finalKey);
   const toSave = Object.assign({}, rec, {
     canonicalKey: finalKey,
-    batchId: rec.batchId || batchId
+    batchId: rec.batchId || batchId,
+    updatedAt: normalizeDateTime(rec.updatedAt)
   });
   upsertPairedSet(toSave);
   return Object.assign({}, toSave, { collisionDisambiguated });
@@ -2706,10 +2801,10 @@ function bulkApprovePending(ids) {
   const d = getDb();
   if (Array.isArray(ids) && ids.length) {
     const stmt = d.prepare("UPDATE paired_sets SET audit_status = 'approved', updated_at = ? WHERE id = ?");
-    const ts = nowShort();
+    const ts = nowIso();
     for (const id of ids) stmt.run(ts, String(id));
   } else {
-    d.prepare("UPDATE paired_sets SET audit_status = 'approved', updated_at = ? WHERE audit_status = 'pending'").run(nowShort());
+    d.prepare("UPDATE paired_sets SET audit_status = 'approved', updated_at = ? WHERE audit_status = 'pending'").run(nowIso());
   }
 }
 
@@ -2747,7 +2842,7 @@ function bulkUpdatePairedSetRate(ids, rate, opts = {}) {
     throw err;
   }
 
-  const ts = nowShort();
+  const ts = nowIso();
   let touchedLive = false;
   d.exec('BEGIN');
   try {
@@ -2932,7 +3027,8 @@ function getOpenApiConfig(includeSecrets = false) {
   const publicBaseUrl = String(getSetting(d, 'open_api_public_base_url', process.env.OPEN_API_PUBLIC_BASE_URL || '')).trim().replace(/\/+$/, '');
   const onlyWoniugouRaw = getSetting(d, 'open_api_only_woniugou', '0');
   const onlyWoniugouDefault = onlyWoniugouRaw === '1' || onlyWoniugouRaw === 'true';
-  const secretUpdatedAt = String(getSetting(d, 'open_api_secret_updated_at', '')).trim();
+  const rawSecretUpdatedAt = String(getSetting(d, 'open_api_secret_updated_at', '')).trim();
+  const secretUpdatedAt = rawSecretUpdatedAt ? (normalizeDateTime(rawSecretUpdatedAt, { fallbackNow: false }) || rawSecretUpdatedAt) : '';
   const hasAppKey = Boolean(appKey);
   const hasAppSecret = Boolean(appSecret);
   const appSecretPreview = appSecret
@@ -2986,7 +3082,7 @@ function updateOpenApiConfig(payload = {}) {
   } else if (payload.rotateSecret) {
     generatedSecret = crypto.randomBytes(24).toString('hex');
     setSetting(d, 'open_api_app_secret', generatedSecret);
-    setSetting(d, 'open_api_secret_updated_at', nowShort());
+    setSetting(d, 'open_api_secret_updated_at', nowIso());
     if (!String(getSetting(d, 'open_api_app_key', '')).trim()) {
       setSetting(d, 'open_api_app_key', 'woniugou_outfit');
     }
@@ -2998,7 +3094,7 @@ function updateOpenApiConfig(payload = {}) {
       throw err;
     }
     setSetting(d, 'open_api_app_secret', sec);
-    setSetting(d, 'open_api_secret_updated_at', nowShort());
+    setSetting(d, 'open_api_secret_updated_at', nowIso());
   }
 
   if (typeof payload.enabled === 'boolean' && !payload.clearSecret) {
@@ -3008,7 +3104,7 @@ function updateOpenApiConfig(payload = {}) {
       if (!curSec) {
         generatedSecret = crypto.randomBytes(24).toString('hex');
         setSetting(d, 'open_api_app_secret', generatedSecret);
-        setSetting(d, 'open_api_secret_updated_at', nowShort());
+        setSetting(d, 'open_api_secret_updated_at', nowIso());
       }
       const curKey = String(getSetting(d, 'open_api_app_key', process.env.OPEN_API_APP_KEY || '')).trim();
       if (!curKey) {
@@ -3217,7 +3313,7 @@ function saveBundleCfgAndPublish(cfg, fromListId) {
   try {
     if (fromListId) {
       d.prepare('UPDATE paired_sets SET is_live = 0').run();
-      d.prepare("UPDATE paired_sets SET is_live = 1, audit_status = 'approved', enabled = 1, updated_at = ? WHERE id = ?").run(nowShort(), String(fromListId));
+      d.prepare("UPDATE paired_sets SET is_live = 1, audit_status = 'approved', enabled = 1, updated_at = ? WHERE id = ?").run(nowIso(), String(fromListId));
     }
     setSetting(d, 'bundle_cfg', JSON.stringify(sanitizeBundleCfgObject(cfg)));
     setSetting(d, 'published_at', nowIso());
@@ -3857,6 +3953,9 @@ module.exports = {
   dbPath: DEFAULT_DB_PATH,
   initDb: getDb,
   getDb,
+  formatDateTime,
+  parseDateTime,
+  normalizeDateTime,
   nowIso,
   nowShort,
   upsertProduct,
