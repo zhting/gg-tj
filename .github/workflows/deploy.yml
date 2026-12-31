@@ -41,6 +41,7 @@ jobs:
             --exclude='.github' \
             --exclude='data' \
             --exclude='.env' \
+            --exclude='.nanobot-venv' \
             -e "ssh -i ~/.ssh/id_ed25519 -p ${DEPLOY_PORT:-22} -o StrictHostKeyChecking=yes" \
             ./ "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/gg-tj/app/"
 

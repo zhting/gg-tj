@@ -4044,5 +4044,7 @@ module.exports = {
   queryRawData: (categoryKey, opts) => rawData.queryRawData(getDb(), categoryKey, opts),
   getRawDataRecord: (categoryKey, rowId) => rawData.getRawDataRecord(getDb(), categoryKey, rowId),
   importRawDataPayload: (payload) => rawData.importRawDataPayload(getDb(), payload),
-  resetRawDataToSeed: (categoryKey) => rawData.resetRawDataToSeed(getDb(), categoryKey)
+  resetRawDataToSeed: (categoryKey) => rawData.resetRawDataToSeed(getDb(), categoryKey),
+  getAppSetting: (key, fallback = '') => getSetting(getDb(), key, fallback),
+  setAppSetting: (key, val) => setSetting(getDb(), key, val)
 };

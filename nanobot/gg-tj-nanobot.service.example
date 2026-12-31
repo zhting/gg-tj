@@ -1,0 +1,17 @@
+[Unit]
+Description=GG-TJ Nanobot (蜗牛bot) AI Agent Gateway Sidecar
+After=network.target gg-tj.service
+Wants=gg-tj.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/gg-tj/app
+Environment=NODE_PATH=/usr/bin/node
+ExecStart=/opt/gg-tj/nanobot-venv/bin/nanobot --home /opt/gg-tj/app/data/nanobot gateway --foreground
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
