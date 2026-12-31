@@ -81,6 +81,7 @@
     arrowLeft: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
     chevronLeft: '<polyline points="15 18 9 12 15 6"/>',
     chevronRight: '<polyline points="9 18 15 12 9 6"/>',
+    chevronDown: '<polyline points="6 9 12 15 18 9"/>',
     copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
     zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
     rotateCcw: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
@@ -908,6 +909,7 @@
     sidebarManual: (function () {
       try { return localStorage.getItem('gg_admin_side_collapsed') !== null; } catch (e) { return false; }
     })(),
+    topMenuOpen: false,
     pairModal: null,
     extLibPids: loadExtLibPids(),
     models: loadModels(),
@@ -5916,7 +5918,57 @@
     var sysOpen = ST.sysMenuOpen !== false;
     var rawDatasets = RAW ? RAW.getDatasets() : [];
     var rawActiveCat = RAW ? RAW.getActiveCategory() : 'orders';
-    var userInitial = ((ST.currentUser && ST.currentUser.username) || 'A').slice(0, 1).toUpperCase();
+    var curUserObj = ST.currentUser || {};
+    var curUsername = curUserObj.username || 'admin';
+    var curDisplayName = curUserObj.displayName || curUsername;
+    var curRoleLabel = curUserObj.role === 'operator' ? '运营账号' : (curUserObj.role === 'viewer' ? '只读账号' : '超级管理员');
+    var userInitial = curUsername.slice(0, 1).toUpperCase();
+    ST.topMenuOpen = false;
+    var topUtils = '<div class="adm-top-utils">' +
+      '<a class="adm-util-btn" href="../shop/index.html" target="_blank" title="新标签页打开前台商城">' +
+        ico('external', 'sm') +
+        '<span class="adm-util-lbl">前台商城</span>' +
+      '</a>' +
+      '<div class="adm-menu-wrap" id="adm-top-menu-wrap">' +
+        '<button type="button" class="adm-user-trigger" data-act="toggle-top-menu" aria-haspopup="menu" aria-expanded="false" title="' + (hasMock ? '含示例数据 · 点击展开账号与工具' : '生产数据 · 点击展开账号与工具') + '">' +
+          '<span class="adm-env-dot' + (hasMock ? ' is-warn' : '') + '" aria-hidden="true"></span>' +
+          (HAS_API
+            ? '<span class="adm-user-avatar">' + esc(userInitial) + '</span><span class="adm-user-trigger-name">' + esc(curUsername) + '</span>'
+            : '<span class="adm-user-trigger-name">' + (hasMock ? '含示例数据' : '生产数据') + '</span>') +
+          '<span class="adm-menu-caret">' + ico('chevronDown', 'sm') + '</span>' +
+        '</button>' +
+        '<div class="adm-top-menu" role="menu">' +
+          '<div class="adm-menu-hd">' +
+            (HAS_API
+              ? '<div class="adm-menu-user">' +
+                  '<span class="adm-user-avatar">' + esc(userInitial) + '</span>' +
+                  '<div class="adm-menu-user-info">' +
+                    '<div class="adm-menu-user-name">' + esc(curDisplayName) + '</div>' +
+                    '<div class="adm-menu-user-role">' + esc(curUsername) + ' · ' + esc(curRoleLabel) + '</div>' +
+                  '</div>' +
+                '</div>'
+              : '') +
+            '<div class="adm-menu-env">' +
+              '<span>当前环境</span>' +
+              '<span class="dot-status ' + (hasMock ? 'is-warn' : 'is-ok') + '"><i></i>' + (hasMock ? '含示例数据' : '生产数据') + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="adm-menu-sep"></div>' +
+          '<a class="adm-menu-item" href="../shop/index.html" target="_blank" data-close-top-menu="1" role="menuitem">' + ico('external', 'sm') + '<span>前台商城</span></a>' +
+          '<a class="adm-menu-item" href="../gght-reco/index.html" target="_blank" data-close-top-menu="1" role="menuitem" title="打开逛逛海淘移动端推荐原型">' + ico('external', 'sm') + '<span>海淘推荐原型</span></a>' +
+          '<button type="button" class="adm-menu-item" data-act="open-shortcuts" role="menuitem">' + ico('keyboard', 'sm') + '<span>快捷键</span><span class="kbd">?</span></button>' +
+          (HAS_API
+            ? '<button type="button" class="adm-menu-item" data-act="open-self-pwd" role="menuitem">' + ico('key', 'sm') + '<span>修改密码</span></button>'
+            : '') +
+          '<div class="adm-menu-sep"></div>' +
+          '<button type="button" class="adm-menu-item is-danger" data-act="reset-all" role="menuitem">' + ico('rotateCcw', 'sm') + '<span>恢复默认</span></button>' +
+          (HAS_API
+            ? '<button type="button" class="adm-menu-item is-danger" data-act="admin-logout" role="menuitem">' + ico('logOut', 'sm') + '<span>退出登录</span></button>'
+            : '') +
+        '</div>' +
+      '</div>' +
+    '</div>';
+
     root.innerHTML = '<div class="adm-shell' + (sideCol ? ' is-side-collapsed' : '') + '">' +
       '<aside class="adm-side">' +
         '<div class="adm-brand">' +
@@ -6026,28 +6078,10 @@
               : '') +
           '</div>' +
         '</nav>' +
-
-        '<div class="adm-side-foot">' +
-          '<div class="adm-side-status">' +
-            '<span class="dot-status ' + (hasMock ? 'is-warn' : 'is-ok') + '"><i></i>' + (hasMock ? '含示例数据' : '生产数据') + '</span>' +
-          '</div>' +
-          '<div class="adm-side-links">' +
-            '<a class="adm-side-link" href="../shop/index.html" target="_blank" title="打开前台商城">' + ico('external', 'sm') + '<span>前台商城</span></a>' +
-            '<a class="adm-side-link" href="../gght-reco/index.html" target="_blank" title="打开逛逛海淘移动端推荐原型">' + ico('external', 'sm') + '<span>海淘推荐原型</span></a>' +
-            '<button type="button" class="adm-side-link" data-act="open-shortcuts" title="快捷键说明 (?)">' + ico('keyboard', 'sm') + '<span>快捷键</span><span class="kbd">?</span></button>' +
-            '<button type="button" class="adm-side-link is-danger" data-act="reset-all" title="恢复系统默认数据">' + ico('rotateCcw', 'sm') + '<span>恢复默认</span></button>' +
-          '</div>' +
-          (HAS_API
-            ? '<div class="adm-user-row">' +
-                '<div class="adm-user-name is-clickable" data-act="open-self-pwd" title="点击修改当前账号密码"><span class="adm-user-avatar">' + esc(userInitial) + '</span><span>' + esc((ST.currentUser && ST.currentUser.username) || 'admin') + '</span></div>' +
-                '<button type="button" class="adm-logout-btn" data-act="admin-logout" title="退出登录">' + ico('logOut', 'sm') + '<span class="sf-txt">退出</span></button>' +
-              '</div>'
-            : '') +
-        '</div>' +
       '</aside>' +
 
       '<main class="adm-main">' +
-        '<header class="adm-top">' + topLeft + topRight + '</header>' +
+        '<header class="adm-top">' + topLeft + '<div class="adm-top-end">' + topRight + '<span class="adm-top-sep adm-top-util-sep"></span>' + topUtils + '</div></header>' +
         '<section class="adm-body">' + bodyHtml + '</section>' +
       '</main>' +
     '</div>';
@@ -8127,11 +8161,35 @@
     );
   }
 
+  function setTopMenuOpen(open) {
+    ST.topMenuOpen = !!open;
+    var wrap = document.getElementById('adm-top-menu-wrap');
+    if (wrap) {
+      wrap.classList.toggle('is-open', ST.topMenuOpen);
+      var trig = wrap.querySelector('[data-act="toggle-top-menu"]');
+      if (trig) trig.setAttribute('aria-expanded', ST.topMenuOpen ? 'true' : 'false');
+    }
+  }
+
   /* ---------- 事件委派 ---------- */
   document.addEventListener('click', function (e) {
+    if (ST.topMenuOpen) {
+      var inTopMenu = e.target.closest('#adm-top-menu-wrap');
+      var closeLink = e.target.closest('[data-close-top-menu]');
+      if (!inTopMenu || closeLink) {
+        setTopMenuOpen(false);
+      }
+    }
     var el = e.target.closest('[data-act]');
     if (!el) return;
     var act = el.getAttribute('data-act');
+    if (act === 'toggle-top-menu') {
+      setTopMenuOpen(!ST.topMenuOpen);
+      return;
+    }
+    if (ST.topMenuOpen) {
+      setTopMenuOpen(false);
+    }
     var v = el.getAttribute('data-v');
     var sIdx = +el.getAttribute('data-slot');
     var pid = +el.getAttribute('data-pid');
@@ -11180,11 +11238,16 @@
       }
     }
 
-    // Escape：依次关闭弹窗/抽屉 -> 失焦输入框 -> 清空当前多选
+    // Escape：依次关闭弹窗/抽屉 -> 顶栏下拉菜单 -> 失焦输入框 -> 清空当前多选
     if (key === 'Escape') {
       if (modalEl) {
         e.preventDefault();
         closeModal();
+        return;
+      }
+      if (ST.topMenuOpen) {
+        e.preventDefault();
+        setTopMenuOpen(false);
         return;
       }
       if (isEditableTarget(active)) {
