@@ -757,6 +757,7 @@
     sysTab: 'users', // 'users' | 'api'
     sysApiSub: 'ai', // 'ai' | 'woniugou'
     rawMenuOpen: true,
+    snailProMenuOpen: true,
     sysMenuOpen: true,
     view: 'list', // 'list' | 'pick-main' | 'create'
     detailMainPid: null,
@@ -5911,6 +5912,7 @@
 
     var sideCol = !!ST.sidebarCollapsed;
     var rawOpen = ST.rawMenuOpen !== false;
+    var snailProOpen = ST.snailProMenuOpen !== false;
     var sysOpen = ST.sysMenuOpen !== false;
     var rawDatasets = RAW ? RAW.getDatasets() : [];
     var rawActiveCat = RAW ? RAW.getActiveCategory() : 'orders';
@@ -5983,11 +5985,22 @@
               '</div>'
             : '') +
           (GGHT
-            ? '<button class="adm-nav-item' + (isGghtReco ? ' on' : '') + '" data-act="nav-gght-reco" title="海淘三档推荐 (7)">' +
-                '<span class="ico">' + ico('trendingUp') + '</span>' +
-                '<span class="adm-nav-lbl">海淘三档推荐</span>' +
-                (GGHT.getOnSaleCount() ? '<span class="adm-nav-badge tnum">' + money(GGHT.getOnSaleCount()) + '</span>' : '') +
-              '</button>'
+            ? '<div class="adm-nav-group' + (snailProOpen ? ' is-open' : '') + '">' +
+                '<button class="adm-nav-item' + (isGghtReco && !snailProOpen ? ' on' : '') + '" data-act="toggle-snailpro-menu" title="蜗牛pro (7)">' +
+                  '<span class="ico">' + ico('zap') + '</span>' +
+                  '<span class="adm-nav-lbl">蜗牛pro</span>' +
+                  '<span class="adm-nav-caret">' + ico('chevronRight', 'sm') + '</span>' +
+                '</button>' +
+                (snailProOpen
+                  ? '<div class="adm-nav-sub">' +
+                      '<button class="adm-nav-sub-item' + (isGghtReco ? ' on' : '') + '" data-act="nav-gght-reco" title="海淘三档推荐 (7)">' +
+                        '<span class="ico">' + ico('trendingUp', 'sm') + '</span>' +
+                        '<span class="adm-nav-lbl">海淘三档推荐</span>' +
+                        (GGHT.getOnSaleCount() ? '<span class="adm-nav-badge tnum">' + money(GGHT.getOnSaleCount()) + '</span>' : '') +
+                      '</button>' +
+                    '</div>'
+                  : '') +
+              '</div>'
             : '') +
           '<div class="adm-nav-group' + (sysOpen ? ' is-open' : '') + '">' +
             '<button class="adm-nav-item' + (isSystem && !sysOpen ? ' on' : '') + '" data-act="toggle-sys-menu" title="系统管理 (8)">' +
@@ -6592,13 +6605,13 @@
       });
     }
     if (GGHT) {
-      push('页面导航', '海淘三档推荐', '管理 1档搭配 / 2档相似 / 3档首页推荐、订单导入与模板导出', 'trendingUp', '', function () {
-        ST.nav = 'gght-reco'; render(); GGHT.fetchList({ silentRender: false });
+      push('页面导航', '蜗牛pro · 海淘三档推荐', '管理 1档搭配 / 2档相似 / 3档首页推荐、订单导入与模板导出', 'trendingUp', '', function () {
+        ST.nav = 'gght-reco'; ST.snailProMenuOpen = true; render(); GGHT.fetchList({ silentRender: false });
       }, '7');
-      push('快捷操作', '海淘三档推荐 · 导入订单数据', '上传 .xlsx / .csv / .json 订单表或同步原始订单重算三档推荐', 'upload', '', function () {
-        ST.nav = 'gght-reco'; render(); GGHT.handleClick('gght-open-import');
+      push('快捷操作', '蜗牛pro · 导入订单数据', '上传 .xlsx / .csv / .json 订单表或同步原始订单重算三档推荐', 'upload', '', function () {
+        ST.nav = 'gght-reco'; ST.snailProMenuOpen = true; render(); GGHT.handleClick('gght-open-import');
       });
-      push('快捷操作', '海淘三档推荐 · 导出 3 档 Excel', '按后台导出模板.xlsx 导出双工作表 3 档推荐结果', 'download', '', function () {
+      push('快捷操作', '蜗牛pro · 导出 3 档 Excel', '按后台导出模板.xlsx 导出双工作表 3 档推荐结果', 'download', '', function () {
         GGHT.handleClick('gght-export-all');
       });
       push('快捷操作', '打开海淘移动端推荐原型', '新标签页查看 gght-reco/index.html（实时联动最新结果）', 'external', '', function () {
@@ -8655,8 +8668,21 @@
         window.scrollTo(0, 0);
         break;
       }
+      case 'toggle-snailpro-menu':
+        if (ST.sidebarCollapsed || ST.nav !== 'gght-reco') {
+          ST.nav = 'gght-reco';
+          ST.snailProMenuOpen = true;
+          render();
+          if (GGHT) GGHT.fetchList({ silentRender: false });
+          window.scrollTo(0, 0);
+        } else {
+          ST.snailProMenuOpen = !ST.snailProMenuOpen;
+          render();
+        }
+        break;
       case 'nav-gght-reco':
         ST.nav = 'gght-reco';
+        ST.snailProMenuOpen = true;
         render();
         if (GGHT) GGHT.fetchList({ silentRender: false });
         window.scrollTo(0, 0);
@@ -11261,6 +11287,7 @@
       ST.nav = targetNav;
       if (targetNav === 'bundles') { ST.view = 'list'; ST.editingId = null; ST.bundleChecked = {}; ST.lastCheckedBundleId = null; }
       if (targetNav === 'raw') ST.rawMenuOpen = true;
+      if (targetNav === 'gght-reco') ST.snailProMenuOpen = true;
       if (targetNav === 'system') ST.sysMenuOpen = true;
       if (targetNav === 'raw' && RAW) {
         RAW.selectCategory(RAW.getActiveCategory(), false);
