@@ -96,6 +96,7 @@
     shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
     key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
     userCheck: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/>',
+    flask: '<path d="M10 2v7.31"/><path d="M14 9.3V2"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.52 16h12.96"/>',
     database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
     activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
     trendingUp: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
@@ -749,9 +750,10 @@
   var RAW = window.GG_RAW_DATA || null;
   var GGHT = window.GG_GGHT_RECO || null;
   var NB = window.GG_NANOBOT || null;
+  var PTEST = window.GG_PRODUCT_TEST || null;
   var meta = loadMeta();
   var ST = {
-    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'raw' | 'gght-reco' | 'nanobot' | 'system'
+    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'raw' | 'gght-reco' | 'product-test' | 'nanobot' | 'system'
     auditTab: 'approved', // 'approved' | 'pending'
     listViewMode: 'grid', // 'grid' | 'table'
     todoTab: 'main', // 'main' | 'extended'
@@ -969,6 +971,7 @@
     if (Array.isArray(boot.rawDatasets) && RAW) RAW.setDatasets(boot.rawDatasets);
     if (boot.gghtRecoSummary && GGHT) GGHT.setInitialSummary(boot.gghtRecoSummary);
     if (boot.nanobotSummary && NB) NB.setInitialSummary(boot.nanobotSummary);
+    if (boot.productTestSummary && PTEST) PTEST.setInitialSummary(boot.productTestSummary);
     if (boot.settings) ST.settings = boot.settings;
     if (boot.aiConfig) {
       var prevScenes = ST.aiConfig && ST.aiConfig.scenes ? ST.aiConfig.scenes : {};
@@ -1895,6 +1898,55 @@
       render: render,
       toast: toast,
       copyText: copyText
+    });
+  }
+  if (PTEST) {
+    PTEST.init({
+      api: API,
+      hasApi: function () { return HAS_API; },
+      isProductTestNav: function () { return ST.nav === 'product-test'; },
+      isViewer: function () { return !!(ST.currentUser && ST.currentUser.role === 'viewer'); },
+      esc: esc,
+      ico: ico,
+      render: render,
+      toast: toast,
+      copyText: copyText,
+      openModal: openModal,
+      openDrawer: openDrawer,
+      closeModal: closeModal,
+      openConfirm: function (opts) {
+        var o = opts || {};
+        openConfirmModal({
+          title: o.title || '确认操作',
+          message: o.message || o.title || '确定执行该操作吗？',
+          detail: o.desc || o.detail || '',
+          danger: o.danger !== false,
+          confirmText: o.confirmText || '确认',
+          onConfirm: o.onConfirm
+        });
+      },
+      getCategories: function () {
+        if (HAS_API && Array.isArray(ST.productCategories) && ST.productCategories.length) {
+          return ST.productCategories.slice();
+        }
+        var seen = {};
+        var list = [];
+        (D.products || []).forEach(function (p) {
+          var c = (p.catPath && p.catPath[0]) || p.catL1 || (B && B.categories && B.categories[p.id]) || '';
+          if (c && !seen[c]) { seen[c] = true; list.push(c); }
+        });
+        return list;
+      },
+      getLocalProducts: function () {
+        return (D.products || []).map(function (p) {
+          if (!p.catPath && B && B.categories && B.categories[p.id]) {
+            return Object.assign({}, p, { catPath: [B.categories[p.id]] });
+          }
+          return p;
+        });
+      },
+      renderSearchBox: renderSearchBox,
+      renderTableSkeleton: renderTableSkeleton
     });
   }
 
@@ -5776,7 +5828,8 @@
     var isRaw = ST.nav === 'raw';
     var isGghtReco = ST.nav === 'gght-reco';
     var isNanobot = ST.nav === 'nanobot';
-    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders && !isRaw && !isGghtReco && !isNanobot;
+    var isProductTest = ST.nav === 'product-test';
+    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders && !isRaw && !isGghtReco && !isNanobot && !isProductTest;
     var isCreate = isBundles && ST.view === 'create';
     var isPickMain = isBundles && ST.view === 'pick-main';
     var combo = isCreate ? computePreviewCombo() : null;
@@ -5799,6 +5852,10 @@
       topLeft = NB.renderTopLeft();
       topRight = NB.renderTopRight();
       bodyHtml = NB.renderView();
+    } else if (isProductTest && PTEST) {
+      topLeft = PTEST.renderTopLeft();
+      topRight = PTEST.renderTopRight();
+      bodyHtml = PTEST.renderView();
     } else if (isGghtReco && GGHT) {
       topLeft = GGHT.renderTopLeft();
       topRight = GGHT.renderTopRight();
@@ -6056,20 +6113,29 @@
                   : '') +
               '</div>'
             : '') +
-          (GGHT
+          (GGHT || PTEST
             ? '<div class="adm-nav-group' + (snailProOpen ? ' is-open' : '') + '">' +
-                '<button class="adm-nav-item' + (isGghtReco && !snailProOpen ? ' on' : '') + '" data-act="toggle-snailpro-menu" title="蜗牛pro (7)">' +
+                '<button class="adm-nav-item' + ((isGghtReco || isProductTest) && !snailProOpen ? ' on' : '') + '" data-act="toggle-snailpro-menu" title="蜗牛pro (7)">' +
                   '<span class="ico">' + ico('zap') + '</span>' +
                   '<span class="adm-nav-lbl">蜗牛pro</span>' +
                   '<span class="adm-nav-caret">' + ico('chevronRight', 'sm') + '</span>' +
                 '</button>' +
                 (snailProOpen
                   ? '<div class="adm-nav-sub">' +
-                      '<button class="adm-nav-sub-item' + (isGghtReco ? ' on' : '') + '" data-act="nav-gght-reco" title="海淘三档推荐 (7)">' +
-                        '<span class="ico">' + ico('trendingUp', 'sm') + '</span>' +
-                        '<span class="adm-nav-lbl">海淘三档推荐</span>' +
-                        (GGHT.getOnSaleCount() ? '<span class="adm-nav-badge tnum">' + money(GGHT.getOnSaleCount()) + '</span>' : '') +
-                      '</button>' +
+                      (GGHT
+                        ? '<button class="adm-nav-sub-item' + (isGghtReco ? ' on' : '') + '" data-act="nav-gght-reco" title="海淘三档推荐 (7)">' +
+                            '<span class="ico">' + ico('trendingUp', 'sm') + '</span>' +
+                            '<span class="adm-nav-lbl">海淘三档推荐</span>' +
+                            (GGHT.getOnSaleCount() ? '<span class="adm-nav-badge tnum">' + money(GGHT.getOnSaleCount()) + '</span>' : '') +
+                          '</button>'
+                        : '') +
+                      (PTEST
+                        ? '<button class="adm-nav-sub-item' + (isProductTest ? ' on' : '') + '" data-act="nav-product-test" title="商品测试">' +
+                            '<span class="ico">' + ico('flask', 'sm') + '</span>' +
+                            '<span class="adm-nav-lbl">商品测试</span>' +
+                            (PTEST.getBadgeCount() ? '<span class="adm-nav-badge tnum">' + money(PTEST.getBadgeCount()) + '</span>' : '') +
+                          '</button>'
+                        : '') +
                     '</div>'
                   : '') +
               '</div>'
@@ -6688,6 +6754,17 @@
       }, '8');
       push('快捷操作', '蜗牛bot · 同步 AI 与 MCP 技能', '将当前 AI 中转站配置与 12 项业务 MCP 工具同步到 Nanobot', 'sliders', '', function () {
         ST.nav = 'nanobot'; render(); NB.handleClick('nb-sync');
+      });
+    }
+    if (PTEST) {
+      push('页面导航', '蜗牛pro · 商品测试', 'AI 智能选品或手动建测试集、配置测试金额/周期及单品 AI 创意库', 'flask', '', function () {
+        ST.nav = 'product-test'; ST.snailProMenuOpen = true; render(); PTEST.fetchSets({ silentRender: false });
+      });
+      push('快捷操作', '商品测试 · AI 智能选品建测试集', '由 AI 从商品库筛选待测商品并自动推荐预算与周期', 'sparkles', '', function () {
+        ST.nav = 'product-test'; ST.snailProMenuOpen = true; render(); PTEST.openAiCreateModal('new', '');
+      });
+      push('快捷操作', '商品测试 · 手动选品建测试集', '从商品库手动挑选商品加入测试集并自动填充智能默认参数', 'plus', '', function () {
+        ST.nav = 'product-test'; ST.snailProMenuOpen = true; render(); PTEST.openManualPickerModal('new', '');
       });
     }
     push('页面导航', '系统管理 · 用户管理', '管理后台登录账号、角色权限与密码', 'userCheck', '', function () {
@@ -8765,11 +8842,12 @@
         break;
       }
       case 'toggle-snailpro-menu':
-        if (ST.sidebarCollapsed || ST.nav !== 'gght-reco') {
-          ST.nav = 'gght-reco';
+        if (ST.sidebarCollapsed || (ST.nav !== 'gght-reco' && ST.nav !== 'product-test')) {
+          ST.nav = GGHT ? 'gght-reco' : 'product-test';
           ST.snailProMenuOpen = true;
           render();
-          if (GGHT) GGHT.fetchList({ silentRender: false });
+          if (ST.nav === 'gght-reco' && GGHT) GGHT.fetchList({ silentRender: false });
+          else if (ST.nav === 'product-test' && PTEST) PTEST.fetchSets({ silentRender: false });
           window.scrollTo(0, 0);
         } else {
           ST.snailProMenuOpen = !ST.snailProMenuOpen;
@@ -8787,6 +8865,13 @@
         ST.nav = 'nanobot';
         render();
         if (NB) NB.fetchStatus({ silentRender: false });
+        window.scrollTo(0, 0);
+        break;
+      case 'nav-product-test':
+        ST.nav = 'product-test';
+        ST.snailProMenuOpen = true;
+        render();
+        if (PTEST) PTEST.fetchSets({ silentRender: false });
         window.scrollTo(0, 0);
         break;
       case 'toggle-sys-menu':
@@ -10245,6 +10330,7 @@
         else if (clearTarget === 'user_kw') ST.userFilter.kw = '';
         else if (clearTarget === 'raw_kw' && RAW) { RAW.handleClearSearch('raw_kw'); break; }
         else if (clearTarget === 'gght_reco_kw' && GGHT) { GGHT.handleClearSearch('gght_reco_kw'); break; }
+        else if (clearTarget === 'pt_kw' && PTEST) { PTEST.handleClearSearch('pt_kw'); break; }
         render();
         var clearedInp = clearTarget ? document.getElementById(clearTarget) : null;
         if (clearedInp) clearedInp.focus();
@@ -10637,6 +10723,7 @@
         if (RAW && RAW.handleClick(act, el, e)) break;
         if (GGHT && GGHT.handleClick(act, el, e)) break;
         if (NB && NB.handleClick(act, el, e)) break;
+        if (PTEST && PTEST.handleClick(act, el, e)) break;
         break;
     }
   });
@@ -10783,6 +10870,9 @@
         return !!(RAW && RAW.handleSearchInput(t, immediate));
       case 'gght_reco_kw':
         return !!(GGHT && GGHT.handleSearchInput(t, immediate));
+      case 'pt_kw':
+      case 'pt_pick_kw':
+        return !!(PTEST && PTEST.handleSearchInput(t, immediate));
       case 'pm_kw':
         if (ST.pairModal) {
           scheduleSearchRender(t, function (v) { if (ST.pairModal) ST.pairModal.kw = v; }, function () { if (ST.pairModal) openPairLibraryModal(); }, immediate);
@@ -10832,6 +10922,7 @@
 
   document.addEventListener('input', function (e) {
     var t = e.target;
+    if (PTEST && PTEST.handleInput && PTEST.handleInput(t)) return;
     var bind = t.getAttribute('data-bind');
     if (t.id === 'qe_rate') {
       updateQuickEditDom('range');
@@ -10878,6 +10969,7 @@
     var t = e.target;
     if (RAW && RAW.handleChange(t)) return;
     if (GGHT && GGHT.handleChange(t)) return;
+    if (PTEST && PTEST.handleChange(t)) return;
     var bind = t.getAttribute('data-bind');
     if (t.id === 'dm_rate_zhe') {
       if (ST.discountModal) {
@@ -11244,6 +11336,13 @@
         applyDiscountModal();
         return;
       }
+    }
+
+    // 商品测试手动选品弹窗搜索回车
+    if (modalEl && key === 'Enter' && active && active.id === 'pt_pick_kw' && PTEST) {
+      e.preventDefault();
+      PTEST.handleSearchInput(active, true);
+      return;
     }
 
     // 蜗牛购按 ID 拉取输入框回车

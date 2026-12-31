@@ -488,6 +488,46 @@
     recomputeGghtReco: function () { return req('POST', '/api/gght-reco/recompute', {}); },
     resetGghtReco: function () { return req('POST', '/api/gght-reco/reset', {}); },
     getGghtRecoExportUrl: function (query) { return buildUrl('/api/gght-reco/export.xlsx', query); },
+    // Product Test (蜗牛pro · 商品测试)
+    listProductTestSets: function () { return req('GET', '/api/product-tests/sets'); },
+    createProductTestSet: function (payload) { return req('POST', '/api/product-tests/sets', payload || {}); },
+    aiCreateProductTestSet: function (payload) { return req('POST', '/api/product-tests/sets/ai-create', payload || {}); },
+    updateProductTestSet: function (setId, payload) {
+      return req('PUT', '/api/product-tests/sets/' + encodeURIComponent(setId), payload || {});
+    },
+    deleteProductTestSet: function (setId) {
+      return req('DELETE', '/api/product-tests/sets/' + encodeURIComponent(setId));
+    },
+    addProductTestItems: function (setId, payload) {
+      return req('POST', '/api/product-tests/sets/' + encodeURIComponent(setId) + '/items', payload || {});
+    },
+    updateProductTestItem: function (itemId, payload) {
+      return req('PUT', '/api/product-tests/items/' + encodeURIComponent(itemId), payload || {});
+    },
+    bulkUpdateProductTestItems: function (payload) {
+      return req('POST', '/api/product-tests/items/bulk-update', payload || {});
+    },
+    bulkDeleteProductTestItems: function (ids) {
+      return req('POST', '/api/product-tests/items/bulk-delete', { ids: ids || [] });
+    },
+    listProductCreatives: function (pid) {
+      return req('GET', '/api/product-tests/products/' + encodeURIComponent(pid) + '/creatives');
+    },
+    createProductCreative: function (pid, payload) {
+      return req('POST', '/api/product-tests/products/' + encodeURIComponent(pid) + '/creatives', payload || {});
+    },
+    aiGenerateProductCreatives: function (pid, payload) {
+      return req('POST', '/api/product-tests/products/' + encodeURIComponent(pid) + '/creatives/ai-generate', payload || {});
+    },
+    updateProductCreative: function (creativeId, payload) {
+      return req('PUT', '/api/product-tests/creatives/' + encodeURIComponent(creativeId), payload || {});
+    },
+    deleteProductCreative: function (creativeId) {
+      return req('DELETE', '/api/product-tests/creatives/' + encodeURIComponent(creativeId));
+    },
+    generateProductCreativeImage: function (creativeId, payload) {
+      return req('POST', '/api/product-tests/creatives/' + encodeURIComponent(creativeId) + '/generate-image', payload || {});
+    },
     importGghtRecoFile: function (file, mode) {
       var url = buildUrl('/api/gght-reco/import-orders', {
         filename: file && file.name ? file.name : 'orders.xlsx',

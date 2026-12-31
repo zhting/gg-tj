@@ -14,6 +14,7 @@ const openApi = require('./open-api');
 const gghtReco = require('./gght-reco-engine');
 const nanobotManager = require('./nanobot-manager');
 const nanobotProxy = require('./nanobot-proxy');
+const productTest = require('./product-test');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
@@ -879,7 +880,8 @@ function buildBootstrapPayload(adminSession) {
     nanobotSummary: {
       installed: Boolean(nanobotManager.detectNanobotBinary()),
       mode: nanobotManager.getSettings().mode
-    }
+    },
+    productTestSummary: db.getProductTestSummary()
   };
 }
 
@@ -2925,6 +2927,146 @@ async function handleApi(req, res, urlObj) {
       const sync = nanobotManager.syncConfigAndWorkspace({ serverPort: PORT });
       const status = await nanobotManager.getStatus();
       return sendJson(res, 200, { ok: true, settings, sync, status });
+    }
+
+    /* ---------- 蜗牛pro · 商品测试与商品专属创意库接口 ---------- */
+    if (method === 'GET' && pathname === '/api/product-tests/sets') {
+      const data = productTest.listTestSets(db.getDb(), db);
+      return sendJson(res, 200, { ok: true, ...data });
+    }
+    if (method === 'POST' && pathname === '/api/product-tests/sets') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权创建商品测试集' });
+      }
+      const body = await readBody(req);
+      const created = productTest.createManualTestSet(db.getDb(), db, body || {}, adminSession.username);
+      const data = productTest.listTestSets(db.getDb(), db);
+      return sendJson(res, 200, { ok: true, ...created, ...data });
+    }
+    if (method === 'POST' && pathname === '/api/product-tests/sets/ai-create') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权执行 AI 选品建集' });
+      }
+      const body = await readBody(req);
+      const aiConfig = db.getAiRelayConfig(true);
+      const result = await productTest.aiSelectTestProducts(db.getDb(), db, ai, aiConfig, body || {}, adminSession.username);
+      const data = productTest.listTestSets(db.getDb(), db);
+      return sendJson(res, 200, { ...result, ...data });
+    }
+    const ptSetItemsMatch = pathname.match(/^\/api\/product-tests\/sets\/([^/]+)\/items$/);
+    if (ptSetItemsMatch && method === 'POST') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权添加测试商品' });
+      }
+      const body = await readBody(req);
+      const added = productTest.addItemsToTestSet(db.getDb(), db, decodeURIComponent(ptSetItemsMatch[1]), body || {});
+      const data = productTest.listTestSets(db.getDb(), db);
+      return sendJson(res, 200, { ok: true, ...added, ...data });
+    }
+    const ptSetMatch = pathname.match(/^\/api\/product-tests\/sets\/([^/]+)$/);
+    if (ptSetMatch) {
+      const setId = decodeURIComponent(ptSetMatch[1]);
+      if (method === 'PUT') {
+        if (adminSession.role === 'viewer') {
+          return sendJson(res, 403, { ok: false, error: '只读账号无权修改测试集' });
+        }
+        const body = await readBody(req);
+        productTest.updateTestSet(db.getDb(), setId, body || {});
+        const data = productTest.listTestSets(db.getDb(), db);
+        return sendJson(res, 200, { ok: true, id: setId, ...data });
+      }
+      if (method === 'DELETE') {
+        if (adminSession.role === 'viewer') {
+          return sendJson(res, 403, { ok: false, error: '只读账号无权删除测试集' });
+        }
+        productTest.deleteTestSet(db.getDb(), setId);
+        const data = productTest.listTestSets(db.getDb(), db);
+        return sendJson(res, 200, { ok: true, id: setId, ...data });
+      }
+    }
+    if (method === 'POST' && pathname === '/api/product-tests/items/bulk-update') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权批量修改测试配置' });
+      }
+      const body = await readBody(req);
+      const resBulk = productTest.bulkUpdateTestItems(db.getDb(), db, body || {});
+      const data = productTest.listTestSets(db.getDb(), db);
+      return sendJson(res, 200, { ...resBulk, ...data });
+    }
+    if (method === 'POST' && pathname === '/api/product-tests/items/bulk-delete') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权移除测试商品' });
+      }
+      const body = await readBody(req);
+      const resDel = productTest.deleteTestItems(db.getDb(), (body && body.ids) || []);
+      const data = productTest.listTestSets(db.getDb(), db);
+      return sendJson(res, 200, { ...resDel, ...data });
+    }
+    const ptItemMatch = pathname.match(/^\/api\/product-tests\/items\/([^/]+)$/);
+    if (ptItemMatch && method === 'PUT') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权修改商品测试参数' });
+      }
+      const body = await readBody(req);
+      productTest.updateTestItem(db.getDb(), db, decodeURIComponent(ptItemMatch[1]), body || {});
+      const data = productTest.listTestSets(db.getDb(), db);
+      return sendJson(res, 200, { ok: true, ...data });
+    }
+    const ptProdCreativeAiMatch = pathname.match(/^\/api\/product-tests\/products\/(\d+)\/creatives\/ai-generate$/);
+    if (ptProdCreativeAiMatch && method === 'POST') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权触发 AI 创意生成' });
+      }
+      const body = await readBody(req);
+      const aiConfig = db.getAiRelayConfig(true);
+      const resGen = await productTest.generateCreativesForProduct(db.getDb(), db, ai, aiConfig, Number(ptProdCreativeAiMatch[1]), body || {});
+      return sendJson(res, 200, { ...resGen, summary: db.getProductTestSummary() });
+    }
+    const ptProdCreativesMatch = pathname.match(/^\/api\/product-tests\/products\/(\d+)\/creatives$/);
+    if (ptProdCreativesMatch) {
+      const pid = Number(ptProdCreativesMatch[1]);
+      if (method === 'GET') {
+        const resList = productTest.listProductCreatives(db.getDb(), db, pid);
+        return sendJson(res, 200, { ok: true, ...resList });
+      }
+      if (method === 'POST') {
+        if (adminSession.role === 'viewer') {
+          return sendJson(res, 403, { ok: false, error: '只读账号无权新增创意' });
+        }
+        const body = await readBody(req);
+        const created = productTest.createProductCreative(db.getDb(), pid, body || {});
+        const resList = productTest.listProductCreatives(db.getDb(), db, pid);
+        return sendJson(res, 200, { ok: true, creative: created, ...resList, summary: db.getProductTestSummary() });
+      }
+    }
+    const ptCreativeImgMatch = pathname.match(/^\/api\/product-tests\/creatives\/([^/]+)\/generate-image$/);
+    if (ptCreativeImgMatch && method === 'POST') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权触发 AI 生图' });
+      }
+      const body = await readBody(req);
+      const aiConfig = db.getAiRelayConfig(true);
+      const resImg = await productTest.generateCreativeImage(db.getDb(), db, ai, aiConfig, decodeURIComponent(ptCreativeImgMatch[1]), body || {});
+      return sendJson(res, 200, resImg);
+    }
+    const ptCreativeMatch = pathname.match(/^\/api\/product-tests\/creatives\/([^/]+)$/);
+    if (ptCreativeMatch) {
+      const cid = decodeURIComponent(ptCreativeMatch[1]);
+      if (method === 'PUT') {
+        if (adminSession.role === 'viewer') {
+          return sendJson(res, 403, { ok: false, error: '只读账号无权修改创意' });
+        }
+        const body = await readBody(req);
+        const updated = productTest.updateProductCreative(db.getDb(), cid, body || {});
+        return sendJson(res, 200, { ok: true, creative: updated, summary: db.getProductTestSummary() });
+      }
+      if (method === 'DELETE') {
+        if (adminSession.role === 'viewer') {
+          return sendJson(res, 403, { ok: false, error: '只读账号无权删除创意' });
+        }
+        const delRes = productTest.deleteProductCreative(db.getDb(), cid);
+        return sendJson(res, 200, { ...delRes, summary: db.getProductTestSummary() });
+      }
     }
 
     if (method === 'POST' && pathname === '/api/admin/reset') {

@@ -10,6 +10,7 @@ const auth = require('./auth');
 const ai = require('./ai');
 const outfitEngine = require('./outfit-engine');
 const rawData = require('./raw-data');
+const productTest = require('./product-test');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DEFAULT_DB_PATH = path.resolve(ROOT_DIR, process.env.DB_PATH || 'data/ggtj.db');
@@ -982,6 +983,7 @@ function initSchema(d) {
     CREATE INDEX IF NOT EXISTS idx_open_api_logs_created ON open_api_logs(id DESC);
   `);
   rawData.initRawDataSchema(d);
+  productTest.initProductTestSchema(d);
 }
 
 function setSetting(d, key, val) {
@@ -3178,7 +3180,10 @@ const DEFAULT_AI_SCENES = {
   outfit_embedding: { label: '全池召回 · 互补向量检索（可选）', desc: '开启后将商品与槽位互补需求向量化，用于万级商品池语义召回', type: 'embedding', model: 'text-embedding-3-small', temperature: null, enabled: false },
   img_flatlay: { label: 'AI 图像 · 生成单品摆拍图', desc: '上传商品真实主图/色图作为参考图，合成为高一致性的平铺/摆拍商品图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
   img_model_look: { label: 'AI 图像 · 生成模特上身图', desc: '上传商品真实主图/色图作为参考图，结合选定模特生成高一致性全身试穿图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
-  img_model_photo: { label: '模特管理 · AI 生成模特头像', desc: '按人口统计与身材条件生成模特形象照片', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true }
+  img_model_photo: { label: '模特管理 · AI 生成模特头像', desc: '按人口统计与身材条件生成模特形象照片', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+  product_test_select: { label: '蜗牛pro · AI 测款选品与参数推荐', desc: '从商品库筛选适合测款的商品集，智能推荐测试预算、周期、受众与止损线', type: 'chat', model: 'gpt-4o-mini', temperature: 0.5, enabled: true },
+  product_test_creative: { label: '蜗牛pro · AI 商品测试创意生成', desc: '手动触发为单个待测商品生成多角度广告文案、Hook、脚本与生图 Prompt', type: 'chat', model: 'gpt-4o-mini', temperature: 0.8, enabled: true },
+  product_test_image: { label: '蜗牛pro · AI 广告测试创意图', desc: '手动触发基于商品实拍参考图生成测试广告主视觉配图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true }
 };
 
 const ALLOWED_REF_IMAGE_MODES = new Set(['auto', 'edits', 'chat', 'generations']);
@@ -4046,5 +4051,6 @@ module.exports = {
   importRawDataPayload: (payload) => rawData.importRawDataPayload(getDb(), payload),
   resetRawDataToSeed: (categoryKey) => rawData.resetRawDataToSeed(getDb(), categoryKey),
   getAppSetting: (key, fallback = '') => getSetting(getDb(), key, fallback),
-  setAppSetting: (key, val) => setSetting(getDb(), key, val)
+  setAppSetting: (key, val) => setSetting(getDb(), key, val),
+  getProductTestSummary: () => productTest.getProductTestSummary(getDb())
 };
