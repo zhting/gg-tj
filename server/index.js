@@ -2867,6 +2867,7 @@ async function handleApi(req, res, urlObj) {
     /* ---------- 管理端：蜗牛bot（官方 HKUDS/nanobot 边车服务） ---------- */
     if (method === 'GET' && pathname === '/api/nanobot/status') {
       const status = await nanobotManager.getStatus();
+      status.proxyDiag = nanobotProxy.getProxyDiagnostics();
       return sendJson(res, 200, { ok: true, status });
     }
 

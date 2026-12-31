@@ -27,3 +27,19 @@ bash nanobot/setup-nanobot.sh
 | `NANOBOT_GATEWAY_PORT` | `18790` | Nanobot 网关健康检查本机监听端口 |
 | `NANOBOT_AUTOSTART` | `0` | 设为 `1` 时，若检测到 `nanobot` 已安装则随 `gg-tj` 自动启动 |
 | `NANOBOT_MODE` | `managed` | `managed`（由 `gg-tj` 托管子进程）或 `external`（对接独立 systemd 服务） |
+
+## 生产 Nginx 反向代理配置（WebSocket 必需）
+若服务器在 `gg-tj`（默认 `127.0.0.1:13002`）前挂载了 Nginx，请确保放行 `/nanobot/ws` 的 WebSocket 协议升级，否则页面会出现「本地网关已断开，正在重连...」：
+
+```nginx
+location /nanobot/ws {
+    proxy_pass http://127.0.0.1:13002;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 3600s;
+}
+```
+

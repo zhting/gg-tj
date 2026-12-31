@@ -88,7 +88,10 @@ function buildSubpathShimScript() {
       var s = String(url || "");
       try {
         var u = new URL(s, window.location.href);
-        if (u.host === window.location.host && (u.pathname === "/ws" || u.pathname === "/ws/")) {
+        var isWsPath = u.pathname === "/ws" || u.pathname === "/ws/" || u.pathname === P + "/ws" || u.pathname === P + "/ws/";
+        if (isWsPath) {
+          u.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+          u.host = window.location.host;
           u.pathname = P + "/ws";
           s = u.toString();
         }
@@ -120,6 +123,33 @@ function buildSubpathShimScript() {
 </script>`;
 }
 
+const proxyDiag = {
+  wsUpgradeCount: 0,
+  wsActiveCount: 0,
+  lastWsUpgradeAt: '',
+  nonUpgradeWsHits: 0,
+  lastNonUpgradeWsAt: '',
+  lastWsError: ''
+};
+
+function nowIso() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function getProxyDiagnostics() {
+  return {
+    wsUpgradeCount: proxyDiag.wsUpgradeCount,
+    wsActiveCount: proxyDiag.wsActiveCount,
+    lastWsUpgradeAt: proxyDiag.lastWsUpgradeAt,
+    nonUpgradeWsHits: proxyDiag.nonUpgradeWsHits,
+    lastNonUpgradeWsAt: proxyDiag.lastNonUpgradeWsAt,
+    wsUpgradeMissing: proxyDiag.nonUpgradeWsHits > 0 && proxyDiag.wsUpgradeCount === 0,
+    lastWsError: proxyDiag.lastWsError
+  };
+}
+
 function rewriteNanobotHtml(html) {
   let out = String(html || '');
   out = out.replace(/(src|href)="\/(assets|brand|fonts)\//g, `$1="${PREFIX}/$2/`);
@@ -133,15 +163,13 @@ function rewriteNanobotHtml(html) {
   return out;
 }
 
-function rewriteBootstrapPayload(rawBody, req) {
+function rewriteBootstrapPayload(rawBody) {
   try {
     const data = JSON.parse(rawBody);
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1').split(',')[0].trim();
-    const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-    const isHttps = fwdProto === 'https' || fwdProto === 'wss';
-    const wsScheme = isHttps ? 'wss' : 'ws';
+    // 仅下发相对路径 ws_path 并移除 ws_url，让浏览器严格按当前页面的协议 (https→wss / http→ws) 与域名直连，
+    // 彻底避免 Nginx 未透传 Host 或 X-Forwarded-Proto 导致的 ws:// 混合内容拦截或 127.0.0.1 错连
     data.ws_path = `${PREFIX}/ws`;
-    data.ws_url = `${wsScheme}://${host}${PREFIX}/ws`;
+    delete data.ws_url;
     return JSON.stringify(data);
   } catch {
     return rawBody;
@@ -207,6 +235,19 @@ function proxyNanobotHttp(req, res, urlObj, adminSession) {
   } else {
     upstreamPath = urlObj.pathname;
   }
+
+  // 检测前置 Nginx 未配置 WebSocket Upgrade 转发的典型症状
+  if ((upstreamPath === '/ws' || upstreamPath === '/ws/') && String(req.headers.upgrade || '').toLowerCase() !== 'websocket') {
+    proxyDiag.nonUpgradeWsHits++;
+    proxyDiag.lastNonUpgradeWsAt = nowIso();
+    if (proxyDiag.nonUpgradeWsHits <= 3 || proxyDiag.nonUpgradeWsHits % 10 === 0) {
+      nanobotManager.pushLog('proxy', `收到非 WebSocket 升级请求 GET ${urlObj.pathname}（upgrade=${req.headers.upgrade || '空'}），请检查前置 Nginx 是否已配置 proxy_http_version 1.1 与 Upgrade/Connection 转发`);
+    }
+    res.writeHead(426, { 'Content-Type': 'application/json; charset=utf-8', Upgrade: 'websocket', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: '需要 WebSocket Upgrade，请检查前置反代（Nginx）配置' }));
+    return;
+  }
+
   const upstreamFullPath = upstreamPath + (urlObj.search || '');
   const ep = nanobotManager.getTargetEndpoint();
 
@@ -239,7 +280,7 @@ function proxyNanobotHttp(req, res, urlObj, adminSession) {
         proxyRes.on('end', () => {
           const raw = Buffer.concat(chunks).toString('utf8');
           const rewritten = needsBootstrapRewrite
-            ? rewriteBootstrapPayload(raw, req)
+            ? rewriteBootstrapPayload(raw)
             : rewriteNanobotHtml(raw);
           const buf = Buffer.from(rewritten, 'utf8');
           delete respHeaders['content-encoding'];
@@ -306,7 +347,33 @@ function handleNanobotUpgrade(req, socket, head, getAdminSessionFromReq) {
   const upstreamTarget = upstreamPath + (urlObj.search || '');
   const ep = nanobotManager.getTargetEndpoint();
 
+  // 禁用 Node HTTP server 默认空闲超时并开启 TCP keepalive，保障 WebSocket 长连接不断开
+  try {
+    socket.setTimeout(0);
+    socket.setNoDelay(true);
+    socket.setKeepAlive(true, 30000);
+  } catch {}
+
+  let activeTracked = false;
+  const releaseActive = () => {
+    if (activeTracked) {
+      activeTracked = false;
+      proxyDiag.wsActiveCount = Math.max(0, proxyDiag.wsActiveCount - 1);
+    }
+  };
+
   const upstream = net.connect(ep.webPort, ep.host, () => {
+    try {
+      upstream.setTimeout(0);
+      upstream.setNoDelay(true);
+      upstream.setKeepAlive(true, 30000);
+    } catch {}
+    proxyDiag.wsUpgradeCount++;
+    proxyDiag.wsActiveCount++;
+    proxyDiag.lastWsUpgradeAt = nowIso();
+    proxyDiag.lastWsError = '';
+    activeTracked = true;
+
     const rawHeaders = [];
     const lowerAssertion = ep.assertionHeader.toLowerCase();
     for (let i = 0; i < (req.rawHeaders || []).length; i += 2) {
@@ -324,15 +391,29 @@ function handleNanobotUpgrade(req, socket, head, getAdminSessionFromReq) {
     socket.pipe(upstream);
   });
 
-  upstream.on('error', () => {
+  upstream.on('error', (err) => {
+    releaseActive();
+    proxyDiag.lastWsError = err ? (err.code || err.message) : 'upstream error';
+    nanobotManager.pushLog('proxy', `WebSocket 上游连接失败 (${ep.host}:${ep.webPort}): ${proxyDiag.lastWsError}`);
     try {
       socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
     } catch {}
     socket.destroy();
   });
 
+  upstream.on('close', () => {
+    releaseActive();
+    if (!socket.destroyed) socket.end();
+  });
+
   socket.on('error', () => {
+    releaseActive();
     upstream.destroy();
+  });
+
+  socket.on('close', () => {
+    releaseActive();
+    if (!upstream.destroyed) upstream.end();
   });
 }
 
@@ -340,5 +421,6 @@ module.exports = {
   PREFIX,
   isNanobotProxyPath,
   proxyNanobotHttp,
-  handleNanobotUpgrade
+  handleNanobotUpgrade,
+  getProxyDiagnostics
 };
