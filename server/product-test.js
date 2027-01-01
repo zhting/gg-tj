@@ -17,11 +17,114 @@ const BUDGET_PROFILE_MULT = {
 };
 
 const CHANNEL_LABELS = {
-  meta_fb: 'Facebook 广告',
-  meta_ig: 'Instagram 广告',
-  tiktok: 'TikTok 短视频',
+  meta_fb: 'Facebook',
+  meta_ig: 'Instagram',
+  tiktok: 'TikTok',
   google_pmax: 'Google PMax',
   line_lap: 'LINE LAP'
+};
+
+const CHANNEL_SPECS = {
+  meta_fb: {
+    key: 'meta_fb',
+    label: 'Facebook',
+    shortLabel: 'Facebook',
+    placements: '动态消息 Feed / Reels / Marketplace / 右栏广告',
+    aspectRatios: ['1:1 (1080×1080)', '4:5 (1080×1350)', '9:16 Reels (1080×1920)'],
+    imageSize: '1024x1024',
+    recommendedTypes: ['image_ad', 'carousel', 'short_video', 'ugc_review'],
+    copyRules: {
+      primaryMaxChars: 125,
+      primarySummary: '主文案前 125 字符内抛出核心痛点与优惠（折叠前完整可读）',
+      headlineMaxChars: 40,
+      headlineSummary: '短标题建议 ≤ 40 字符，突出核心利益点/价格',
+      hookRule: '前 3 秒或主图首屏直给痛点、实穿效果或限时价格钩子'
+    },
+    videoRule: '建议 15 秒内，前 3 秒强视觉钩子＋静音可读大字幕，9:16 竖屏或 4:5 信息流比例',
+    visualSpec: '画面主体清晰占比 60%+，图面文字占比建议 <20%，避免夸张前后对比与绝对化违禁用词',
+    ctaOptions: ['立即選購', '了解更多', '領取優惠', '立即搶購'],
+    promptGuide: '【Facebook 广告素材标准规范】版位：Feed(1:1/4:5) & Reels(9:16)；主文案前 125 字内给出核心痛点与行动钩子（不折叠）；短标题 ≤40 字；视频建议 ≤15 秒且前 3 秒必须出现商品主体与字幕钩子；图面文字占比 <20%，严禁夸大对比/违禁词；标准 CTA：立即選購 / 了解更多 / 領取優惠。'
+  },
+  meta_ig: {
+    key: 'meta_ig',
+    label: 'Instagram',
+    shortLabel: 'Instagram',
+    placements: 'IG Feed / Stories / Reels / Explore',
+    aspectRatios: ['4:5 Feed (1080×1350)', '9:16 Stories/Reels (1080×1920)', '1:1 (1080×1080)'],
+    imageSize: '1024x1024',
+    recommendedTypes: ['image_ad', 'carousel', 'short_video', 'ugc_review'],
+    copyRules: {
+      primaryMaxChars: 125,
+      primarySummary: '首句 125 字符内直入视觉/穿搭主题，可配 3-5 个精准话题标签',
+      headlineMaxChars: 35,
+      headlineSummary: '短标题 ≤ 35 字符，强调氛围感与穿搭价值',
+      hookRule: '以高颜值上身场景、氛围光影或第一视角试穿开场'
+    },
+    videoRule: 'Reels/Stories 建议 7-15 秒竖屏，顶部留 14%、底部留 20% UI 安全区避开头像与按钮',
+    visualSpec: '强调时尚氛围感与自然实拍质感，低广告感，优先生活穿搭/细节近景与柔和色调',
+    ctaOptions: ['立即選購', '逛逛看', '了解更多'],
+    promptGuide: '【Instagram 广告素材标准规范】版位：Feed(4:5/1:1) & Stories/Reels(9:16)；主文案前 125 字简洁有穿搭种草感；短标题 ≤35 字；Reels 建议 7-15 秒并遵守顶部 14%/底部 20% 安全区；视觉强审美低广告感，优先真实上身穿搭与氛围光影；标准 CTA：立即選購 / 逛逛看。'
+  },
+  tiktok: {
+    key: 'tiktok',
+    label: 'TikTok',
+    shortLabel: 'TikTok',
+    placements: 'TikTok In-Feed 信息流 / Spark Ads',
+    aspectRatios: ['9:16 全屏竖屏 (1080×1920)'],
+    imageSize: '1024x1024',
+    recommendedTypes: ['short_video', 'ugc_review', 'image_ad'],
+    copyRules: {
+      primaryMaxChars: 100,
+      primarySummary: '配文 40-100 字符口语化精炼表达，画面大字钩子 8-16 字',
+      headlineMaxChars: 30,
+      headlineSummary: '短标题 ≤ 30 字符，强好奇心或痛点反差',
+      hookRule: '前 2-3 秒强反差动作/提问/痛点直击，立刻锁住滑屏手指'
+    },
+    videoRule: '9-21 秒黄金转化节奏，9:16 全屏竖屏，底部 25% 与右侧 15% 避让点赞/文案安全区，配快节奏口播与字幕',
+    visualSpec: '强原生 UGC 开箱/实穿对比/快切分镜风格，真实生活光线，避免传统硬广海报感',
+    ctaOptions: ['立即選購', '立即搶購', '逛逛看'],
+    promptGuide: '【TikTok 广告素材标准规范】版位：9:16 全屏竖屏 In-Feed / Spark Ads；前 2-3 秒强反差/痛点开场钩子；配文 40-100 字口语化，短标题 ≤30 字；视频 9-21 秒快节奏分镜，遵守底部 25% 和右侧 15% 安全区；优先 UGC 真人开箱/实穿风格；标准 CTA：立即選購 / 立即搶購。'
+  },
+  google_pmax: {
+    key: 'google_pmax',
+    label: 'Google PMax',
+    shortLabel: 'Google PMax',
+    placements: 'YouTube / Discover / Display / Shopping / Gmail',
+    aspectRatios: ['1.91:1 横图 (1200×628)', '1:1 方图 (1200×1200)', '4:5 竖图 (960×1200)'],
+    imageSize: '1024x1024',
+    recommendedTypes: ['image_ad', 'carousel', 'short_video'],
+    copyRules: {
+      primaryMaxChars: 90,
+      primarySummary: '描述文案 ≤ 90 字符，清晰传递商品品类、核心功能与价格/现货优势',
+      headlineMaxChars: 30,
+      headlineSummary: '短标题 ≤ 30 字符（便于多组标题自动轮播组合），长标题 ≤ 90 字符',
+      hookRule: '直白搜索意图匹配：品类词 + 核心卖点 + 价格/促销权益'
+    },
+    videoRule: 'YouTube 建议 10-30 秒，前 5 秒清晰展示商品全貌、核心卖点与品牌标识',
+    visualSpec: '高清干净商品主体图（白底/浅色或极简场景），无杂乱贴纸、无大面积叠字，便于多版位自动裁切',
+    ctaOptions: ['立即選購', '了解更多', '領取優惠'],
+    promptGuide: '【Google PMax 素材标准规范】多版位素材组合（1.91:1 横图 / 1:1 方图 / 4:5 竖图）；短标题严格 ≤30 字、描述 ≤90 字，直白命中搜索购买意图（品类+卖点+价格）；视觉要求干净高清商品主体、无多余叠字贴纸，便于多版位自动裁切；标准 CTA：立即選購 / 了解更多。'
+  },
+  line_lap: {
+    key: 'line_lap',
+    label: 'LINE LAP',
+    shortLabel: 'LINE LAP',
+    placements: 'LINE 聊天列表 / VOOM / LINE TODAY / 钱包',
+    aspectRatios: ['1:1 方形 (1080×1080)', '1.91:1 卡片 (1200×628)', '9:16 VOOM (1080×1920)'],
+    imageSize: '1024x1024',
+    recommendedTypes: ['image_ad', 'carousel', 'short_video'],
+    copyRules: {
+      primaryMaxChars: 75,
+      primarySummary: '内文严格精简在 75 字符以内，亲切自然台湾口吻，直给优惠与现货',
+      headlineMaxChars: 20,
+      headlineSummary: '标题建议 ≤ 20 字符，一眼看懂商品与促销钩子',
+      hookRule: '小图缩略图下仍一眼看清商品主体与价格/折扣卖点'
+    },
+    videoRule: '5-15 秒轻快直给，适配台湾本地移动端碎片化浏览场景，静音字幕清晰',
+    visualSpec: '小尺寸高辨识度构图，主体放大居中，利益点清晰简洁（如现货、限时特惠、高CP值）',
+    ctaOptions: ['立即選購', '查看詳情', '領取優惠'],
+    promptGuide: '【LINE LAP 素材标准规范】版位：LINE 聊天列表/VOOM/TODAY（1:1 / 1.91:1 / 9:16）；标题精简 ≤20 字、内文 ≤75 字，符合台湾本地亲切口吻；构图强调小屏高辨识度与清晰主体、直给高 CP 值/现货利益点；标准 CTA：立即選購 / 查看詳情 / 領取優惠。'
+  }
 };
 
 const BID_STRATEGY_LABELS = {
@@ -29,7 +132,6 @@ const BID_STRATEGY_LABELS = {
   cost_cap: '成本上限 (Cost Cap)',
   roas_goal: '目标 ROAS 出价'
 };
-
 const CREATIVE_TYPES = {
   image_ad: '图文单图',
   carousel: '轮播多图',
@@ -56,6 +158,62 @@ function clampNum(v, min, max, fallback) {
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, n));
+}
+
+function parseOptionalNum(val, min, max, digits) {
+  if (val === undefined) return undefined;
+  if (val === null || val === '') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return null;
+  const clamped = Math.max(min, Math.min(max, n));
+  if (digits === 0) return Math.round(clamped);
+  if (typeof digits === 'number') return Number(clamped.toFixed(digits));
+  return clamped;
+}
+
+function toOptionalNum(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n;
+}
+
+function normalizeChannels(rawChannels, fallbackChannel) {
+  let arr = [];
+  if (Array.isArray(rawChannels)) {
+    arr = rawChannels;
+  } else if (typeof rawChannels === 'string' && rawChannels.trim()) {
+    const trimmed = rawChannels.trim();
+    if (trimmed.startsWith('[')) {
+      const parsed = safeJsonParse(trimmed, []);
+      if (Array.isArray(parsed)) arr = parsed;
+    } else {
+      arr = trimmed.split(',').map((s) => s.trim());
+    }
+  }
+  const clean = [];
+  const seen = new Set();
+  for (const ch of arr) {
+    const key = String(ch || '').trim();
+    if (key && CHANNEL_SPECS[key] && !seen.has(key)) {
+      seen.add(key);
+      clean.push(key);
+    }
+  }
+  if (!clean.length) {
+    const fb = String(fallbackChannel || '').trim();
+    clean.push(CHANNEL_SPECS[fb] ? fb : 'meta_fb');
+  }
+  return clean;
+}
+
+function getChannelSpecSummary(channelKeys) {
+  const keys = normalizeChannels(channelKeys);
+  return keys.map((k) => {
+    const sp = CHANNEL_SPECS[k];
+    if (!sp) return '';
+    return `${sp.label}（${sp.aspectRatios.slice(0, 2).join(' / ')} · 正文≤${sp.copyRules.primaryMaxChars}字 · 标题≤${sp.copyRules.headlineMaxChars}字）`;
+  }).filter(Boolean).join('；');
 }
 
 function roundStep(v, step) {
@@ -93,19 +251,20 @@ function initProductTestSchema(d) {
       selection_source TEXT NOT NULL DEFAULT 'ai',
       priority_score INTEGER DEFAULT 75,
       selection_reason TEXT DEFAULT '',
-      test_budget REAL NOT NULL DEFAULT 1500,
-      daily_budget REAL NOT NULL DEFAULT 300,
-      test_days INTEGER NOT NULL DEFAULT 5,
+      test_budget REAL DEFAULT NULL,
+      daily_budget REAL DEFAULT NULL,
+      test_days INTEGER DEFAULT NULL,
       budget_currency TEXT NOT NULL DEFAULT 'TWD',
       channel TEXT NOT NULL DEFAULT 'meta_fb',
-      bid_strategy TEXT NOT NULL DEFAULT 'lowest_cost',
+      channels_json TEXT NOT NULL DEFAULT '["meta_fb"]',
+      bid_strategy TEXT NOT NULL DEFAULT '',
       target_audience TEXT DEFAULT '',
-      target_cpa REAL DEFAULT 0,
-      target_roas REAL DEFAULT 2.5,
-      target_ctr REAL DEFAULT 1.8,
-      stop_loss_spend REAL DEFAULT 600,
+      target_cpa REAL DEFAULT NULL,
+      target_roas REAL DEFAULT NULL,
+      target_ctr REAL DEFAULT NULL,
+      stop_loss_spend REAL DEFAULT NULL,
       scale_rule TEXT DEFAULT '',
-      creative_count_plan INTEGER DEFAULT 3,
+      creative_count_plan INTEGER DEFAULT NULL,
       smart_defaults_json TEXT DEFAULT '{}',
       is_customized INTEGER DEFAULT 0,
       note TEXT DEFAULT '',
@@ -131,6 +290,7 @@ function initProductTestSchema(d) {
       image_prompt TEXT DEFAULT '',
       image_url TEXT DEFAULT '',
       target_channel TEXT DEFAULT 'meta_fb',
+      channel_spec_snapshot TEXT DEFAULT '',
       status TEXT NOT NULL DEFAULT 'draft',
       source TEXT NOT NULL DEFAULT 'ai',
       ai_mode TEXT DEFAULT '',
@@ -139,7 +299,84 @@ function initProductTestSchema(d) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+  `);
 
+  // Safe migration for existing SQLite databases where product_test_items had NOT NULL constraints or lacked channels_json
+  const itemCols = d.prepare('PRAGMA table_info(product_test_items)').all();
+  const hasChannelsJson = itemCols.some((c) => c.name === 'channels_json');
+  const budgetCol = itemCols.find((c) => c.name === 'test_budget');
+  if (!hasChannelsJson || (budgetCol && Number(budgetCol.notnull) === 1)) {
+    d.exec('PRAGMA foreign_keys = OFF');
+    d.exec('BEGIN');
+    try {
+      d.exec(`
+        CREATE TABLE product_test_items_v2 (
+          id TEXT PRIMARY KEY,
+          set_id TEXT NOT NULL,
+          product_id INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          selection_source TEXT NOT NULL DEFAULT 'ai',
+          priority_score INTEGER DEFAULT 75,
+          selection_reason TEXT DEFAULT '',
+          test_budget REAL DEFAULT NULL,
+          daily_budget REAL DEFAULT NULL,
+          test_days INTEGER DEFAULT NULL,
+          budget_currency TEXT NOT NULL DEFAULT 'TWD',
+          channel TEXT NOT NULL DEFAULT 'meta_fb',
+          channels_json TEXT NOT NULL DEFAULT '["meta_fb"]',
+          bid_strategy TEXT NOT NULL DEFAULT '',
+          target_audience TEXT DEFAULT '',
+          target_cpa REAL DEFAULT NULL,
+          target_roas REAL DEFAULT NULL,
+          target_ctr REAL DEFAULT NULL,
+          stop_loss_spend REAL DEFAULT NULL,
+          scale_rule TEXT DEFAULT '',
+          creative_count_plan INTEGER DEFAULT NULL,
+          smart_defaults_json TEXT DEFAULT '{}',
+          is_customized INTEGER DEFAULT 0,
+          note TEXT DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(set_id, product_id),
+          FOREIGN KEY (set_id) REFERENCES product_test_sets(id) ON DELETE CASCADE
+        );
+      `);
+      const chExpr = hasChannelsJson
+        ? "COALESCE(NULLIF(channels_json, ''), '[\"' || COALESCE(NULLIF(channel, ''), 'meta_fb') || '\"]')"
+        : "'[\"' || COALESCE(NULLIF(channel, ''), 'meta_fb') || '\"]'";
+      d.exec(`
+        INSERT INTO product_test_items_v2 (
+          id, set_id, product_id, status, selection_source, priority_score, selection_reason,
+          test_budget, daily_budget, test_days, budget_currency, channel, channels_json, bid_strategy,
+          target_audience, target_cpa, target_roas, target_ctr, stop_loss_spend, scale_rule,
+          creative_count_plan, smart_defaults_json, is_customized, note, created_at, updated_at
+        )
+        SELECT
+          id, set_id, product_id, status, selection_source, priority_score, selection_reason,
+          test_budget, daily_budget, test_days, budget_currency, COALESCE(NULLIF(channel, ''), 'meta_fb'),
+          ${chExpr},
+          COALESCE(bid_strategy, ''),
+          target_audience, target_cpa, target_roas, target_ctr, stop_loss_spend, scale_rule,
+          creative_count_plan, smart_defaults_json, is_customized, note, created_at, updated_at
+        FROM product_test_items;
+      `);
+      d.exec('DROP TABLE product_test_items');
+      d.exec('ALTER TABLE product_test_items_v2 RENAME TO product_test_items');
+      d.exec('COMMIT');
+    } catch (err) {
+      try { d.exec('ROLLBACK'); } catch (e) {}
+      d.exec('PRAGMA foreign_keys = ON');
+      throw err;
+    }
+    d.exec('PRAGMA foreign_keys = ON');
+  }
+
+  const crCols = d.prepare('PRAGMA table_info(product_test_creatives)').all();
+  if (!crCols.some((c) => c.name === 'channel_spec_snapshot')) {
+    d.exec("ALTER TABLE product_test_creatives ADD COLUMN channel_spec_snapshot TEXT DEFAULT ''");
+  }
+
+  d.exec(`
     CREATE INDEX IF NOT EXISTS idx_pt_sets_updated ON product_test_sets(updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_pt_items_set ON product_test_items(set_id, priority_score DESC);
     CREATE INDEX IF NOT EXISTS idx_pt_items_pid ON product_test_items(product_id);
@@ -359,6 +596,24 @@ function hydrateTestItemRow(row, productsById, creativeStatsByPid) {
   const p = productsById[pid] || null;
   const m = p ? resolveProductMetrics(p) : null;
   const cStat = creativeStatsByPid[pid] || { total: 0, approved: 0, winner: 0, aiCount: 0, hasImage: 0 };
+  const channels = normalizeChannels(row.channels_json, row.channel);
+  const testBudget = toOptionalNum(row.test_budget);
+  const dailyBudget = toOptionalNum(row.daily_budget);
+  const testDays = toOptionalNum(row.test_days);
+  const targetCpa = toOptionalNum(row.target_cpa);
+  const targetRoas = toOptionalNum(row.target_roas);
+  const targetCtr = toOptionalNum(row.target_ctr);
+  const stopLossSpend = toOptionalNum(row.stop_loss_spend);
+  const creativeCountPlan = toOptionalNum(row.creative_count_plan);
+  const bidStrategy = BID_STRATEGY_LABELS[row.bid_strategy] ? row.bid_strategy : '';
+  const targetAudience = String(row.target_audience || '').trim();
+  const scaleRule = String(row.scale_rule || '').trim();
+  const hasConfiguredParams = Boolean(
+    testBudget != null || dailyBudget != null || testDays != null ||
+    bidStrategy || targetAudience || targetCpa != null ||
+    targetRoas != null || targetCtr != null || stopLossSpend != null ||
+    scaleRule || creativeCountPlan != null
+  );
   return {
     id: row.id,
     setId: row.set_id,
@@ -367,19 +622,21 @@ function hydrateTestItemRow(row, productsById, creativeStatsByPid) {
     selectionSource: row.selection_source || 'ai',
     priorityScore: Number(row.priority_score) || 75,
     selectionReason: row.selection_reason || '',
-    testBudget: Number(row.test_budget) || 0,
-    dailyBudget: Number(row.daily_budget) || 0,
-    testDays: Number(row.test_days) || 5,
+    testBudget,
+    dailyBudget,
+    testDays,
     budgetCurrency: row.budget_currency || 'TWD',
-    channel: row.channel || 'meta_fb',
-    bidStrategy: row.bid_strategy || 'lowest_cost',
-    targetAudience: row.target_audience || '',
-    targetCpa: Number(row.target_cpa) || 0,
-    targetRoas: Number(row.target_roas) || 0,
-    targetCtr: Number(row.target_ctr) || 0,
-    stopLossSpend: Number(row.stop_loss_spend) || 0,
-    scaleRule: row.scale_rule || '',
-    creativeCountPlan: Number(row.creative_count_plan) || 3,
+    channel: channels[0] || 'meta_fb',
+    channels,
+    bidStrategy,
+    targetAudience,
+    targetCpa,
+    targetRoas,
+    targetCtr,
+    stopLossSpend,
+    scaleRule,
+    creativeCountPlan,
+    hasConfiguredParams,
     smartDefaults: safeJsonParse(row.smart_defaults_json, {}),
     isCustomized: Boolean(row.is_customized),
     note: row.note || '',
@@ -462,7 +719,8 @@ function getProductTestSummary(d) {
            SUM(CASE WHEN status = 'testing' THEN 1 ELSE 0 END) AS testing,
            SUM(CASE WHEN status = 'passed' THEN 1 ELSE 0 END) AS passed,
            SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
-           COALESCE(SUM(CASE WHEN budget_currency = 'TWD' THEN test_budget ELSE test_budget * 32 END), 0) AS total_budget_twd
+           SUM(CASE WHEN test_budget IS NOT NULL AND test_budget > 0 THEN 1 ELSE 0 END) AS configured_budget_cnt,
+           COALESCE(SUM(CASE WHEN test_budget IS NOT NULL AND test_budget > 0 THEN (CASE WHEN budget_currency = 'TWD' THEN test_budget ELSE test_budget * 32 END) ELSE 0 END), 0) AS total_budget_twd
     FROM product_test_items
   `).get();
   const crRow = d.prepare(`
@@ -480,6 +738,7 @@ function getProductTestSummary(d) {
     pendingItemCount: Number(itemRow && itemRow.pending) || 0,
     testingItemCount: Number(itemRow && itemRow.testing) || 0,
     passedItemCount: Number(itemRow && itemRow.passed) || 0,
+    configuredBudgetCount: Number(itemRow && itemRow.configured_budget_cnt) || 0,
     totalBudgetTwd: Math.round(Number(itemRow && itemRow.total_budget_twd) || 0),
     creativeCount: Number(crRow && crRow.total) || 0,
     approvedCreativeCount: Number(crRow && crRow.approved) || 0,
@@ -503,10 +762,24 @@ function listTestSets(d, dbMod, opts = {}) {
     itemsBySet[r.set_id].push(hydrateTestItemRow(r, productsById, creativeStats));
   }
 
-  const sets = setsRaw.map((s) => {
+  const kwFilter = String(opts.kw || '').trim().toLowerCase();
+  const statusFilter = String(opts.status || '').trim();
+  const sourceFilter = String(opts.source || '').trim();
+
+  let sets = setsRaw.map((s) => {
     const items = itemsBySet[s.id] || [];
     const totalBudget = items.reduce((acc, it) => acc + (Number(it.testBudget) || 0), 0);
+    const configuredBudgetCount = items.filter((it) => it.testBudget != null && it.testBudget > 0).length;
     const creativeTotal = items.reduce((acc, it) => acc + ((it.creativeStats && it.creativeStats.total) || 0), 0);
+    const previewImages = items.slice(0, 4).map((it) => ({
+      productId: it.productId,
+      title: (it.product && it.product.title) || `商品 #${it.productId}`,
+      imageUrl: (it.product && it.product.productImageUrl) || ''
+    }));
+    const chSet = new Set();
+    for (const it of items) {
+      for (const ch of (it.channels || ['meta_fb'])) chSet.add(ch);
+    }
     return {
       id: s.id,
       code: s.code,
@@ -524,11 +797,28 @@ function listTestSets(d, dbMod, opts = {}) {
       itemCount: items.length,
       testingCount: items.filter((it) => it.status === 'testing').length,
       passedCount: items.filter((it) => it.status === 'passed').length,
+      configuredBudgetCount,
       totalBudget: Math.round(totalBudget),
       creativeTotal,
+      previewImages,
+      channelsSummary: [...chSet],
       items: opts.includeItems === false ? undefined : items
     };
   });
+
+  if (statusFilter && statusFilter !== 'all') {
+    sets = sets.filter((s) => s.status === statusFilter);
+  }
+  if (sourceFilter && sourceFilter !== 'all') {
+    sets = sets.filter((s) => s.source === sourceFilter);
+  }
+  if (kwFilter) {
+    sets = sets.filter((s) => {
+      const itemHay = (s.items || []).map((it) => `${it.productId} ${(it.product && it.product.title) || ''}`).join(' ');
+      const hay = `${s.code} ${s.name} ${s.note} ${s.aiSummary} ${itemHay}`.toLowerCase();
+      return hay.includes(kwFilter);
+    });
+  }
 
   return {
     summary: getProductTestSummary(d),
@@ -537,6 +827,7 @@ function listTestSets(d, dbMod, opts = {}) {
       strategies: STRATEGY_DEFS,
       budgetProfiles: BUDGET_PROFILE_MULT,
       channels: CHANNEL_LABELS,
+      channelSpecs: CHANNEL_SPECS,
       bidStrategies: BID_STRATEGY_LABELS,
       creativeTypes: CREATIVE_TYPES
     }
@@ -551,7 +842,8 @@ function insertItemWithConfig(d, setId, product, cfg, extra = {}) {
     dailyBudget: cfg.dailyBudget,
     testDays: cfg.testDays,
     budgetCurrency: cfg.budgetCurrency || 'TWD',
-    channel: cfg.channel,
+    channel: 'meta_fb',
+    channels: ['meta_fb'],
     bidStrategy: cfg.bidStrategy,
     targetAudience: cfg.targetAudience,
     targetCpa: cfg.targetCpa,
@@ -563,19 +855,43 @@ function insertItemWithConfig(d, setId, product, cfg, extra = {}) {
     rationale: cfg.rationale || '',
     metrics: cfg.metrics || {}
   };
-  const finalBudget = extra.testBudget != null ? clampNum(extra.testBudget, 100, 1000000, cfg.testBudget) : cfg.testBudget;
-  const finalDays = extra.testDays != null ? Math.round(clampNum(extra.testDays, 1, 90, cfg.testDays)) : cfg.testDays;
-  const finalDaily = extra.dailyBudget != null
-    ? clampNum(extra.dailyBudget, 50, 500000, Math.round(finalBudget / Math.max(1, finalDays)))
-    : Math.round(finalBudget / Math.max(1, finalDays));
+
+  // 默认规则：渠道默认勾选 Facebook；所有测试参数与出价默认为空（选填）
+  const channels = extra.channels !== undefined
+    ? normalizeChannels(extra.channels, extra.channel)
+    : (extra.channel ? normalizeChannels([extra.channel]) : ['meta_fb']);
+  const primaryChannel = channels[0] || 'meta_fb';
+
+  const finalBudget = extra.testBudget !== undefined ? parseOptionalNum(extra.testBudget, 1, 10000000, 0) : null;
+  const finalDays = extra.testDays !== undefined ? parseOptionalNum(extra.testDays, 1, 365, 0) : null;
+  const finalDaily = extra.dailyBudget !== undefined
+    ? parseOptionalNum(extra.dailyBudget, 1, 5000000, 0)
+    : (finalBudget != null && finalDays != null ? Math.round(finalBudget / Math.max(1, finalDays)) : null);
+  const finalBid = extra.bidStrategy && BID_STRATEGY_LABELS[extra.bidStrategy] ? extra.bidStrategy : '';
+  const finalAudience = extra.targetAudience != null ? String(extra.targetAudience).trim().slice(0, 240) : '';
+  const finalCpa = extra.targetCpa !== undefined ? parseOptionalNum(extra.targetCpa, 1, 1000000, 0) : null;
+  const finalRoas = extra.targetRoas !== undefined ? parseOptionalNum(extra.targetRoas, 0.1, 30, 2) : null;
+  const finalCtr = extra.targetCtr !== undefined ? parseOptionalNum(extra.targetCtr, 0.1, 50, 2) : null;
+  const finalStopLoss = extra.stopLossSpend !== undefined ? parseOptionalNum(extra.stopLossSpend, 1, 5000000, 0) : null;
+  const finalScaleRule = extra.scaleRule != null ? String(extra.scaleRule).trim().slice(0, 320) : '';
+  const finalCreativePlan = extra.creativeCountPlan !== undefined ? parseOptionalNum(extra.creativeCountPlan, 1, 50, 0) : null;
+
+  const isCustomized = Boolean(
+    extra.isCustomized ||
+    finalBudget != null || finalDaily != null || finalDays != null ||
+    finalBid || finalAudience || finalCpa != null || finalRoas != null ||
+    finalCtr != null || finalStopLoss != null || finalScaleRule ||
+    finalCreativePlan != null ||
+    channels.length !== 1 || channels[0] !== 'meta_fb'
+  );
 
   d.prepare(`
     INSERT OR IGNORE INTO product_test_items (
       id, set_id, product_id, status, selection_source, priority_score, selection_reason,
-      test_budget, daily_budget, test_days, budget_currency, channel, bid_strategy,
+      test_budget, daily_budget, test_days, budget_currency, channel, channels_json, bid_strategy,
       target_audience, target_cpa, target_roas, target_ctr, stop_loss_spend, scale_rule,
       creative_count_plan, smart_defaults_json, is_customized, note, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     setId,
@@ -587,18 +903,19 @@ function insertItemWithConfig(d, setId, product, cfg, extra = {}) {
     finalBudget,
     finalDaily,
     finalDays,
-    CURRENCIES.has(extra.budgetCurrency) ? extra.budgetCurrency : (cfg.budgetCurrency || 'TWD'),
-    CHANNEL_LABELS[extra.channel] ? extra.channel : cfg.channel,
-    BID_STRATEGY_LABELS[extra.bidStrategy] ? extra.bidStrategy : cfg.bidStrategy,
-    String(extra.targetAudience || cfg.targetAudience || '').slice(0, 240),
-    clampNum(extra.targetCpa != null ? extra.targetCpa : cfg.targetCpa, 10, 100000, cfg.targetCpa),
-    Number(clampNum(extra.targetRoas != null ? extra.targetRoas : cfg.targetRoas, 0.5, 20, cfg.targetRoas).toFixed(2)),
-    Number(clampNum(extra.targetCtr != null ? extra.targetCtr : cfg.targetCtr, 0.1, 30, cfg.targetCtr).toFixed(2)),
-    clampNum(extra.stopLossSpend != null ? extra.stopLossSpend : cfg.stopLossSpend, 50, 500000, cfg.stopLossSpend),
-    String(extra.scaleRule || cfg.scaleRule || '').slice(0, 320),
-    Math.round(clampNum(extra.creativeCountPlan != null ? extra.creativeCountPlan : cfg.creativeCountPlan, 1, 20, cfg.creativeCountPlan)),
+    CURRENCIES.has(extra.budgetCurrency) ? extra.budgetCurrency : 'TWD',
+    primaryChannel,
+    JSON.stringify(channels),
+    finalBid,
+    finalAudience,
+    finalCpa,
+    finalRoas,
+    finalCtr,
+    finalStopLoss,
+    finalScaleRule,
+    finalCreativePlan,
     JSON.stringify(smartSnapshot),
-    extra.isCustomized ? 1 : 0,
+    isCustomized ? 1 : 0,
     String(extra.note || '').slice(0, 400),
     ts,
     ts
@@ -613,6 +930,7 @@ function createManualTestSet(d, dbMod, payload = {}, actor = '') {
   const name = String(payload.name || '').trim() || `手动测款集 · ${nowIso().slice(0, 10)}`;
   const strategy = STRATEGY_DEFS[payload.strategy] ? payload.strategy : 'balanced';
   const budgetProfile = BUDGET_PROFILE_MULT[payload.budgetProfile] ? payload.budgetProfile : 'balanced';
+  const defaultChannels = payload.channels !== undefined ? normalizeChannels(payload.channels) : ['meta_fb'];
   const note = String(payload.note || '').trim().slice(0, 500);
   const ts = nowIso();
   const setId = genId('pts');
@@ -633,7 +951,9 @@ function createManualTestSet(d, dbMod, payload = {}, actor = '') {
       name.slice(0, 80),
       strategy,
       budgetProfile,
-      products.length ? `手动选取 ${products.length} 款商品建集，已按商品售价/毛利/库存自动预填智能默认测试参数（支持随时微调）。` : '已建立空测试集，可随时手动选品或使用 AI 智能补充。',
+      products.length
+        ? `手动选取 ${products.length} 款商品建集，默认勾选 ${defaultChannels.map((c) => CHANNEL_LABELS[c] || c).join(' / ')} 渠道，其余测试参数与出价默认留空（选填）。`
+        : '已建立空测试集，可随时手动选品或使用 AI 智能补充。',
       note,
       actor || '',
       ts,
@@ -643,7 +963,7 @@ function createManualTestSet(d, dbMod, payload = {}, actor = '') {
       const p = byId.get(pid);
       if (!p) continue;
       const cfg = computeSmartTestConfig(p, { strategy, budgetProfile });
-      insertItemWithConfig(d, setId, p, cfg, { selectionSource: 'manual' });
+      insertItemWithConfig(d, setId, p, cfg, { selectionSource: 'manual', channels: defaultChannels });
     }
     d.exec('COMMIT');
   } catch (err) {
@@ -651,7 +971,7 @@ function createManualTestSet(d, dbMod, payload = {}, actor = '') {
     throw err;
   }
 
-  dbMod.addSyncLog('创建商品测试集', 'manual', `${code} ${name}`, products.length, 'ok', `手动建集加入 ${products.length} 款商品并自动生成智能默认测试配置`);
+  dbMod.addSyncLog('创建商品测试集', 'manual', `${code} ${name}`, products.length, 'ok', `手动建集加入 ${products.length} 款商品（默认渠道 ${defaultChannels.join(',')}，测试参数默认留空）`);
   return { setId, code, addedCount: products.length };
 }
 
@@ -681,6 +1001,7 @@ function addItemsToTestSet(d, dbMod, setId, payload = {}) {
   const budgetProfile = payload.budgetProfile && BUDGET_PROFILE_MULT[payload.budgetProfile]
     ? payload.budgetProfile
     : (setRow.budget_profile || 'balanced');
+  const defaultChannels = payload.channels !== undefined ? normalizeChannels(payload.channels) : ['meta_fb'];
 
   let added = 0;
   d.exec('BEGIN');
@@ -689,7 +1010,7 @@ function addItemsToTestSet(d, dbMod, setId, payload = {}) {
       const p = byId.get(pid);
       if (!p) continue;
       const cfg = computeSmartTestConfig(p, { strategy, budgetProfile });
-      insertItemWithConfig(d, setRow.id, p, cfg, { selectionSource: 'manual' });
+      insertItemWithConfig(d, setRow.id, p, cfg, { selectionSource: 'manual', channels: defaultChannels });
       added++;
     }
     const nextSource = setRow.source === 'ai' && added > 0 ? 'hybrid' : setRow.source;
@@ -715,6 +1036,7 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
   const kwFilter = String(payload.kw || '').trim();
   const excludeTested = payload.excludeTested !== false;
   const targetSetId = payload.targetSetId ? String(payload.targetSetId).trim() : '';
+  const defaultChannels = payload.channels !== undefined ? normalizeChannels(payload.channels) : ['meta_fb'];
 
   let targetSet = null;
   if (targetSetId) {
@@ -750,7 +1072,6 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
 
   const isOffShelf = (p) => p && p.status !== null && p.status !== undefined && p.status !== '' && Number(p.status) === 0;
 
-  // Filter out existing in target set & (optionally) already active tested items
   let filtered = pool.filter((p) => {
     const pid = Number(p.id);
     if (existingInTarget.has(pid)) return false;
@@ -759,7 +1080,6 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
     return true;
   });
   if (!filtered.length && excludeTested) {
-    // Relax excludeTested if all items have been tested
     filtered = pool.filter((p) => !existingInTarget.has(Number(p.id)) && !isOffShelf(p));
   }
   if (!filtered.length) {
@@ -768,7 +1088,6 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
     throw err;
   }
 
-  // Score every candidate & compute baseline smart defaults
   const scored = filtered.map((p) => {
     const cfg = computeSmartTestConfig(p, { strategy, budgetProfile });
     const createdBonus = strategy === 'new_arrival' ? (Number(p.id) % 1000) / 200 : 0;
@@ -780,7 +1099,6 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
   });
   scored.sort((a, b) => b.rankScore - a.rankScore);
 
-  // Send top shortlist to AI for selection, prioritization, and custom test recommendation
   const shortlist = scored.slice(0, Math.min(35, Math.max(count * 3, 18)));
   let mode = 'rule';
   let aiNotice = '';
@@ -794,21 +1112,17 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
     sellPriceTwd: s.cfg.metrics.sellPrice,
     marginPct: s.cfg.metrics.grossMarginPct,
     stock: s.cfg.metrics.totalStock,
-    baseScore: s.cfg.priorityScore,
-    baseBudgetTwd: s.cfg.testBudget,
-    baseDays: s.cfg.testDays,
-    baseChannel: s.cfg.channel
+    baseScore: s.cfg.priorityScore
   }));
 
   const systemPrompt = [
-    '你是资深的台湾跨境电商信息流测款投放总监（擅长 Facebook / Instagram / TikTok 测款与商品筛选）。',
-    '请从候选商品池中精选最适合本轮测款的商品，并给出每个商品的推荐测试预算、周期、主投渠道、目标受众与选品理由。',
+    '你是资深的台湾跨境电商信息流测款选品总监（擅长 Facebook / Instagram / TikTok 测款商品筛选）。',
+    '请从候选商品池中精选最适合本轮测款的商品，并给出每个商品的优先级评分、选品理由及参考测款思路。',
     '只输出合法 JSON，不要 markdown 解释之外的文字。'
   ].join('\n');
 
   const userPrompt = [
     `测款策略：${STRATEGY_DEFS[strategy].label}（${STRATEGY_DEFS[strategy].desc}）`,
-    `预算风格：${BUDGET_PROFILE_MULT[budgetProfile].label}`,
     `需要精选数量：${Math.min(count, shortlist.length)} 款（不可重复商品 ID，必须全部来自下方候选池）`,
     kwFilter ? `运营关键词偏好：${kwFilter}` : '',
     payload.extraInstruction ? `运营补充要求：${String(payload.extraInstruction).slice(0, 200)}` : '',
@@ -819,17 +1133,16 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
     '请严格返回以下 JSON 格式：',
     '{',
     '  "setName": "简洁中文测试集名称（12-24字）",',
-    '  "summary": "本轮 AI 选品思路与预算分配总结（40-90字）",',
+    '  "summary": "本轮 AI 选品思路总结（40-90字）",',
     '  "picks": [',
     '    {',
     '      "productId": 候选池中的数字ID,',
     '      "priorityScore": 70到99整数,',
     '      "selectionReason": "20-45字具体测款卖点与选品依据",',
-    '      "testBudget": 建议总测试金额TWD整数(500~20000),',
-    '      "testDays": 建议测试天数整数(2~14),',
-    '      "channel": "meta_fb|meta_ig|tiktok|google_pmax|line_lap",',
-    '      "targetAudience": "18-45字台湾受众画像",',
-    '      "scaleRule": "一句简明的放量/止损标准"',
+    '      "testBudget": 参考总测试金额TWD整数(500~20000),',
+    '      "testDays": 参考测试天数整数(2~14),',
+    '      "targetAudience": "18-45字台湾受众画像参考",',
+    '      "scaleRule": "一句简明的放量/止损参考标准"',
     '    }',
     '  ]',
     '}'
@@ -857,7 +1170,7 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
           testBudget: refinedBudget,
           dailyBudget: aiDaily,
           testDays: aiDays,
-          channel: CHANNEL_LABELS[pk.channel] ? pk.channel : base.cfg.channel,
+          channel: 'meta_fb',
           targetAudience: String(pk.targetAudience || '').trim() || base.cfg.targetAudience,
           scaleRule: String(pk.scaleRule || '').trim() || base.cfg.scaleRule,
           priorityScore: Math.round(clampNum(pk.priorityScore, 55, 99, base.cfg.priorityScore)),
@@ -878,10 +1191,9 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
       aiNotice = `AI 中转调用失败（${aiRes.error}），已自动回退智能算法选品`;
     }
   } else {
-    aiNotice = 'AI 中转未启用，已按商品毛利/库存/季节智能算法完成选品与默认参数推荐';
+    aiNotice = 'AI 中转未启用，已按商品毛利/库存/季节智能算法完成选品';
   }
 
-  // Top up remaining count deterministically if needed
   const pickedSet = new Set(selectedEntries.map((x) => Number(x.product.id)));
   for (const s of scored) {
     if (selectedEntries.length >= count) break;
@@ -897,7 +1209,7 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
     || suggestedSetName
     || `${STRATEGY_DEFS[strategy].label} · ${ts.slice(5, 10)}`;
   const finalSummary = aiSummary
-    || `基于「${STRATEGY_DEFS[strategy].label}」与「${BUDGET_PROFILE_MULT[budgetProfile].label}」策略，从商品库筛选 ${selectedEntries.length} 款高潜商品并自动测算测试金额、周期、目标 CPA/ROAS 与止损线。`;
+    || `基于「${STRATEGY_DEFS[strategy].label}」策略，从商品库筛选 ${selectedEntries.length} 款高潜商品建集（默认勾选 Facebook 渠道，测试参数与出价默认留空选填）。`;
 
   d.exec('BEGIN');
   try {
@@ -929,7 +1241,8 @@ async function aiSelectTestProducts(d, dbMod, aiMod, aiConfig, payload = {}, act
       insertItemWithConfig(d, setId, entry.product, entry.cfg, {
         selectionSource: 'ai',
         priorityScore: entry.cfg.priorityScore,
-        selectionReason: entry.cfg.selectionReason
+        selectionReason: entry.cfg.selectionReason,
+        channels: defaultChannels
       });
     }
     d.exec('COMMIT');
@@ -997,7 +1310,21 @@ function updateTestItem(d, dbMod, itemId, payload = {}) {
   }
   const ts = nowIso();
 
-  if (payload.resetToSmartDefaults || payload.recomputeSmartDefaults) {
+  if (payload.clearOptionalParams) {
+    d.prepare(`
+      UPDATE product_test_items SET
+        test_budget = NULL, daily_budget = NULL, test_days = NULL,
+        channel = 'meta_fb', channels_json = '["meta_fb"]', bid_strategy = '',
+        target_audience = '', target_cpa = NULL, target_roas = NULL, target_ctr = NULL,
+        stop_loss_spend = NULL, scale_rule = '', creative_count_plan = NULL,
+        is_customized = 0, updated_at = ?
+      WHERE id = ?
+    `).run(ts, row.id);
+    d.prepare('UPDATE product_test_sets SET updated_at = ? WHERE id = ?').run(ts, row.set_id);
+    return { ok: true, id: row.id };
+  }
+
+  if (payload.applySmartDefaults || payload.resetToSmartDefaults || payload.recomputeSmartDefaults) {
     let smart = safeJsonParse(row.smart_defaults_json, {});
     if (payload.recomputeSmartDefaults || !smart.testBudget) {
       const p = dbMod.getProductById(Number(row.product_id), { light: true });
@@ -1012,7 +1339,8 @@ function updateTestItem(d, dbMod, itemId, payload = {}) {
           dailyBudget: cfg.dailyBudget,
           testDays: cfg.testDays,
           budgetCurrency: cfg.budgetCurrency,
-          channel: cfg.channel,
+          channel: 'meta_fb',
+          channels: ['meta_fb'],
           bidStrategy: cfg.bidStrategy,
           targetAudience: cfg.targetAudience,
           targetCpa: cfg.targetCpa,
@@ -1026,20 +1354,22 @@ function updateTestItem(d, dbMod, itemId, payload = {}) {
         };
       }
     }
+    const keepChannels = normalizeChannels(row.channels_json, row.channel);
     d.prepare(`
       UPDATE product_test_items SET
         test_budget = ?, daily_budget = ?, test_days = ?, budget_currency = ?,
-        channel = ?, bid_strategy = ?, target_audience = ?, target_cpa = ?,
+        channel = ?, channels_json = ?, bid_strategy = ?, target_audience = ?, target_cpa = ?,
         target_roas = ?, target_ctr = ?, stop_loss_spend = ?, scale_rule = ?,
-        creative_count_plan = ?, smart_defaults_json = ?, is_customized = 0, updated_at = ?
+        creative_count_plan = ?, smart_defaults_json = ?, is_customized = 1, updated_at = ?
       WHERE id = ?
     `).run(
       Number(smart.testBudget) || 1500,
       Number(smart.dailyBudget) || 300,
       Number(smart.testDays) || 5,
       CURRENCIES.has(smart.budgetCurrency) ? smart.budgetCurrency : 'TWD',
-      CHANNEL_LABELS[smart.channel] ? smart.channel : 'meta_fb',
-      BID_STRATEGY_LABELS[smart.bidStrategy] ? smart.bidStrategy : 'lowest_cost',
+      keepChannels[0] || 'meta_fb',
+      JSON.stringify(keepChannels),
+      BID_STRATEGY_LABELS[smart.bidStrategy] ? smart.bidStrategy : '',
       String(smart.targetAudience || ''),
       Number(smart.targetCpa) || 200,
       Number(smart.targetRoas) || 2.5,
@@ -1055,49 +1385,77 @@ function updateTestItem(d, dbMod, itemId, payload = {}) {
     return { ok: true, id: row.id };
   }
 
-  const nextDays = payload.testDays != null ? Math.round(clampNum(payload.testDays, 1, 90, row.test_days)) : Number(row.test_days);
-  let nextBudget = payload.testBudget != null ? clampNum(payload.testBudget, 50, 1000000, row.test_budget) : Number(row.test_budget);
-  let nextDaily = payload.dailyBudget != null ? clampNum(payload.dailyBudget, 10, 500000, row.daily_budget) : Number(row.daily_budget);
-  if (payload.testBudget != null && payload.dailyBudget == null) {
-    nextDaily = Math.round(nextBudget / Math.max(1, nextDays));
-  } else if (payload.dailyBudget != null && payload.testBudget == null) {
+  const prevBudget = toOptionalNum(row.test_budget);
+  const prevDaily = toOptionalNum(row.daily_budget);
+  const prevDays = toOptionalNum(row.test_days);
+
+  const parsedDays = parseOptionalNum(payload.testDays, 1, 365, 0);
+  const parsedBudget = parseOptionalNum(payload.testBudget, 1, 10000000, 0);
+  const parsedDaily = parseOptionalNum(payload.dailyBudget, 1, 5000000, 0);
+
+  const nextDays = parsedDays !== undefined ? parsedDays : prevDays;
+  let nextBudget = parsedBudget !== undefined ? parsedBudget : prevBudget;
+  let nextDaily = parsedDaily !== undefined ? parsedDaily : prevDaily;
+
+  // 仅当缺失关联字段且存在有效正数时才自动联动计算，绝不强制把已清空字段改回非空
+  if (parsedBudget !== undefined && parsedBudget !== null && parsedDaily === undefined && nextDays != null) {
+    nextDaily = Math.max(1, Math.round(nextBudget / nextDays));
+  } else if (parsedDaily !== undefined && parsedDaily !== null && parsedBudget === undefined && nextDays != null) {
     nextBudget = Math.round(nextDaily * nextDays);
-  } else if (payload.testDays != null && payload.testBudget == null && payload.dailyBudget == null) {
+  } else if (parsedDays !== undefined && parsedDays !== null && parsedBudget === undefined && parsedDaily === undefined && nextDaily != null) {
     nextBudget = Math.round(nextDaily * nextDays);
   }
 
-  const nextStatus = payload.status && ITEM_STATUSES.has(payload.status) ? payload.status : row.status;
-  const nextCurrency = payload.budgetCurrency && CURRENCIES.has(payload.budgetCurrency) ? payload.budgetCurrency : row.budget_currency;
-  const nextChannel = payload.channel && CHANNEL_LABELS[payload.channel] ? payload.channel : row.channel;
-  const nextBid = payload.bidStrategy && BID_STRATEGY_LABELS[payload.bidStrategy] ? payload.bidStrategy : row.bid_strategy;
-  const nextAudience = payload.targetAudience != null ? String(payload.targetAudience).trim().slice(0, 240) : row.target_audience;
-  const nextCpa = payload.targetCpa != null ? clampNum(payload.targetCpa, 1, 100000, row.target_cpa) : Number(row.target_cpa);
-  const nextRoas = payload.targetRoas != null ? Number(clampNum(payload.targetRoas, 0.1, 30, row.target_roas).toFixed(2)) : Number(row.target_roas);
-  const nextCtr = payload.targetCtr != null ? Number(clampNum(payload.targetCtr, 0.1, 30, row.target_ctr).toFixed(2)) : Number(row.target_ctr);
-  const nextStopLoss = payload.stopLossSpend != null ? clampNum(payload.stopLossSpend, 0, 500000, row.stop_loss_spend) : Number(row.stop_loss_spend);
-  const nextScaleRule = payload.scaleRule != null ? String(payload.scaleRule).trim().slice(0, 320) : row.scale_rule;
-  const nextCreativePlan = payload.creativeCountPlan != null ? Math.round(clampNum(payload.creativeCountPlan, 1, 20, row.creative_count_plan)) : Number(row.creative_count_plan);
-  const nextNote = payload.note != null ? String(payload.note).trim().slice(0, 400) : row.note;
+  const prevChannels = normalizeChannels(row.channels_json, row.channel);
+  const nextChannels = payload.channels !== undefined
+    ? normalizeChannels(payload.channels, payload.channel)
+    : (payload.channel !== undefined && CHANNEL_SPECS[payload.channel]
+      ? normalizeChannels([payload.channel])
+      : prevChannels);
+  const nextChannel = nextChannels[0] || 'meta_fb';
 
-  const touchedConfig = (
-    payload.testBudget != null || payload.dailyBudget != null || payload.testDays != null ||
-    payload.budgetCurrency != null || payload.channel != null || payload.bidStrategy != null ||
-    payload.targetAudience != null || payload.targetCpa != null || payload.targetRoas != null ||
-    payload.targetCtr != null || payload.stopLossSpend != null || payload.scaleRule != null ||
-    payload.creativeCountPlan != null
+  const nextStatus = payload.status && ITEM_STATUSES.has(payload.status) ? payload.status : row.status;
+  const nextCurrency = payload.budgetCurrency && CURRENCIES.has(payload.budgetCurrency) ? payload.budgetCurrency : (row.budget_currency || 'TWD');
+
+  let nextBid = BID_STRATEGY_LABELS[row.bid_strategy] ? row.bid_strategy : '';
+  if (payload.bidStrategy !== undefined) {
+    if (payload.bidStrategy === '' || payload.bidStrategy === null) nextBid = '';
+    else if (BID_STRATEGY_LABELS[payload.bidStrategy]) nextBid = payload.bidStrategy;
+  }
+
+  const nextAudience = payload.targetAudience !== undefined ? String(payload.targetAudience || '').trim().slice(0, 240) : (row.target_audience || '');
+  const parsedCpa = parseOptionalNum(payload.targetCpa, 1, 1000000, 0);
+  const nextCpa = parsedCpa !== undefined ? parsedCpa : toOptionalNum(row.target_cpa);
+  const parsedRoas = parseOptionalNum(payload.targetRoas, 0.1, 30, 2);
+  const nextRoas = parsedRoas !== undefined ? parsedRoas : toOptionalNum(row.target_roas);
+  const parsedCtr = parseOptionalNum(payload.targetCtr, 0.1, 50, 2);
+  const nextCtr = parsedCtr !== undefined ? parsedCtr : toOptionalNum(row.target_ctr);
+  const parsedStopLoss = parseOptionalNum(payload.stopLossSpend, 1, 5000000, 0);
+  const nextStopLoss = parsedStopLoss !== undefined ? parsedStopLoss : toOptionalNum(row.stop_loss_spend);
+  const nextScaleRule = payload.scaleRule !== undefined ? String(payload.scaleRule || '').trim().slice(0, 320) : (row.scale_rule || '');
+  const parsedCreativePlan = parseOptionalNum(payload.creativeCountPlan, 1, 50, 0);
+  const nextCreativePlan = parsedCreativePlan !== undefined ? parsedCreativePlan : toOptionalNum(row.creative_count_plan);
+  const nextNote = payload.note !== undefined ? String(payload.note || '').trim().slice(0, 400) : (row.note || '');
+
+  const hasAnyParam = Boolean(
+    nextBudget != null || nextDaily != null || nextDays != null ||
+    nextBid || nextAudience || nextCpa != null || nextRoas != null ||
+    nextCtr != null || nextStopLoss != null || nextScaleRule ||
+    nextCreativePlan != null ||
+    nextChannels.length !== 1 || nextChannels[0] !== 'meta_fb'
   );
-  const nextCustomized = touchedConfig ? 1 : Number(row.is_customized || 0);
+  const nextCustomized = hasAnyParam ? 1 : 0;
 
   d.prepare(`
     UPDATE product_test_items SET
       status = ?, test_budget = ?, daily_budget = ?, test_days = ?, budget_currency = ?,
-      channel = ?, bid_strategy = ?, target_audience = ?, target_cpa = ?, target_roas = ?,
+      channel = ?, channels_json = ?, bid_strategy = ?, target_audience = ?, target_cpa = ?, target_roas = ?,
       target_ctr = ?, stop_loss_spend = ?, scale_rule = ?, creative_count_plan = ?,
       is_customized = ?, note = ?, updated_at = ?
     WHERE id = ?
   `).run(
     nextStatus, nextBudget, nextDaily, nextDays, nextCurrency,
-    nextChannel, nextBid, nextAudience, nextCpa, nextRoas,
+    nextChannel, JSON.stringify(nextChannels), nextBid, nextAudience, nextCpa, nextRoas,
     nextCtr, nextStopLoss, nextScaleRule, nextCreativePlan,
     nextCustomized, nextNote, ts, row.id
   );
@@ -1158,7 +1516,7 @@ function deleteTestItems(d, ids) {
 }
 
 /* ==========================================================
-   每款商品专属测试创意库（支持手动触发 AI 生成 + 手工维护）
+   每款商品专属测试创意库（支持联动第二步渠道标准规范 + 手动触发 AI 生成）
    ========================================================== */
 
 function hydrateCreativeRow(r) {
@@ -1178,6 +1536,7 @@ function hydrateCreativeRow(r) {
     imagePrompt: r.image_prompt || '',
     imageUrl: r.image_url || '',
     targetChannel: r.target_channel || 'meta_fb',
+    channelSpecSnapshot: r.channel_spec_snapshot || '',
     status: r.status || 'draft',
     source: r.source || 'ai',
     aiMode: r.ai_mode || '',
@@ -1188,7 +1547,7 @@ function hydrateCreativeRow(r) {
   };
 }
 
-function listProductCreatives(d, dbMod, productId) {
+function listProductCreatives(d, dbMod, productId, opts = {}) {
   const pid = Number(productId);
   if (!Number.isInteger(pid) || pid <= 0) {
     const err = new Error('无效的商品 ID');
@@ -1199,7 +1558,16 @@ function listProductCreatives(d, dbMod, productId) {
   const m = p ? resolveProductMetrics(p) : null;
   const rows = d.prepare('SELECT * FROM product_test_creatives WHERE product_id = ? ORDER BY created_at DESC, id DESC').all(pid);
   const creatives = rows.map(hydrateCreativeRow);
-  const latestTestItem = d.prepare('SELECT * FROM product_test_items WHERE product_id = ? ORDER BY updated_at DESC LIMIT 1').get(pid);
+  const linkedItem = opts.testItemId
+    ? (d.prepare('SELECT * FROM product_test_items WHERE id = ?').get(String(opts.testItemId))
+      || d.prepare('SELECT * FROM product_test_items WHERE product_id = ? ORDER BY updated_at DESC LIMIT 1').get(pid))
+    : d.prepare('SELECT * FROM product_test_items WHERE product_id = ? ORDER BY updated_at DESC LIMIT 1').get(pid);
+
+  const linkedChannels = linkedItem
+    ? normalizeChannels(linkedItem.channels_json, linkedItem.channel)
+    : ['meta_fb'];
+  const linkedChannelSpecs = linkedChannels.map((k) => CHANNEL_SPECS[k]).filter(Boolean);
+
   return {
     productId: pid,
     product: p
@@ -1215,16 +1583,41 @@ function listProductCreatives(d, dbMod, productId) {
           genderLabel: m.genderLabel
         }
       : { id: pid, title: `商品 #${pid}`, productImageUrl: '', catText: '', sellPrice: 0, listPrice: 0, grossMarginPct: 0, totalStock: 0, genderLabel: '' },
-    testContext: latestTestItem
+    testContext: linkedItem
       ? {
-          itemId: latestTestItem.id,
-          channel: latestTestItem.channel,
-          targetAudience: latestTestItem.target_audience,
-          testBudget: Number(latestTestItem.test_budget) || 0,
-          testDays: Number(latestTestItem.test_days) || 5,
-          creativeCountPlan: Number(latestTestItem.creative_count_plan) || 3
+          itemId: linkedItem.id,
+          channel: linkedChannels[0] || 'meta_fb',
+          channels: linkedChannels,
+          bidStrategy: BID_STRATEGY_LABELS[linkedItem.bid_strategy] ? linkedItem.bid_strategy : '',
+          targetAudience: linkedItem.target_audience || '',
+          testBudget: toOptionalNum(linkedItem.test_budget),
+          dailyBudget: toOptionalNum(linkedItem.daily_budget),
+          testDays: toOptionalNum(linkedItem.test_days),
+          targetCpa: toOptionalNum(linkedItem.target_cpa),
+          targetRoas: toOptionalNum(linkedItem.target_roas),
+          targetCtr: toOptionalNum(linkedItem.target_ctr),
+          stopLossSpend: toOptionalNum(linkedItem.stop_loss_spend),
+          scaleRule: linkedItem.scale_rule || '',
+          creativeCountPlan: toOptionalNum(linkedItem.creative_count_plan)
         }
-      : null,
+      : {
+          itemId: '',
+          channel: 'meta_fb',
+          channels: ['meta_fb'],
+          bidStrategy: '',
+          targetAudience: '',
+          testBudget: null,
+          dailyBudget: null,
+          testDays: null,
+          targetCpa: null,
+          targetRoas: null,
+          targetCtr: null,
+          stopLossSpend: null,
+          scaleRule: '',
+          creativeCountPlan: null
+        },
+    linkedChannelSpecs,
+    channelSpecs: CHANNEL_SPECS,
     creatives
   };
 }
@@ -1247,14 +1640,15 @@ function createProductCreative(d, productId, payload = {}) {
   const code = nextCreativeCode(d);
   const cType = CREATIVE_TYPES[payload.creativeType] ? payload.creativeType : 'image_ad';
   const status = CREATIVE_STATUSES.has(payload.status) ? payload.status : 'draft';
-  const channel = CHANNEL_LABELS[payload.targetChannel] ? payload.targetChannel : 'meta_fb';
+  const channel = CHANNEL_SPECS[payload.targetChannel] ? payload.targetChannel : 'meta_fb';
+  const specSnap = String(payload.channelSpecSnapshot || getChannelSpecSummary([channel])).trim().slice(0, 260);
 
   d.prepare(`
     INSERT INTO product_test_creatives (
       id, product_id, test_item_id, code, title, creative_type, angle, hook, primary_copy,
-      headline, cta, visual_direction, image_prompt, image_url, target_channel, status,
+      headline, cta, visual_direction, image_prompt, image_url, target_channel, channel_spec_snapshot, status,
       source, ai_mode, ai_model, score, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     pid,
@@ -1266,11 +1660,12 @@ function createProductCreative(d, productId, payload = {}) {
     String(payload.hook || '').trim().slice(0, 200),
     String(payload.primaryCopy || '').trim().slice(0, 1500),
     String(payload.headline || '').trim().slice(0, 120),
-    String(payload.cta || '立即選購').trim().slice(0, 40),
+    String(payload.cta || (CHANNEL_SPECS[channel] && CHANNEL_SPECS[channel].ctaOptions[0]) || '立即選購').trim().slice(0, 40),
     String(payload.visualDirection || '').trim().slice(0, 600),
     String(payload.imagePrompt || '').trim().slice(0, 800),
     String(payload.imageUrl || '').trim().slice(0, 500),
     channel,
+    specSnap,
     status,
     payload.source === 'ai' ? 'ai' : 'manual',
     String(payload.aiMode || ''),
@@ -1297,11 +1692,18 @@ function updateProductCreative(d, creativeId, payload = {}) {
     err.status = 400;
     throw err;
   }
+  const nextChannel = payload.targetChannel && CHANNEL_SPECS[payload.targetChannel] ? payload.targetChannel : row.target_channel;
+  const nextSpecSnap = payload.channelSpecSnapshot !== undefined
+    ? String(payload.channelSpecSnapshot || '').trim().slice(0, 260)
+    : (payload.targetChannel && payload.targetChannel !== row.target_channel
+      ? getChannelSpecSummary([nextChannel])
+      : (row.channel_spec_snapshot || ''));
+
   d.prepare(`
     UPDATE product_test_creatives SET
       title = ?, creative_type = ?, angle = ?, hook = ?, primary_copy = ?,
       headline = ?, cta = ?, visual_direction = ?, image_prompt = ?, image_url = ?,
-      target_channel = ?, status = ?, score = ?, updated_at = ?
+      target_channel = ?, channel_spec_snapshot = ?, status = ?, score = ?, updated_at = ?
     WHERE id = ?
   `).run(
     title,
@@ -1314,7 +1716,8 @@ function updateProductCreative(d, creativeId, payload = {}) {
     payload.visualDirection != null ? String(payload.visualDirection).trim().slice(0, 600) : row.visual_direction,
     payload.imagePrompt != null ? String(payload.imagePrompt).trim().slice(0, 800) : row.image_prompt,
     payload.imageUrl != null ? String(payload.imageUrl).trim().slice(0, 500) : row.image_url,
-    payload.targetChannel && CHANNEL_LABELS[payload.targetChannel] ? payload.targetChannel : row.target_channel,
+    nextChannel,
+    nextSpecSnap,
     payload.status && CREATIVE_STATUSES.has(payload.status) ? payload.status : row.status,
     payload.score != null ? Math.round(clampNum(payload.score, 1, 100, row.score)) : Number(row.score),
     ts,
@@ -1336,7 +1739,7 @@ function deleteProductCreative(d, creativeId) {
 
 function buildFallbackCreatives(product, m, opts = {}) {
   const count = Math.round(clampNum(opts.count || 3, 1, 6, 3));
-  const channel = CHANNEL_LABELS[opts.channel] ? opts.channel : 'meta_fb';
+  const targetChannels = normalizeChannels(opts.channels, opts.channel);
   const prefType = CREATIVE_TYPES[opts.creativeType] ? opts.creativeType : 'mixed';
   const shortTitle = String((product && product.title) || '人气爆款单品').replace(/【[^】]*】/g, '').trim().slice(0, 22);
   const priceTag = m.sellPrice > 0 ? `NT$${m.sellPrice}` : '限时特惠价';
@@ -1346,43 +1749,43 @@ function buildFallbackCreatives(product, m, opts = {}) {
 
   const blueprints = [
     {
-      creativeType: prefType === 'mixed' ? 'image_ad' : prefType,
+      defaultType: 'image_ad',
       angle: '痛点解决 / 显瘦百搭',
       title: `痛点切入 · ${shortTitle.slice(0, 12)}实穿版型`,
       hook: `还在烦恼出门怎么搭？这件「${shortTitle.slice(0, 14)}」一穿直接显比例！`,
       primaryCopy: `每天出门都在衣柜前犹豫？${shortTitle}专为${audience}剪裁打造，不挑身形、舒适透气又百搭。${customHint ? `重点亮点：${customHint}。` : ''}现在入手只要 ${priceTag}（${saveTag}），现货快速出货，点击下方立即挑选你的尺寸！`,
-      headline: `${shortTitle.slice(0, 16)} · ${priceTag} 现货直发`,
+      headline: `${shortTitle.slice(0, 14)} · ${priceTag} 现货直发`,
       cta: '立即選購',
-      visualDirection: `左右对比或半身实拍构图：保留商品原版颜色与廓形，上方醒目大字突出核心卖点，右下角放价格角标 ${priceTag}，背景为干净柔和自然光棚拍。`,
-      imagePrompt: `Clean e-commerce hero advertising poster for ${shortTitle}, faithful to the reference product's exact color, texture and silhouette, bright natural studio lighting, modern minimal fashion editorial layout, clean neutral backdrop, high conversion product photography, no distorted logos`,
+      visualDirection: `保留商品原版颜色与廓形，主体占画面 60%+，上方醒目大字突出核心卖点，右下角放价格角标 ${priceTag}，背景为干净柔和自然光棚拍。`,
+      imagePrompt: `Clean e-commerce hero advertising photo for ${shortTitle}, faithful to the reference product's exact color, texture and silhouette, bright natural studio lighting, modern minimal fashion editorial layout, clean neutral backdrop, high conversion product photography, no distorted logos`,
       score: 88
     },
     {
-      creativeType: prefType === 'mixed' ? 'short_video' : prefType,
+      defaultType: 'short_video',
       angle: '场景穿搭 / 一衣多穿',
       title: `3秒开场短视频 · 1件搞定3种日常场景`,
       hook: `只换下装不换主角！看这件「${shortTitle.slice(0, 12)}」怎么穿出 3 种高级感`,
       primaryCopy: `【0-3秒】手持商品入镜＋字幕「实穿度拉满的宝藏单品」\n【4-10秒】快速切换通勤 / 周末咖啡馆 / 轻松出游 3 套实穿效果，特写版型与面料细节\n【11-15秒】口播引导：${priceTag} 限时现货，${saveTag}，点击下方连结趁尺码齐全赶紧带走！${customHint ? `\n【补充强调】${customHint}` : ''}`,
       headline: `一衣多穿实测 · 通勤约会都好看`,
       cta: '逛逛看',
-      visualDirection: `9:16 竖屏快节奏换装分镜，前 3 秒强反差钩子字幕居中，中段给足面料近景与上身动态展示，结尾 3 秒定格价格卡片与行动指引。`,
+      visualDirection: `竖屏快节奏换装分镜，前 3 秒强反差钩子字幕居中，中段给足面料近景与上身动态展示，结尾 3 秒定格价格卡片与行动指引。`,
       imagePrompt: `Lifestyle street-style fashion lookbook shot featuring the exact reference product ${shortTitle}, natural daylight urban cafe background, effortless Taipei modern styling, crisp focus on garment drape and fabric detail, high-end commercial ad photography`,
       score: 86
     },
     {
-      creativeType: prefType === 'mixed' ? 'carousel' : prefType,
+      defaultType: 'carousel',
       angle: '细节质感 / 口碑种草',
       title: `细节轮播卡片 · 版型×面料×实拍对比`,
       hook: `实拍无滤镜！拉近看「${shortTitle.slice(0, 12)}」的做工细节为什么回单率这么高`,
       primaryCopy: `卡片1：主视觉全身实拍＋「${priceTag}」高性价比钩子\n卡片2：放大面料纹理与车线细节，强调耐穿不起球\n卡片3：多色/尺码选择一览，现货库存充足\n卡片4：限时活动收尾（${saveTag}），点击马上加购！${customHint ? `（${customHint}）` : ''}`,
       headline: `细节拉满 · 实拍好评推荐`,
       cta: '領取優惠',
-      visualDirection: `4 张 1:1 轮播图组：图1整套吸睛主图、图2局部细节微距放大、图3卖点图标拆解、图4促销权益与现货承诺。`,
+      visualDirection: `4 张多图轮播组：图1整套吸睛主图、图2局部细节微距放大、图3卖点图标拆解、图4促销权益与现货承诺。`,
       imagePrompt: `High-detail studio flatlay and close-up fabric texture showcase of the exact reference product ${shortTitle}, clean Scandinavian minimalist e-commerce aesthetic, soft shadow, balanced composition for carousel ad card`,
       score: 84
     },
     {
-      creativeType: prefType === 'mixed' ? 'ugc_review' : prefType,
+      defaultType: 'ugc_review',
       angle: '真实开箱 / 素人种草',
       title: `UGC 实穿开箱 · 真实买家好评视角`,
       hook: `本来只是抱着试试看的心态下单，结果一收到直接想包色…`,
@@ -1394,7 +1797,7 @@ function buildFallbackCreatives(product, m, opts = {}) {
       score: 85
     },
     {
-      creativeType: prefType === 'mixed' ? 'image_ad' : prefType,
+      defaultType: 'image_ad',
       angle: '限时稀缺 / 促销冲量',
       title: `强转化促销图 · 限时价与现货提醒`,
       hook: `限时直降！${priceTag} 就能带走的热卖款，热门尺码补货有限`,
@@ -1407,7 +1810,31 @@ function buildFallbackCreatives(product, m, opts = {}) {
     }
   ];
 
-  return blueprints.slice(0, count).map((bp) => Object.assign({}, bp, { targetChannel: channel }));
+  return blueprints.slice(0, count).map((bp, idx) => {
+    const chKey = targetChannels[idx % targetChannels.length] || 'meta_fb';
+    const spec = CHANNEL_SPECS[chKey] || CHANNEL_SPECS.meta_fb;
+    const cType = prefType === 'mixed'
+      ? (spec.recommendedTypes.includes(bp.defaultType) ? bp.defaultType : spec.recommendedTypes[0])
+      : prefType;
+    const cta = spec.ctaOptions.includes(bp.cta) ? bp.cta : (spec.ctaOptions[0] || bp.cta);
+    const headline = String(bp.headline || '').slice(0, spec.copyRules.headlineMaxChars || 40);
+    const ratioHint = spec.aspectRatios[0] || '1:1 (1080×1080)';
+    const visualDirection = `【${spec.label} · ${ratioHint}】${bp.visualDirection}（规范：${spec.visualSpec}）`;
+    return {
+      creativeType: cType,
+      angle: bp.angle,
+      title: bp.title,
+      hook: bp.hook,
+      primaryCopy: bp.primaryCopy,
+      headline,
+      cta,
+      visualDirection,
+      imagePrompt: `${bp.imagePrompt}, tailored for ${spec.label} ad (${ratioHint}), clean safe-zone composition`,
+      targetChannel: chKey,
+      channelSpecSnapshot: getChannelSpecSummary([chKey]),
+      score: bp.score
+    };
+  });
 }
 
 async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId, opts = {}) {
@@ -1428,11 +1855,22 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
   const count = Math.round(clampNum(opts.count != null ? opts.count : 3, 1, 5, 3));
   const creativeType = CREATIVE_TYPES[opts.creativeType] ? opts.creativeType : 'mixed';
   const latestItem = opts.testItemId
-    ? d.prepare('SELECT * FROM product_test_items WHERE id = ?').get(String(opts.testItemId))
+    ? (d.prepare('SELECT * FROM product_test_items WHERE id = ?').get(String(opts.testItemId))
+      || d.prepare('SELECT * FROM product_test_items WHERE product_id = ? ORDER BY updated_at DESC LIMIT 1').get(pid))
     : d.prepare('SELECT * FROM product_test_items WHERE product_id = ? ORDER BY updated_at DESC LIMIT 1').get(pid);
-  const channel = CHANNEL_LABELS[opts.channel]
-    ? opts.channel
-    : ((latestItem && latestItem.channel) || 'meta_fb');
+
+  // 渠道数据联动：默认从第二步该商品已选渠道获取标准素材规范
+  const step2Channels = latestItem ? normalizeChannels(latestItem.channels_json, latestItem.channel) : ['meta_fb'];
+  let targetChannels = step2Channels;
+  if (Array.isArray(opts.channels) && opts.channels.length) {
+    targetChannels = normalizeChannels(opts.channels);
+  } else if (opts.channel && opts.channel !== 'linked' && CHANNEL_SPECS[opts.channel]) {
+    targetChannels = [opts.channel];
+  }
+  const activeSpecs = targetChannels.map((k) => CHANNEL_SPECS[k]).filter(Boolean);
+  const specGuidesText = activeSpecs.map((sp) => sp.promptGuide).join('\n');
+  const allCtas = [...new Set(activeSpecs.reduce((acc, sp) => acc.concat(sp.ctaOptions || []), []))];
+
   const targetAudience = String(opts.targetAudience || (latestItem && latestItem.target_audience) || `台湾 ${m.genderLabel} 穿搭与网购人群`).trim();
   const instruction = String(opts.instruction || '').trim().slice(0, 300);
   const withImage = Boolean(opts.withImage);
@@ -1441,9 +1879,17 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     .all(pid)
     .map((r) => `${r.angle || ''}：${r.title}`);
 
+  const testGoalsHint = [];
+  if (latestItem) {
+    if (toOptionalNum(latestItem.target_cpa)) testGoalsHint.push(`目标CPA ≤ NT$${toOptionalNum(latestItem.target_cpa)}`);
+    if (toOptionalNum(latestItem.target_roas)) testGoalsHint.push(`目标ROAS ≥ ${toOptionalNum(latestItem.target_roas)}`);
+    if (toOptionalNum(latestItem.target_ctr)) testGoalsHint.push(`目标CTR ≥ ${toOptionalNum(latestItem.target_ctr)}%`);
+    if (latestItem.scale_rule) testGoalsHint.push(`放量规则：${latestItem.scale_rule}`);
+  }
+
   const systemPrompt = [
-    '你是资深台湾跨境电商爆款广告创意总监，精通 Facebook / Instagram / TikTok 高点击高转化测款创意策划。',
-    '请为指定商品生成差异化测试创意（不同切入角度、强钩子 Hook、可直接投放的中文主文案、卡片短标题、CTA、视觉分镜说明及英文生图 Prompt）。',
+    '你是资深台湾跨境电商爆款广告创意总监，严格依据所选投放渠道的标准素材规范（版位比例、字数上限、安全区、合规与 CTA 标准）策划测款创意。',
+    '每条素材必须完整输出：创意名称(title)、形式(creativeType)、切入角度(angle)、开场钩子(hook)、短标题(headline)与 CTA(cta)、主文案或分镜脚本(primaryCopy)、视觉构图(visualDirection)、英文配图生成提示词(imagePrompt)及所属投放渠道(targetChannel)。',
     '必须只输出合法 JSON，不要附带任何额外解释。'
   ].join('\n');
 
@@ -1452,10 +1898,13 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     `商品类目：${m.catText}｜性别定位：${m.genderLabel}｜季节：${m.season}`,
     `售价：NT$${m.sellPrice}（原价 NT$${m.listPrice}，预估毛利率 ${m.grossMarginPct}%）｜库存：${m.totalStock}`,
     product.description ? `商品卖点简介：${String(product.description).replace(/<[^>]+>/g, ' ').trim().slice(0, 220)}` : '',
-    `投放渠道：${CHANNEL_LABELS[channel] || channel}`,
+    `第二步已选投放渠道：${activeSpecs.map((s) => `${s.label}(${s.key})`).join('、')}`,
+    '以下为系统自动联动的渠道标准素材规范，请严格遵守：',
+    specGuidesText,
     `目标受众：${targetAudience}`,
-    `创意类型偏好：${creativeType === 'mixed' ? '多样化组合（在 image_ad / carousel / short_video / ugc_review 中搭配）' : CREATIVE_TYPES[creativeType]}`,
-    `生成条数：严格生成 ${count} 条角度互不重复的测试创意`,
+    testGoalsHint.length ? `测试目标参考：${testGoalsHint.join('；')}` : '',
+    `创意类型偏好：${creativeType === 'mixed' ? '多样化组合（在 image_ad / carousel / short_video / ugc_review 中按渠道推荐形式搭配）' : CREATIVE_TYPES[creativeType]}`,
+    `生成条数：严格生成 ${count} 条角度互不重复的测试创意${targetChannels.length > 1 ? `（请合理分配至所选渠道：${targetChannels.join(', ')}）` : ''}`,
     existingTitles.length ? `该商品创意库已有创意（请避开重复角度）：${existingTitles.join('；')}` : '',
     instruction ? `运营附加要求：${instruction}` : '',
     '',
@@ -1463,15 +1912,16 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     '{',
     '  "creatives": [',
     '    {',
-    '      "title": "创意方案短名称（10-24字）",',
+    `      "targetChannel": "${targetChannels.join('|')}",`,
+    '      "title": "创意名称（10-24字）",',
     '      "creativeType": "image_ad|carousel|short_video|ugc_review",',
     '      "angle": "切入角度（如 痛点解决/场景穿搭/材质细节/UGC种草/限时促销）",',
-    '      "hook": "黄金前3秒开场钩子或主视觉大字（15-45字）",',
-    '      "primaryCopy": "完整广告主文案（60-180字，若是短视频则写分秒脚本，自然有转化力）",',
-    '      "headline": "广告卡片短标题（8-24字）",',
-    '      "cta": "立即選購|逛逛看|領取優惠|立即搶購",',
-    '      "visualDirection": "画面构图/拍摄分镜/视觉重点说明（30-120字）",',
-    '      "imagePrompt": "Detailed English commercial fashion ad image prompt preserving the exact reference product appearance, no watermark text",',
+    '      "hook": "开场钩子（黄金前3秒或主图首屏抓人卖点，15-45字）",',
+    '      "primaryCopy": "主文案或分镜脚本（严格贴合对应渠道的字数/节奏规范，若是短视频则写分秒脚本）",',
+    '      "headline": "短标题（严格不超过对应渠道标题字数规范）",',
+    `      "cta": "${allCtas.join('|') || '立即選購'}",`,
+    '      "visualDirection": "视觉构图/画幅比例/安全区与画面重点说明（30-120字，需体现所选渠道画幅与合规要求）",',
+    '      "imagePrompt": "Detailed English commercial fashion ad image prompt preserving the exact reference product appearance and following the target channel visual style, no watermark text",',
     '      "score": 75到98整数',
     '    }',
     '  ]',
@@ -1495,31 +1945,44 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
       if (list.length) {
         mode = 'live';
         aiModel = aiRes.model || '';
-        rawCreatives = list.slice(0, count).map((it, idx) => ({
-          title: String(it.title || `AI 测款创意 ${idx + 1}`).trim().slice(0, 120),
-          creativeType: CREATIVE_TYPES[it.creativeType] ? it.creativeType : (creativeType === 'mixed' ? 'image_ad' : creativeType),
-          angle: String(it.angle || '卖点切入').trim().slice(0, 60),
-          hook: String(it.hook || '').trim().slice(0, 200),
-          primaryCopy: String(it.primaryCopy || '').trim().slice(0, 1500),
-          headline: String(it.headline || product.title).trim().slice(0, 120),
-          cta: String(it.cta || '立即選購').trim().slice(0, 40),
-          visualDirection: String(it.visualDirection || '').trim().slice(0, 600),
-          imagePrompt: String(it.imagePrompt || '').trim().slice(0, 800),
-          targetChannel: channel,
-          score: Math.round(clampNum(it.score, 60, 99, 86))
-        }));
+        rawCreatives = list.slice(0, count).map((it, idx) => {
+          const chKey = CHANNEL_SPECS[it.targetChannel] && targetChannels.includes(it.targetChannel)
+            ? it.targetChannel
+            : targetChannels[idx % targetChannels.length];
+          const sp = CHANNEL_SPECS[chKey] || CHANNEL_SPECS.meta_fb;
+          return {
+            title: String(it.title || `AI 测款创意 ${idx + 1}`).trim().slice(0, 120),
+            creativeType: CREATIVE_TYPES[it.creativeType] ? it.creativeType : (creativeType === 'mixed' ? (sp.recommendedTypes[0] || 'image_ad') : creativeType),
+            angle: String(it.angle || '卖点切入').trim().slice(0, 60),
+            hook: String(it.hook || '').trim().slice(0, 200),
+            primaryCopy: String(it.primaryCopy || '').trim().slice(0, 1500),
+            headline: String(it.headline || product.title).trim().slice(0, 120),
+            cta: String(it.cta || sp.ctaOptions[0] || '立即選購').trim().slice(0, 40),
+            visualDirection: String(it.visualDirection || '').trim().slice(0, 600),
+            imagePrompt: String(it.imagePrompt || '').trim().slice(0, 800),
+            targetChannel: chKey,
+            channelSpecSnapshot: getChannelSpecSummary([chKey]),
+            score: Math.round(clampNum(it.score, 60, 99, 86))
+          };
+        });
       } else {
-        notice = 'AI 返回创意 JSON 解析失败，已自动回退结构化测款创意模板';
+        notice = 'AI 返回创意 JSON 解析失败，已自动回退按渠道规范生成的结构化创意模板';
       }
     } else if (aiRes && aiRes.error) {
-      notice = `AI 中转调用失败（${aiRes.error}），已自动回退结构化测款创意模板`;
+      notice = `AI 中转调用失败（${aiRes.error}），已自动回退按渠道规范生成的结构化创意模板`;
     }
   } else {
-    notice = 'AI 中转未启用，已按商品属性与测款渠道生成结构化创意模板（启用 AI 中转后将由大模型定制）';
+    notice = `AI 中转未启用，已按 ${activeSpecs.map((s) => s.label).join(' / ')} 标准素材规范生成结构化创意模板`;
   }
 
   if (!rawCreatives.length) {
-    rawCreatives = buildFallbackCreatives(product, m, { count, channel, creativeType, targetAudience, instruction });
+    rawCreatives = buildFallbackCreatives(product, m, {
+      count,
+      channels: targetChannels,
+      creativeType,
+      targetAudience,
+      instruction
+    });
   }
 
   // Optional AI image generation for creatives if explicitly checked by user
@@ -1528,13 +1991,15 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
   if (withImage && aiMod && typeof aiMod.callImageScene === 'function' && aiConfig && aiConfig.enabled && aiConfig.apiKey) {
     const refUrl = aiMod.resolveProductRefImageUrl ? aiMod.resolveProductRefImageUrl(product) : m.mainImage;
     const refSpecs = refUrl ? [{ url: refUrl, label: product.title }] : [];
-    for (let i = 0; i < Math.min(rawCreatives.length, 3); i++) {
+    for (let i = 0; i < Math.min(rawCreatives.length, 5); i++) {
       const cr = rawCreatives[i];
-      const imgPrompt = cr.imagePrompt
+      const sp = CHANNEL_SPECS[cr.targetChannel] || CHANNEL_SPECS.meta_fb;
+      const basePrompt = cr.imagePrompt
         || `Clean high-conversion fashion e-commerce ad photo for ${product.title}, preserving the exact reference product shape, color and fabric, soft studio lighting, minimalist modern styling`;
+      const imgPrompt = `${basePrompt}. Ad channel spec: ${sp.label} (${sp.aspectRatios[0]}), clean visual hierarchy, no garbled watermark text.`;
       try {
         const imgRes = await aiMod.callImageScene(aiConfig, 'product_test_image', imgPrompt, 'pt_creative', {
-          size: '1024x1024',
+          size: sp.imageSize || '1024x1024',
           referenceImages: refSpecs
         });
         if (imgRes && imgRes.ok && imgRes.imageUrl) {
@@ -1569,7 +2034,7 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     `#${pid} ${String(product.title || '').slice(0, 20)}`,
     created.length,
     'ok',
-    combinedNotice || `为商品 #${pid} 手动触发生成 ${created.length} 条测试创意${imageGeneratedCount ? `（含 ${imageGeneratedCount} 张 AI 创意图）` : ''}`
+    combinedNotice || `按 ${activeSpecs.map((s) => s.label).join('/')} 规范为商品 #${pid} 生成 ${created.length} 条测试创意${imageGeneratedCount ? `（含 ${imageGeneratedCount} 张 AI 配图）` : ''}`
   );
 
   return {
@@ -1578,8 +2043,9 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     aiModel,
     notice: combinedNotice,
     imageGeneratedCount,
+    appliedChannels: targetChannels,
     created,
-    ...listProductCreatives(d, dbMod, pid)
+    ...listProductCreatives(d, dbMod, pid, { testItemId: latestItem ? latestItem.id : String(opts.testItemId || '') })
   };
 }
 
@@ -1601,13 +2067,15 @@ async function generateCreativeImage(d, dbMod, aiMod, aiConfig, creativeId, opts
     err.status = 400;
     throw err;
   }
+  const sp = CHANNEL_SPECS[row.target_channel] || CHANNEL_SPECS.meta_fb;
   const refUrl = aiMod.resolveProductRefImageUrl ? aiMod.resolveProductRefImageUrl(product) : resolveProductMetrics(product).mainImage;
   const refSpecs = refUrl ? [{ url: refUrl, label: product.title }] : [];
-  const prompt = String(opts.prompt || row.image_prompt || '').trim()
+  const rawPrompt = String(opts.prompt || row.image_prompt || '').trim()
     || `High-conversion commercial fashion advertising visual for ${product.title}. Visual direction: ${row.visual_direction || row.hook || 'clean studio lighting'}. Strictly preserve the exact garment/product color, pattern, silhouette and details from the reference image. Clean editorial background, no garbled text.`;
+  const prompt = `${rawPrompt} Target channel visual spec: ${sp.label} (${sp.aspectRatios[0]}).`;
 
   const imgRes = await aiMod.callImageScene(aiConfig, 'product_test_image', prompt, 'pt_creative', {
-    size: opts.size || '1024x1024',
+    size: opts.size || sp.imageSize || '1024x1024',
     referenceImages: refSpecs
   });
   if (!imgRes || !imgRes.ok || !imgRes.imageUrl) {
@@ -1617,9 +2085,9 @@ async function generateCreativeImage(d, dbMod, aiMod, aiConfig, creativeId, opts
   }
   const updated = updateProductCreative(d, row.id, {
     imageUrl: imgRes.imageUrl,
-    imagePrompt: prompt
+    imagePrompt: rawPrompt
   });
-  dbMod.addSyncLog('AI 生成测试创意图', 'live', `${row.code} (#${row.product_id})`, 1, 'ok', `模型 ${imgRes.model || ''}，协议 ${imgRes.protocol || 'default'}`);
+  dbMod.addSyncLog('AI 生成测试创意图', 'live', `${row.code} (#${row.product_id})`, 1, 'ok', `渠道 ${sp.label} · 模型 ${imgRes.model || ''}，协议 ${imgRes.protocol || 'default'}`);
   return {
     ok: true,
     creative: updated,
@@ -1632,8 +2100,11 @@ module.exports = {
   STRATEGY_DEFS,
   BUDGET_PROFILE_MULT,
   CHANNEL_LABELS,
+  CHANNEL_SPECS,
   BID_STRATEGY_LABELS,
   CREATIVE_TYPES,
+  normalizeChannels,
+  getChannelSpecSummary,
   initProductTestSchema,
   computeSmartTestConfig,
   getProductTestSummary,

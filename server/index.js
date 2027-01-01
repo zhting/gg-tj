@@ -2930,8 +2930,15 @@ async function handleApi(req, res, urlObj) {
     }
 
     /* ---------- 蜗牛pro · 商品测试与商品专属创意库接口 ---------- */
+    if (method === 'GET' && pathname === '/api/product-tests/channel-specs') {
+      return sendJson(res, 200, { ok: true, channelSpecs: productTest.CHANNEL_SPECS });
+    }
     if (method === 'GET' && pathname === '/api/product-tests/sets') {
-      const data = productTest.listTestSets(db.getDb(), db);
+      const data = productTest.listTestSets(db.getDb(), db, {
+        kw: query.kw || '',
+        status: query.status || '',
+        source: query.source || ''
+      });
       return sendJson(res, 200, { ok: true, ...data });
     }
     if (method === 'POST' && pathname === '/api/product-tests/sets') {
@@ -3026,7 +3033,9 @@ async function handleApi(req, res, urlObj) {
     if (ptProdCreativesMatch) {
       const pid = Number(ptProdCreativesMatch[1]);
       if (method === 'GET') {
-        const resList = productTest.listProductCreatives(db.getDb(), db, pid);
+        const resList = productTest.listProductCreatives(db.getDb(), db, pid, {
+          testItemId: query.testItemId || ''
+        });
         return sendJson(res, 200, { ok: true, ...resList });
       }
       if (method === 'POST') {
