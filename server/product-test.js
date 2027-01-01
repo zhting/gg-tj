@@ -1775,13 +1775,13 @@ function buildFallbackCreatives(product, m, opts = {}) {
     {
       defaultType: 'carousel',
       angle: '细节质感 / 口碑种草',
-      title: `细节轮播卡片 · 版型×面料×实拍对比`,
-      hook: `实拍无滤镜！拉近看「${shortTitle.slice(0, 12)}」的做工细节为什么回单率这么高`,
-      primaryCopy: `卡片1：主视觉全身实拍＋「${priceTag}」高性价比钩子\n卡片2：放大面料纹理与车线细节，强调耐穿不起球\n卡片3：多色/尺码选择一览，现货库存充足\n卡片4：限时活动收尾（${saveTag}），点击马上加购！${customHint ? `（${customHint}）` : ''}`,
-      headline: `细节拉满 · 实拍好评推荐`,
+      title: `细节实拍轮播 · 版型×面料×好评`,
+      hook: `实拍无滤镜！拉近看「${shortTitle.slice(0, 12)}」的版型与面料细节，难怪回购率这么高`,
+      primaryCopy: `买衣服最怕图文不符？这件「${shortTitle}」实拍细节直接经得起放大看：\n✔ 亲肤耐穿面料，舒适透气不易起球\n✔ 修饰身形剪裁，日常百搭不挑人\n✔ 多尺码现货直发，限时特惠只要 ${priceTag}（${saveTag}）${customHint ? `\n✔ ${customHint}` : ''}\n滑动看实拍细节，趁热卖尺码齐全马上入手！`,
+      headline: `细节拉满 · 实拍好评 ${priceTag}`,
       cta: '領取優惠',
-      visualDirection: `4 张多图轮播组：图1整套吸睛主图、图2局部细节微距放大、图3卖点图标拆解、图4促销权益与现货承诺。`,
-      imagePrompt: `High-detail studio flatlay and close-up fabric texture showcase of the exact reference product ${shortTitle}, clean Scandinavian minimalist e-commerce aesthetic, soft shadow, balanced composition for carousel ad card`,
+      visualDirection: `多图轮播首图：整套高清上身实拍＋右侧局部面料车线微距细节拼格，自然棚拍柔和光影，无杂乱大字。`,
+      imagePrompt: `High-detail studio fashion ad showcase of the exact reference product ${shortTitle}, clean editorial hero shot with crisp fabric texture and stitching detail, soft natural lighting, minimalist light neutral background, ready-to-run social ad visual, no watermark text`,
       score: 84
     },
     {
@@ -1792,8 +1792,8 @@ function buildFallbackCreatives(product, m, opts = {}) {
       primaryCopy: `老实说这个价位（${priceTag}）本来没抱太高期待，结果一穿上版型直接惊艳！面料亲肤完全不扎，日常上班或周末出门随手一搭就很有型。${customHint ? `${customHint}，` : ''}趁现在 ${saveTag} 还有现货尺码，姐妹们闭眼冲不踩雷！`,
       headline: `实穿好评不断 · ${priceTag} 限时入手`,
       cta: '立即選購',
-      visualDirection: `手机自然光对镜试穿/开箱第一视角风格，画面真实有生活感，配原生社交贴文气泡字幕降低广告防备心。`,
-      imagePrompt: `Authentic natural daylight mirror-selfie style fashion ad photo wearing the exact reference product ${shortTitle}, warm cozy minimalist apartment background, genuine UGC social commerce aesthetic, sharp product accuracy`,
+      visualDirection: `手机自然光对镜试穿/开箱第一视角风格，画面真实有生活感，保留商品真实颜色版型，降低硬广防备心。`,
+      imagePrompt: `Authentic natural daylight mirror-selfie style fashion ad photo wearing the exact reference product ${shortTitle}, warm cozy minimalist apartment background, genuine UGC social commerce aesthetic, sharp product accuracy, no garbled text`,
       score: 85
     },
     {
@@ -1801,11 +1801,11 @@ function buildFallbackCreatives(product, m, opts = {}) {
       angle: '限时稀缺 / 促销冲量',
       title: `强转化促销图 · 限时价与现货提醒`,
       hook: `限时直降！${priceTag} 就能带走的热卖款，热门尺码补货有限`,
-      primaryCopy: `超人气「${shortTitle}」热销补货到！原价参考 NT$${Math.max(m.listPrice, m.sellPrice)}，本轮测款活动直享 ${priceTag}（${saveTag}）。库存实时扣减，喜欢直接下单锁定现货！${customHint ? `亮点：${customHint}。` : ''}`,
+      primaryCopy: `超人气「${shortTitle}」热销补货到！原价参考 NT$${Math.max(m.listPrice, m.sellPrice)}，本轮活动直享 ${priceTag}（${saveTag}）。库存实时扣减，喜欢直接下单锁定现货！${customHint ? `亮点：${customHint}。` : ''}`,
       headline: `限时特惠 ${priceTag} · 现货速发`,
       cta: '立即搶購',
-      visualDirection: `高对比度转化海报：商品主体占画面 65%，清晰突出价格对比与限时权益条，底部明确 CTA 引导。`,
-      imagePrompt: `High-conversion clean fashion e-commerce promotional photo featuring the exact reference product ${shortTitle}, crisp studio key light, subtle warm neutral backdrop, generous negative space at top for headline overlay, ultra-clean commercial finish`,
+      visualDirection: `高对比度转化主图：商品主体占画面 65%，干净浅色背景留出安全区，突出质感与限时特惠氛围。`,
+      imagePrompt: `High-conversion clean fashion e-commerce promotional ad photo featuring the exact reference product ${shortTitle}, crisp studio key light, subtle warm neutral backdrop, clean composition with safe negative space, ultra-clean commercial finish, no garbled text`,
       score: 83
     }
   ];
@@ -1873,7 +1873,7 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
 
   const targetAudience = String(opts.targetAudience || (latestItem && latestItem.target_audience) || `台湾 ${m.genderLabel} 穿搭与网购人群`).trim();
   const instruction = String(opts.instruction || '').trim().slice(0, 300);
-  const withImage = Boolean(opts.withImage);
+  const withImage = opts.withImage !== false;
 
   const existingTitles = d.prepare('SELECT title, angle FROM product_test_creatives WHERE product_id = ? ORDER BY created_at DESC LIMIT 10')
     .all(pid)
@@ -1888,8 +1888,9 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
   }
 
   const systemPrompt = [
-    '你是资深台湾跨境电商爆款广告创意总监，严格依据所选投放渠道的标准素材规范（版位比例、字数上限、安全区、合规与 CTA 标准）策划测款创意。',
-    '每条素材必须完整输出：创意名称(title)、形式(creativeType)、切入角度(angle)、开场钩子(hook)、短标题(headline)与 CTA(cta)、主文案或分镜脚本(primaryCopy)、视觉构图(visualDirection)、英文配图生成提示词(imagePrompt)及所属投放渠道(targetChannel)。',
+    '你是资深台湾跨境电商爆款广告投放创意总监，严格依据所选投放渠道的标准素材规范（版位比例、字数上限、安全区、合规与 CTA 标准），直接产出「可直接复制上线投放」的成品广告文案与商业广告生图提示词。',
+    '核心要求：primaryCopy 必须是真正面向消费者、可直接粘贴至 Facebook/Instagram/TikTok/Google/LINE 广告后台投放的成品广告正文（自然分段、真实利益点与行动引导，不要写内部策划提纲或“建议写xxx”）；imagePrompt 必须是可直接用于 AI 生成商业广告图的高质量英文摄影提示词，严格保持参考商品的真实款式、颜色与材质细节，画面干净无乱码文字与水印。',
+    '每条素材必须完整输出：创意名称(title)、形式(creativeType)、切入角度(angle)、开场钩子(hook)、短标题(headline)与 CTA(cta)、成品广告正文或分镜脚本(primaryCopy)、视觉构图(visualDirection)、英文广告生图提示词(imagePrompt)及所属投放渠道(targetChannel)。',
     '必须只输出合法 JSON，不要附带任何额外解释。'
   ].join('\n');
 
@@ -1904,7 +1905,7 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     `目标受众：${targetAudience}`,
     testGoalsHint.length ? `测试目标参考：${testGoalsHint.join('；')}` : '',
     `创意类型偏好：${creativeType === 'mixed' ? '多样化组合（在 image_ad / carousel / short_video / ugc_review 中按渠道推荐形式搭配）' : CREATIVE_TYPES[creativeType]}`,
-    `生成条数：严格生成 ${count} 条角度互不重复的测试创意${targetChannels.length > 1 ? `（请合理分配至所选渠道：${targetChannels.join(', ')}）` : ''}`,
+    `生成条数：严格生成 ${count} 条角度互不重复的可直接投放测试广告素材${targetChannels.length > 1 ? `（请合理分配至所选渠道：${targetChannels.join(', ')}）` : ''}`,
     existingTitles.length ? `该商品创意库已有创意（请避开重复角度）：${existingTitles.join('；')}` : '',
     instruction ? `运营附加要求：${instruction}` : '',
     '',
@@ -1916,12 +1917,12 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     '      "title": "创意名称（10-24字）",',
     '      "creativeType": "image_ad|carousel|short_video|ugc_review",',
     '      "angle": "切入角度（如 痛点解决/场景穿搭/材质细节/UGC种草/限时促销）",',
-    '      "hook": "开场钩子（黄金前3秒或主图首屏抓人卖点，15-45字）",',
-    '      "primaryCopy": "主文案或分镜脚本（严格贴合对应渠道的字数/节奏规范，若是短视频则写分秒脚本）",',
-    '      "headline": "短标题（严格不超过对应渠道标题字数规范）",',
+    '      "hook": "开场钩子（直接放首行或前3秒抓人卖点，15-45字）",',
+    '      "primaryCopy": "可直接投放的成品广告正文（严格贴合对应渠道的字数与合规规范；仅短视频类型可附分秒口播脚本）",',
+    '      "headline": "可直接投放的广告短标题（严格不超过对应渠道标题字数规范）",',
     `      "cta": "${allCtas.join('|') || '立即選購'}",`,
-    '      "visualDirection": "视觉构图/画幅比例/安全区与画面重点说明（30-120字，需体现所选渠道画幅与合规要求）",',
-    '      "imagePrompt": "Detailed English commercial fashion ad image prompt preserving the exact reference product appearance and following the target channel visual style, no watermark text",',
+    '      "visualDirection": "广告视觉构图/画幅比例/安全区与画面重点说明（30-120字，需体现所选渠道画幅与合规要求）",',
+    '      "imagePrompt": "Ready-to-run commercial fashion advertising photography prompt in English, strictly preserving the exact reference product shape, color, fabric and details, following target channel composition and lighting, clean studio or lifestyle backdrop, zero garbled text or watermarks",',
     '      "score": 75到98整数',
     '    }',
     '  ]',

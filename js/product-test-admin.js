@@ -176,7 +176,9 @@
 
   var state = {
     viewTab: 'sets', // 'sets' | 'all'
-    activeSetId: '', // '' => 测试集列表; non-empty => 特定测试集（产品图平铺）
+    activeSetId: '',
+    expandedSets: {}, // setId -> true（点击测试集原地展开平铺产品图）
+    setItemFilters: {}, // setId -> { status, channel }
     displayMode: 'grid', // 'grid' (默认产品图平铺) | 'table'
     summary: null,
     sets: [],
@@ -198,6 +200,8 @@
     checked: {},
     picker: null,
     creativeDrawer: null,
+    adPreview: null,
+    pendingTopConfirm: null,
     configItemId: '',
     offlineLoaded: false
   };
@@ -471,9 +475,15 @@
     if (res.meta && res.meta.channelSpecs) state.channelSpecs = res.meta.channelSpecs;
     if (Array.isArray(res.sets)) state.sets = res.sets;
 
-    if (preferSetId && state.sets.some(function (s) { return s.id === preferSetId; })) {
+    var validSetIds = {};
+    state.sets.forEach(function (s) { validSetIds[s.id] = true; });
+    Object.keys(state.expandedSets || {}).forEach(function (sid) {
+      if (!validSetIds[sid]) delete state.expandedSets[sid];
+    });
+    if (preferSetId && validSetIds[preferSetId]) {
       state.activeSetId = preferSetId;
-    } else if (state.activeSetId && !state.sets.some(function (s) { return s.id === state.activeSetId; })) {
+      state.expandedSets[preferSetId] = true;
+    } else if (state.activeSetId && !validSetIds[state.activeSetId]) {
       state.activeSetId = '';
     }
     var validIds = {};
@@ -482,6 +492,24 @@
     });
     Object.keys(state.checked).forEach(function (id) {
       if (!validIds[id]) delete state.checked[id];
+    });
+  }
+
+  function getSetItemFilter(setId) {
+    if (!state.setItemFilters) state.setItemFilters = {};
+    if (!state.setItemFilters[setId]) state.setItemFilters[setId] = { status: 'all', channel: 'all' };
+    return state.setItemFilters[setId];
+  }
+
+  function getSetFilteredItems(setObj) {
+    if (!setObj) return [];
+    var f = getSetItemFilter(setObj.id);
+    var raw = setObj.items || [];
+    return raw.filter(function (it) {
+      if (f.status !== 'all' && it.status !== f.status) return false;
+      var chs = itemChannels(it);
+      if (f.channel !== 'all' && chs.indexOf(f.channel) < 0) return false;
+      return true;
     });
   }
 
@@ -668,10 +696,24 @@
     '</div>';
   }
 
-  /* ---------- 视图一：后台「测试集列表」（支持实时查询，点击进入产品图平铺） ---------- */
+  function renderBulkBarHtml(checkedCount, writable) {
+    if (!writable || !checkedCount) return '';
+    return '<div class="pt-bulk-bar">' +
+      '<span class="tnum">已选中 <b>' + checkedCount + '</b> 款商品</span>' +
+      '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-status" data-v="testing">设为测试中</button>' +
+      '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-status" data-v="passed">标记通过放量</button>' +
+      '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-status" data-v="paused">批量暂停</button>' +
+      '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-bulk-config">' + ico('sliders', 'sm') + ' 批量配置渠道/参数</button>' +
+      '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-clear-params">' + ico('rotateCcw', 'sm') + ' 清空选填参数</button>' +
+      '<button type="button" class="btn btn-subtle is-danger btn-xs" data-act="pt-bulk-del">' + ico('trash', 'sm') + ' 批量移除</button>' +
+    '</div>';
+  }
+
+  /* ---------- 视图一：测试集列表（点击展开后原地平铺显示产品图） ---------- */
   function renderSetListView() {
     var sets = getFilteredSets();
     var writable = canWrite();
+    var anyExpanded = sets.some(function (s) { return !!state.expandedSets[s.id]; });
 
     var toolbar = '<div class="pg-toolbar pt-toolbar">' +
       '<div class="pg-toolbar-l">' +
@@ -692,36 +734,78 @@
         '</select>' +
       '</div>' +
       '<div class="pg-toolbar-r">' +
-        '<span class="pg-m tnum">共 ' + fmtInt(sets.length) + ' 个测试集 · 点击任意测试集平铺浏览内部商品</span>' +
+        '<span class="pg-m tnum">共 ' + fmtInt(sets.length) + ' 个测试集 · 点击展开平铺产品图</span>' +
+        (sets.length
+          ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-toggle-all-sets" data-v="' + (anyExpanded ? 'collapse' : 'expand') + '">' +
+              ico(anyExpanded ? 'chevronDown' : 'chevronRight', 'sm') + (anyExpanded ? ' 全部收起' : ' 全部展开') +
+            '</button>'
+          : '') +
+        '<div class="seg-group">' +
+          '<button type="button" class="seg-btn' + (state.displayMode !== 'table' ? ' on' : '') + '" data-act="pt-display-mode" data-v="grid" title="产品图平铺">' + ico('grid', 'sm') + ' 平铺</button>' +
+          '<button type="button" class="seg-btn' + (state.displayMode === 'table' ? ' on' : '') + '" data-act="pt-display-mode" data-v="table" title="紧凑列表">' + ico('list', 'sm') + ' 列表</button>' +
+        '</div>' +
       '</div>' +
     '</div>';
 
     var body = sets.length
-      ? '<div class="pg-tbl-wrap"><table class="pg-tbl pt-set-list-tbl">' +
-          '<thead><tr>' +
-            '<th>测试集名称与摘要</th>' +
-            '<th style="width:196px">商品图预览</th>' +
-            '<th style="width:130px">投放渠道</th>' +
-            '<th style="width:118px">商品 / 创意</th>' +
-            '<th style="width:118px">测试预算</th>' +
-            '<th style="width:116px">状态</th>' +
-            '<th style="width:134px">更新时间</th>' +
-            '<th style="width:144px">操作</th>' +
-          '</tr></thead>' +
-          '<tbody>' +
-            sets.map(function (s) {
-              var srcMeta = SET_SOURCE_META[s.source] || SET_SOURCE_META.manual;
-              var stMeta = SET_STATUS_META[s.status] || SET_STATUS_META.draft;
-              var previews = Array.isArray(s.previewImages) && s.previewImages.length
-                ? s.previewImages
-                : (s.items || []).slice(0, 4).map(function (it) {
-                    return { productId: it.productId, title: (it.product && it.product.title) || '', imageUrl: (it.product && it.product.productImageUrl) || '' };
-                  });
-              var chList = Array.isArray(s.channelsSummary) && s.channelsSummary.length ? s.channelsSummary : ['meta_fb'];
-              var extraCnt = Math.max(0, (s.itemCount || 0) - previews.length);
-              return '<tr class="pt-set-row">' +
-                '<td>' +
-                  '<div class="pt-set-list-main pp-clickable" data-act="pt-select-set" data-id="' + esc(s.id) + '" title="点击进入该测试集（产品图平铺视图）">' +
+      ? '<div class="pt-acc-list">' +
+          sets.map(function (s) {
+            var isOpen = !!state.expandedSets[s.id];
+            var srcMeta = SET_SOURCE_META[s.source] || SET_SOURCE_META.manual;
+            var stMeta = SET_STATUS_META[s.status] || SET_STATUS_META.draft;
+            var previews = Array.isArray(s.previewImages) && s.previewImages.length
+              ? s.previewImages
+              : (s.items || []).slice(0, 5).map(function (it) {
+                  return { productId: it.productId, title: (it.product && it.product.title) || '', imageUrl: (it.product && it.product.productImageUrl) || '' };
+                });
+            var chList = Array.isArray(s.channelsSummary) && s.channelsSummary.length ? s.channelsSummary : ['meta_fb'];
+            var extraCnt = Math.max(0, (s.itemCount || (s.items || []).length || 0) - previews.length);
+
+            var expandedHtml = '';
+            if (isOpen) {
+              var sf = getSetItemFilter(s.id);
+              var setItems = getSetFilteredItems(s);
+              var setAllChecked = setItems.length > 0 && setItems.every(function (it) { return !!state.checked[it.id]; });
+              var setCheckedCnt = setItems.filter(function (it) { return !!state.checked[it.id]; }).length;
+              expandedHtml = '<div class="pt-acc-body">' +
+                '<div class="pt-acc-subbar">' +
+                  '<div class="pt-acc-subbar-l">' +
+                    '<label class="pt-chk-line"><input type="checkbox"' + (setAllChecked ? ' checked' : '') + ' data-pt-set-chk-all="' + esc(s.id) + '"><span>全选本集</span></label>' +
+                    '<select class="sel pt-acc-mini-sel" data-pt-set-item-filter="status" data-set-id="' + esc(s.id) + '">' +
+                      '<option value="all"' + (sf.status === 'all' ? ' selected' : '') + '>全部商品状态</option>' +
+                      Object.keys(ITEM_STATUS_META).map(function (k) {
+                        return '<option value="' + k + '"' + (sf.status === k ? ' selected' : '') + '>' + ITEM_STATUS_META[k].label + '</option>';
+                      }).join('') +
+                    '</select>' +
+                    '<select class="sel pt-acc-mini-sel" data-pt-set-item-filter="channel" data-set-id="' + esc(s.id) + '">' +
+                      '<option value="all"' + (sf.channel === 'all' ? ' selected' : '') + '>全部渠道</option>' +
+                      CHANNEL_KEYS.map(function (k) {
+                        return '<option value="' + k + '"' + (sf.channel === k ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + '</option>';
+                      }).join('') +
+                    '</select>' +
+                    '<span class="pg-m tnum">显示 ' + fmtInt(setItems.length) + ' / ' + fmtInt((s.items || []).length) + ' 款</span>' +
+                  '</div>' +
+                  '<div class="pt-acc-subbar-r">' +
+                    (writable
+                      ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-open-manual" data-v="append" data-id="' + esc(s.id) + '">' + ico('plus', 'sm') + ' 手动添加商品</button>' +
+                        '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-open-ai" data-v="append" data-id="' + esc(s.id) + '">' + ico('sparkles', 'sm') + ' AI 补充选品</button>'
+                      : '') +
+                  '</div>' +
+                '</div>' +
+                renderBulkBarHtml(setCheckedCnt, writable) +
+                (setItems.length
+                  ? (state.displayMode === 'table'
+                      ? renderItemsTable(setItems, setAllChecked, writable)
+                      : renderItemsTileGrid(setItems, writable))
+                  : '<div class="pt-acc-empty">当前筛选条件下暂无待测商品，可切换筛选或点击上方添加商品。</div>') +
+              '</div>';
+            }
+
+            return '<section class="pt-acc-card' + (isOpen ? ' is-open' : '') + '" data-pt-set-id="' + esc(s.id) + '">' +
+              '<div class="pt-acc-hd">' +
+                '<div class="pt-acc-hd-main pp-clickable" data-act="pt-toggle-set" data-id="' + esc(s.id) + '" title="' + (isOpen ? '点击收起测试集' : '点击展开平铺显示产品图') + '">' +
+                  '<span class="pt-acc-caret" aria-hidden="true">' + ico('chevronRight', 'sm') + '</span>' +
+                  '<div class="pt-acc-hd-info">' +
                     '<div class="pt-set-list-head">' +
                       '<span class="dp-code tnum">' + esc(s.code) + '</span>' +
                       '<span class="pt-set-list-name">' + esc(s.name) + '</span>' +
@@ -732,106 +816,55 @@
                       ? '<div class="pt-set-list-desc">' + esc(s.note || s.aiSummary) + '</div>'
                       : '') +
                   '</div>' +
-                '</td>' +
-                '<td>' +
-                  '<div class="pt-set-thumbs pp-clickable" data-act="pt-select-set" data-id="' + esc(s.id) + '" title="点击平铺查看集内商品">' +
-                    (previews.length
-                      ? previews.map(function (imgObj) {
-                          return '<img src="' + esc(imgObj.imageUrl || '../image/placeholder.png') + '" alt="' + esc(imgObj.title || '') + '">';
-                        }).join('') + (extraCnt > 0 ? '<span class="pt-set-thumb-more tnum">+' + extraCnt + '</span>' : '')
-                      : '<span class="pg-m">暂无商品</span>') +
+                '</div>' +
+                (!isOpen
+                  ? '<div class="pt-acc-thumbs pp-clickable" data-act="pt-toggle-set" data-id="' + esc(s.id) + '" title="点击展开平铺查看全部商品图">' +
+                      (previews.length
+                        ? previews.slice(0, 5).map(function (imgObj) {
+                            return '<img src="' + esc(imgObj.imageUrl || '../image/placeholder.png') + '" alt="' + esc(imgObj.title || '') + '">';
+                          }).join('') + (extraCnt > 0 ? '<span class="pt-set-thumb-more tnum">+' + extraCnt + '</span>' : '')
+                        : '<span class="pg-m">暂无商品</span>') +
+                    '</div>'
+                  : '') +
+                '<div class="pt-acc-stats pp-clickable" data-act="pt-toggle-set" data-id="' + esc(s.id) + '">' +
+                  '<div class="pt-ch-tags">' +
+                    chList.slice(0, 2).map(function (c) {
+                      return '<span class="tag ' + (c === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[c] || c) + '</span>';
+                    }).join('') +
+                    (chList.length > 2 ? '<span class="tag tag-gray">+' + (chList.length - 2) + '</span>' : '') +
                   '</div>' +
-                '</td>' +
-                '<td><div class="pt-ch-tags">' +
-                  chList.slice(0, 3).map(function (c) {
-                    return '<span class="tag ' + (c === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[c] || c) + '</span>';
-                  }).join('') +
-                  (chList.length > 3 ? '<span class="tag tag-gray">+' + (chList.length - 3) + '</span>' : '') +
-                '</div></td>' +
-                '<td class="tnum">' +
-                  '<div><b>' + fmtInt(s.itemCount) + '</b> 款商品</div>' +
-                  '<div class="pg-m">创意 ' + fmtInt(s.creativeTotal || 0) + ' 条</div>' +
-                '</td>' +
-                '<td class="tnum">' +
-                  (s.configuredBudgetCount > 0 || s.totalBudget > 0
-                    ? '<div><b>NT$' + fmtInt(s.totalBudget) + '</b></div><div class="pg-m">已配 ' + fmtInt(s.configuredBudgetCount || 0) + ' 款</div>'
-                    : '<span class="pg-m">选填未配</span>') +
-                '</td>' +
-                '<td>' +
+                  '<div class="pt-acc-stat-nums tnum">' +
+                    '<span><b>' + fmtInt(s.itemCount || (s.items || []).length) + '</b> 款商品</span>' +
+                    '<span class="pt-acc-sep">·</span>' +
+                    '<span><b>' + fmtInt(s.creativeTotal || 0) + '</b> 条创意</span>' +
+                    '<span class="pt-acc-sep">·</span>' +
+                    '<span>' + (s.configuredBudgetCount > 0 || s.totalBudget > 0 ? ('预算 <b>NT$' + fmtInt(s.totalBudget) + '</b>') : '参数选填') + '</span>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="pt-acc-ops">' +
                   (writable
-                    ? '<select class="sel pt-set-status-sel" data-pt-set-status="' + esc(s.id) + '">' +
+                    ? '<select class="sel pt-set-status-sel" data-pt-set-status="' + esc(s.id) + '" title="切换测试集状态">' +
                         Object.keys(SET_STATUS_META).map(function (k) {
                           return '<option value="' + k + '"' + (s.status === k ? ' selected' : '') + '>' + SET_STATUS_META[k].label + '</option>';
                         }).join('') +
                       '</select>'
                     : '<span class="tag ' + stMeta.cls + '">' + esc(stMeta.label) + '</span>') +
-                '</td>' +
-                '<td class="tnum"><span class="pg-m">' + esc((s.updatedAt || s.createdAt || '').slice(0, 16)) + '</span></td>' +
-                '<td><div class="pg-ops">' +
-                  '<button type="button" class="btn btn-primary btn-xs" data-act="pt-select-set" data-id="' + esc(s.id) + '">' + ico('grid', 'sm') + ' 查看</button>' +
+                  '<button type="button" class="btn ' + (isOpen ? 'btn-ghost' : 'btn-primary') + ' btn-xs" data-act="pt-toggle-set" data-id="' + esc(s.id) + '">' +
+                    ico(isOpen ? 'chevronDown' : 'grid', 'sm') + (isOpen ? ' 收起' : ' 展开') +
+                  '</button>' +
                   (writable
                     ? '<button type="button" class="btn btn-subtle btn-icon sm" data-act="pt-edit-set" data-id="' + esc(s.id) + '" title="编辑测试集">' + ico('edit', 'sm') + '</button>' +
                       '<button type="button" class="btn btn-subtle is-danger btn-icon sm" data-act="pt-del-set" data-id="' + esc(s.id) + '" title="删除测试集">' + ico('trash', 'sm') + '</button>'
                     : '') +
-                '</div></td>' +
-              '</tr>';
-            }).join('') +
-          '</tbody>' +
-        '</table></div>'
+                '</div>' +
+              '</div>' +
+              expandedHtml +
+            '</section>';
+          }).join('') +
+        '</div>'
       : '<div style="padding:36px 20px;text-align:center;color:var(--ink-3);font-size:13px">未查询到符合条件的测试集，请调整搜索关键词或筛选条件。</div>';
 
-    return '<div class="pg-card">' + toolbar + body + '</div>';
-  }
-
-  /* ---------- 视图二头部：特定测试集信息条 + 返回列表 + 快捷切换 ---------- */
-  function renderActiveSetHeader(active) {
-    if (!active) return '';
-    var writable = canWrite();
-    var stMeta = SET_STATUS_META[active.status] || SET_STATUS_META.draft;
-    var pills = state.sets.map(function (s) {
-      var isOn = s.id === active.id;
-      var srcMeta = SET_SOURCE_META[s.source] || SET_SOURCE_META.manual;
-      return '<button type="button" class="pt-set-pill' + (isOn ? ' on' : '') + '" data-act="pt-select-set" data-id="' + esc(s.id) + '">' +
-        '<span class="pt-set-code tnum">' + esc(s.code) + '</span>' +
-        '<span class="pt-set-name">' + esc(s.name) + '</span>' +
-        '<span class="pt-mini-badge ' + srcMeta.cls + '">' + esc(srcMeta.label.slice(0, 2)) + '</span>' +
-        '<span class="pt-set-cnt tnum">' + fmtInt(s.itemCount) + '</span>' +
-      '</button>';
-    }).join('');
-
-    return '<div class="pg-card pt-sets-card">' +
-      '<div class="pt-set-nav-row">' +
-        '<button type="button" class="btn btn-ghost btn-xs pt-back-btn" data-act="pt-back-sets">' + ico('arrowLeft', 'sm') + ' 返回测试集列表</button>' +
-        '<div class="pt-set-pills">' + pills + '</div>' +
-      '</div>' +
-      '<div class="pt-set-meta">' +
-        '<div class="pt-set-meta-l">' +
-          '<span class="dp-code">' + esc(active.code) + '</span>' +
-          '<strong class="pt-set-title">' + esc(active.name) + '</strong>' +
-          '<span class="tag ' + stMeta.cls + '">' + esc(stMeta.label) + '</span>' +
-          '<span class="tag tag-gray">' + esc(STRATEGY_LABELS[active.strategy] || '综合优选') + '</span>' +
-          '<span class="pg-m tnum">共 ' + fmtInt(active.itemCount) + ' 款' +
-            (active.totalBudget > 0 ? (' · 已配预算 NT$' + fmtInt(active.totalBudget)) : ' · 参数选填未配') +
-            ' · 创意 ' + fmtInt(active.creativeTotal || 0) + ' 条</span>' +
-        '</div>' +
-        '<div class="pt-set-meta-r">' +
-          (writable
-            ? '<select class="sel pt-set-status-sel" data-pt-set-status="' + esc(active.id) + '" title="切换测试集状态">' +
-                Object.keys(SET_STATUS_META).map(function (k) {
-                  return '<option value="' + k + '"' + (active.status === k ? ' selected' : '') + '>' + SET_STATUS_META[k].label + '</option>';
-                }).join('') +
-              '</select>' +
-              '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-manual" data-v="append" data-id="' + esc(active.id) + '">' + ico('plus', 'sm') + ' 手动添加商品</button>' +
-              '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-ai" data-v="append" data-id="' + esc(active.id) + '">' + ico('sparkles', 'sm') + ' AI 补充选品</button>' +
-              '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-edit-set" data-id="' + esc(active.id) + '">' + ico('edit', 'sm') + ' 编辑</button>' +
-              '<button type="button" class="btn btn-subtle is-danger btn-icon sm" data-act="pt-del-set" data-id="' + esc(active.id) + '" title="删除此测试集">' + ico('trash', 'sm') + '</button>'
-            : '') +
-        '</div>' +
-        (active.aiSummary || active.note
-          ? '<div class="pt-set-summary">' + ico('sparkles', 'sm') + '<span>' + esc(active.note || active.aiSummary) + '</span></div>'
-          : '') +
-      '</div>' +
-    '</div>';
+    return '<div class="pg-card pt-set-list-shell">' + toolbar + body + '</div>';
   }
 
   /* ---------- 单品测试参数摘要片段（兼容全留空 / 部分填写） ---------- */
@@ -1077,8 +1110,8 @@
       '</div>';
     }
 
-    // 视图一：测试集列表（默认入口，点击特定测试集进入产品图平铺）
-    if (state.viewTab === 'sets' && !state.activeSetId) {
+    // 视图一：测试集列表（点击任意测试集原地展开，平铺显示产品图）
+    if (state.viewTab !== 'all') {
       return '<div class="stack">' +
         errHtml +
         renderKpis() +
@@ -1086,13 +1119,7 @@
       '</div>';
     }
 
-    // 视图二：特定测试集内部商品（默认产品图平铺）或「全部待测商品」
-    var activeSet = state.viewTab === 'sets' ? getActiveSet() : null;
-    if (state.viewTab === 'sets' && !activeSet) {
-      state.activeSetId = '';
-      return '<div class="stack">' + errHtml + renderKpis() + renderSetListView() + '</div>';
-    }
-
+    // 视图二：「全部待测商品」跨集平铺/列表视图
     var items = getVisibleItems();
     var checkedIds = Object.keys(state.checked).filter(function (id) { return state.checked[id]; });
     var allChecked = items.length > 0 && items.every(function (it) { return !!state.checked[it.id]; });
@@ -1126,26 +1153,15 @@
       '</div>' +
     '</div>';
 
-    var bulkBar = (writable && checkedIds.length > 0)
-      ? '<div class="pt-bulk-bar">' +
-          '<span class="tnum">已选中 <b>' + checkedIds.length + '</b> 款商品</span>' +
-          '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-status" data-v="testing">设为测试中</button>' +
-          '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-status" data-v="passed">标记通过放量</button>' +
-          '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-status" data-v="paused">批量暂停</button>' +
-          '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-bulk-config">' + ico('sliders', 'sm') + ' 批量配置渠道/参数</button>' +
-          '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-clear-params">' + ico('rotateCcw', 'sm') + ' 清空选填参数</button>' +
-          '<button type="button" class="btn btn-subtle is-danger btn-xs" data-act="pt-bulk-del">' + ico('trash', 'sm') + ' 批量移除</button>' +
-        '</div>'
-      : '';
+    var bulkBar = renderBulkBarHtml(checkedIds.length, writable);
 
     var itemsBody = items.length
       ? (state.displayMode === 'table' ? renderItemsTable(items, allChecked, writable) : renderItemsTileGrid(items, writable))
-      : '<div style="padding:36px 20px;text-align:center;color:var(--ink-3);font-size:13px">当前条件下暂无待测商品，可点击上方「手动添加商品」或「AI 补充选品」。</div>';
+      : '<div style="padding:36px 20px;text-align:center;color:var(--ink-3);font-size:13px">当前条件下暂无待测商品，可点击上方按钮建立测试集或添加商品。</div>';
 
     return '<div class="stack">' +
       errHtml +
       renderKpis() +
-      (activeSet ? renderActiveSetHeader(activeSet) : '') +
       '<div class="pg-card">' +
         filterBar +
         bulkBar +
@@ -1261,11 +1277,12 @@
       });
       state.viewTab = 'sets';
       state.activeSetId = setObj.id;
+      state.expandedSets[setObj.id] = true;
       recalcOfflineSummary();
       saveOfflineState();
       ctx.closeModal();
       ctx.render();
-      ctx.toast('已筛选 ' + allLocal.length + ' 款商品并进入产品图平铺视图');
+      ctx.toast('已筛选 ' + allLocal.length + ' 款商品并展开产品图平铺视图');
       return;
     }
 
@@ -1516,6 +1533,7 @@
       });
       state.viewTab = 'sets';
       state.activeSetId = setObj.id;
+      state.expandedSets[setObj.id] = true;
       state.picker = null;
       recalcOfflineSummary();
       saveOfflineState();
@@ -1995,12 +2013,15 @@
                     '<img src="' + esc(c.imageUrl) + '" alt="素材配图" title="点击放大查看配图" data-act="zoom-look" data-url="' + esc(c.imageUrl) + '" data-key="' + esc(c.code) + '" data-title="素材配图预览">' +
                     '<span class="ptcr-media-zoom-pill">' + ico('eye', 'sm') + ' 点击放大</span>' +
                   '</div>' +
-                  (writable
-                    ? '<button type="button" class="ptcr-media-btn" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中…' : ' 重新 AI 生图') + '</button>'
-                    : '')
+                  '<div class="ptcr-media-acts">' +
+                    '<button type="button" class="ptcr-media-btn" data-act="pt-cr-preview-ad" data-id="' + esc(c.id) + '" title="查看真实投放广告效果预览">' + ico('eye', 'sm') + ' 预览</button>' +
+                    (writable
+                      ? '<button type="button" class="ptcr-media-btn" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + ' title="重新 AI 生成广告配图">' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中' : ' 重生图') + '</button>'
+                      : '') +
+                  '</div>'
                 : '<div class="ptcr-media-empty">' +
                     '<span class="ptcr-media-empty-ico">' + ico('sparkles', 'sm') + '</span>' +
-                    '<span class="ptcr-media-empty-t">暂未生成配图</span>' +
+                    '<span class="ptcr-media-empty-t">暂未生成广告图</span>' +
                     (writable
                       ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中…' : ' AI 生成配图') + '</button>'
                       : '') +
@@ -2016,7 +2037,7 @@
               (c.primaryCopy
                 ? '<div class="ptcr-script">' +
                     '<div class="ptcr-field-hd">' +
-                      '<span class="ptcr-field-lbl">' + (isScriptType ? '分镜 / 轮播脚本' : '广告主文案') + '</span>' +
+                      '<span class="ptcr-field-lbl">' + (isScriptType ? '分镜 / 轮播广告正文' : '可投放广告正文') + '</span>' +
                       '<span class="ptcr-char-cnt tnum' + (!isScriptType && copyLen > primaryMax ? ' is-over' : '') + '">' +
                         copyLen + (isScriptType ? ' 字' : (' / ' + primaryMax + ' 字')) +
                       '</span>' +
@@ -2053,7 +2074,11 @@
           '<div class="ptcr-card-ft">' +
             '<div class="ptcr-card-ft-l">' +
               quickStatusBtn +
-              '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-copy" data-id="' + esc(c.id) + '">' + ico('copy', 'sm') + ' 复制文案</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs ptcr-act-pv" data-act="pt-cr-preview-ad" data-id="' + esc(c.id) + '">' + ico('eye', 'sm') + ' 广告预览</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-copy" data-id="' + esc(c.id) + '">' + ico('copy', 'sm') + ' 复制投放文案</button>' +
+              (c.imageUrl
+                ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-download-img" data-id="' + esc(c.id) + '">' + ico('download', 'sm') + ' 下载配图</button>'
+                : '') +
               (writable
                 ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-edit" data-id="' + esc(c.id) + '">' + ico('edit', 'sm') + ' 编辑</button>'
                 : '') +
@@ -2085,6 +2110,7 @@
     var productId = Number(pid);
     var found = itemId ? findItemById(itemId) : null;
     var initChannels = found ? itemChannels(found.item) : ['meta_fb'];
+    state.adPreview = null;
     state.creativeDrawer = {
       productId: productId,
       testItemId: itemId || '',
@@ -2125,7 +2151,7 @@
         creativeType: 'mixed',
         channel: initChannels.length > 1 ? 'linked' : initChannels[0],
         instruction: '',
-        withImage: false
+        withImage: true
       }
     };
     renderCreativeDrawer({ forceNew: true });
@@ -2201,14 +2227,14 @@
     var leftPanelHtml = '';
     if (writable) {
       var modeTabsHtml = '<div class="ptcr-mode-tabs">' +
-        '<button type="button" class="ptcr-mode-tab' + (cd.sideTab !== 'manual' ? ' on' : '') + '" data-act="pt-cr-side-tab" data-v="ai">' + ico('sparkles', 'sm') + ' AI 生成创意</button>' +
+        '<button type="button" class="ptcr-mode-tab' + (cd.sideTab !== 'manual' ? ' on' : '') + '" data-act="pt-cr-side-tab" data-v="ai">' + ico('sparkles', 'sm') + ' AI 生成素材</button>' +
         '<button type="button" class="ptcr-mode-tab' + (cd.sideTab === 'manual' ? ' on' : '') + '" data-act="pt-cr-side-tab" data-v="manual">' + ico('plus', 'sm') + ' 手工新建</button>' +
       '</div>';
 
       if (cd.sideTab === 'manual') {
         leftPanelHtml = modeTabsHtml +
           '<div class="ptcr-side-form">' +
-            '<div class="ptcr-side-hint">按 8 项标准字段录入专属测试素材，保存后立即写入创意库。</div>' +
+            '<div class="ptcr-side-hint">按 8 项标准字段录入专属测试素材，保存后立即写入创意库并支持广告效果预览。</div>' +
             '<div class="f-row"><label>创意名称 *</label><input class="inp" id="ptcr_m_title" placeholder="例如：显瘦痛点对比图"></div>' +
             '<div class="ptcr-side-row2">' +
               '<div class="f-row"><label>素材形式</label><select class="sel" id="ptcr_m_type">' +
@@ -2220,7 +2246,7 @@
             '</div>' +
             '<div class="f-row"><label>切入角度</label><input class="inp" id="ptcr_m_angle" placeholder="痛点解决 / 场景穿搭 / 限时促销"></div>' +
             '<div class="f-row"><label>开场钩子 (Hook)</label><input class="inp" id="ptcr_m_hook" placeholder="前 3 秒或首屏抓人卖点"></div>' +
-            '<div class="f-row"><label>主文案或分镜脚本</label><textarea class="inp" id="ptcr_m_copy" rows="4" placeholder="完整广告主文案或分镜/轮播脚本…"></textarea></div>' +
+            '<div class="f-row"><label>可投放广告正文 / 分镜脚本</label><textarea class="inp" id="ptcr_m_copy" rows="4" placeholder="完整广告主文案或分镜/轮播脚本…"></textarea></div>' +
             '<div class="ptcr-side-row2">' +
               '<div class="f-row"><label>短标题</label><input class="inp" id="ptcr_m_headline" placeholder="广告短标题"></div>' +
               '<div class="f-row"><label>CTA 按钮</label><input class="inp" id="ptcr_m_cta" value="立即選購"></div>' +
@@ -2266,22 +2292,22 @@
             '</div>' +
             '<label class="ptcr-img-opt' + (cd.genOpts.withImage ? ' is-on' : '') + '">' +
               '<input type="checkbox" id="ptcr_gen_img"' + (cd.genOpts.withImage ? ' checked' : '') + '>' +
-              '<span class="ptcr-img-opt-txt"><b>同时 AI 生成配图</b><span>按所选渠道画幅自动生成视觉配图</span></span>' +
+              '<span class="ptcr-img-opt-txt"><b>直接生成广告配图 <em class="ptcr-rec-tag">默认开启</em></b><span>同步产出可直接用于投放的广告文案与配图</span></span>' +
             '</label>' +
             '<button type="button" class="btn btn-primary ptcr-gen-btn" data-act="pt-cr-ai-gen"' + (cd.generating ? ' disabled' : '') + '>' +
-              ico('sparkles', 'sm') + (cd.generating ? ' 正在按渠道规范生成中…' : ' AI 生成创意') +
+              ico('sparkles', 'sm') + (cd.generating ? ' 正在生成广告素材…' : ' AI 生成广告素材') +
             '</button>' +
           '</div>' +
           specAccordionHtml +
           briefHtml;
       }
     } else {
-      leftPanelHtml = '<div class="ptcr-side-hint">当前为只读模式，可查看渠道素材规范并复制素材文案。</div>' +
+      leftPanelHtml = '<div class="ptcr-side-hint">当前为只读模式，可预览广告效果、查看渠道素材规范并复制投放文案。</div>' +
         specAccordionHtml +
         briefHtml;
     }
 
-    // Right Stage Toolbar (Status Filter + Search + Type Filter + Batch Copy)
+    // Right Stage Toolbar (Status Filter + Search + Type Filter + Ad Preview + Batch Copy)
     var statusTabsHtml = '<div class="ptcr-status-tabs">' +
       '<button type="button" class="ptcr-st-tab' + (cd.statusFilter === 'all' ? ' on' : '') + '" data-act="pt-cr-filter" data-v="all">全部 <span class="cnt tnum">' + allCr.length + '</span></button>' +
       Object.keys(CREATIVE_STATUS_META).map(function (k) {
@@ -2305,13 +2331,16 @@
         }).join('') +
       '</select>' +
       '<span class="ptcr-filter-count tnum" id="ptcr_filter_count">显示 ' + visibleCr.length + ' / ' + allCr.length + ' 条</span>' +
+      (visibleCr.length > 0
+        ? '<button type="button" class="btn btn-ghost btn-xs ptcr-act-pv" data-act="pt-cr-preview-ad" data-id="' + esc(visibleCr[0].id) + '" title="模拟多渠道真实广告投放效果">' + ico('eye', 'sm') + ' 广告效果预览</button>'
+        : '') +
       (readyCount > 0
-        ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-copy-approved" title="一键复制所有已采纳/投放中/爆款素材文案">' + ico('copy', 'sm') + ' 复制可用文案 (' + readyCount + ')</button>'
+        ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-copy-approved" title="一键复制所有已采纳/投放中/爆款素材投放文案">' + ico('copy', 'sm') + ' 复制可用文案 (' + readyCount + ')</button>'
         : '') +
     '</div>';
 
     var genBannerHtml = cd.generating
-      ? '<div class="ptcr-gen-banner">' + ico('sparkles', 'sm') + '<span>AI 正在严格按照所选渠道标准规范生成素材' + (cd.genOpts.withImage ? '并绘制配图' : '') + '，请稍候…</span></div>'
+      ? '<div class="ptcr-gen-banner">' + ico('sparkles', 'sm') + '<span>AI 正在严格按所选渠道规范直接生成可投放广告文案' + (cd.genOpts.withImage ? '与广告配图' : '') + '，请稍候…</span></div>'
       : '';
 
     var cardsHtml = renderCreativeCardsHtml(cd, writable, visibleCr, allCr);
@@ -2390,10 +2419,438 @@
     }
   }
 
-  function triggerAiGenerateCreatives() {
+  /* ---------- 顶层叠加二次确认（不关闭创意工作台） ---------- */
+  function openTopConfirm(opts) {
+    var o = opts || {};
+    state.pendingTopConfirm = typeof o.onConfirm === 'function' ? o.onConfirm : null;
+    var danger = !!o.danger;
+    var html = '<div class="modal-hd">' +
+      '<h3>' + esc(o.title || '确认操作') + '</h3>' +
+      '<button type="button" class="btn btn-subtle btn-icon sm" data-act="close-top-modal">' + ico('x', 'sm') + '</button>' +
+    '</div>' +
+    '<div class="modal-bd">' +
+      '<div class="confirm-msg">' + esc(o.message || '确定继续执行此操作吗？') + '</div>' +
+      (o.detail ? '<div class="confirm-sub' + (danger ? ' is-danger' : '') + '">' + esc(o.detail) + '</div>' : '') +
+    '</div>' +
+    '<div class="modal-ft">' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-act="close-top-modal">' + esc(o.cancelText || '取消') + '</button>' +
+      '<button type="button" class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + ' btn-sm" data-act="pt-top-confirm-ok">' + esc(o.confirmText || '确认') + '</button>' +
+    '</div>';
+    if (ctx.openTopModal) ctx.openTopModal(html);
+    else ctx.openModal(html);
+  }
+
+  function openGenerateConfirmModal() {
     var cd = state.creativeDrawer;
     if (!cd || cd.generating) return;
     syncCreativeGenOptsFromDom();
+    var p = cd.product || { id: cd.productId, title: '商品 #' + cd.productId, sellPrice: 0 };
+    var targetChannels = resolveDrawerActiveChannels(cd);
+    var typeLbl = cd.genOpts.creativeType === 'mixed'
+      ? '综合多样（按渠道推荐形式）'
+      : (CREATIVE_TYPE_LABELS[cd.genOpts.creativeType] || cd.genOpts.creativeType);
+    var instTxt = String(cd.genOpts.instruction || '').trim();
+    var withImg = !!cd.genOpts.withImage;
+
+    var html = '<div class="modal-hd">' +
+      '<div style="display:flex;align-items:center;gap:7px">' +
+        '<span class="ptcr-cfm-ico">' + ico('sparkles', 'sm') + '</span>' +
+        '<h3>确认生成广告投放素材</h3>' +
+      '</div>' +
+      '<button type="button" class="btn btn-subtle btn-icon sm" data-act="close-top-modal">' + ico('x', 'sm') + '</button>' +
+    '</div>' +
+    '<div class="modal-bd"><div class="ptcr-cfm-body">' +
+      '<div class="ptcr-cfm-prod">' +
+        '<img src="' + esc(p.productImageUrl || '../image/placeholder.png') + '" alt="">' +
+        '<div class="ptcr-cfm-prod-info">' +
+          '<div class="ptcr-cfm-prod-t">' + esc(p.title || ('商品 #' + cd.productId)) + '</div>' +
+          '<div class="ptcr-cfm-prod-s tnum">#' + cd.productId + (p.sellPrice ? (' · 售价 NT$' + fmtInt(p.sellPrice)) : '') + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="ptcr-cfm-grid">' +
+        '<div class="ptcr-cfm-row"><span>目标投放渠道</span><div class="ptcr-cfm-val">' +
+          targetChannels.map(function (c) {
+            return '<span class="tag ' + (c === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[c] || c) + '</span>';
+          }).join('') +
+        '</div></div>' +
+        '<div class="ptcr-cfm-row"><span>生成规模与形式</span><div class="ptcr-cfm-val tnum"><b>' + cd.genOpts.count + ' 条素材</b> · ' + esc(typeLbl) + '</div></div>' +
+        '<div class="ptcr-cfm-row"><span>联动渠道规范</span><div class="ptcr-cfm-val ptcr-cfm-pills">' + renderCreativeSpecQuickPills(targetChannels) + '</div></div>' +
+        '<div class="ptcr-cfm-row"><span>创意方向补充</span><div class="ptcr-cfm-val">' + (instTxt ? esc(instTxt) : '<span class="pg-m">未指定，将自动提炼商品核心卖点</span>') + '</div></div>' +
+      '</div>' +
+      '<label class="ptcr-img-opt' + (withImg ? ' is-on' : '') + '">' +
+        '<input type="checkbox" id="ptcr_cfm_img"' + (withImg ? ' checked' : '') + '>' +
+        '<span class="ptcr-img-opt-txt"><b>同步生成可直接投放的 AI 广告配图</b><span>开启后将直接生成完整图文素材（耗时约 15–45 秒，消耗生图额度）；取消则仅生成广告文案</span></span>' +
+      '</label>' +
+      '<div class="ptcr-cfm-tip">确认后将立即调用 AI 生成符合渠道规范的成品投放文案' + (withImg ? '与广告图片' : '') + '，生成完毕后自动写入创意库并支持一键广告效果预览。</div>' +
+    '</div></div>' +
+    '<div class="modal-ft">' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-act="close-top-modal">返回修改</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-act="pt-cr-confirm-gen">' + ico('sparkles', 'sm') + ' 确认生成素材</button>' +
+    '</div>';
+
+    if (ctx.openTopModal) ctx.openTopModal(html);
+    else ctx.openModal(html);
+  }
+
+  /* ---------- 可投放文案构建 & 配图下载 ---------- */
+  function buildAdReadyCopy(hit, mode) {
+    if (!hit) return '';
+    var hook = String(hit.hook || '').trim();
+    var copy = String(hit.primaryCopy || '').trim();
+    var body = (hook && copy && copy.indexOf(hook) < 0) ? (hook + '\n\n' + copy) : (copy || hook);
+    if (mode === 'body') return body;
+    if (mode === 'headline') return String(hit.headline || '').trim();
+    if (mode === 'ad') {
+      return [
+        body,
+        hit.headline ? ('短标题：' + hit.headline) : '',
+        hit.cta ? ('行动按钮 (CTA)：' + hit.cta) : ''
+      ].filter(Boolean).join('\n\n');
+    }
+    return [
+      hit.title ? ('【创意名称】' + hit.title) : '',
+      hook ? ('【开场钩子】' + hook) : '',
+      copy ? ('【可投放广告正文】\n' + copy) : '',
+      hit.headline ? ('【短标题】' + hit.headline) : '',
+      hit.cta ? ('【CTA】' + hit.cta) : '',
+      hit.visualDirection ? ('【视觉构图】' + hit.visualDirection) : ''
+    ].filter(Boolean).join('\n');
+  }
+
+  function downloadCreativeImage(hit) {
+    if (!hit || !hit.imageUrl) {
+      ctx.toast('当前素材暂无配图，请先生成配图');
+      return;
+    }
+    try {
+      var a = document.createElement('a');
+      a.href = hit.imageUrl;
+      a.download = (hit.code || 'ad_creative') + '.jpg';
+      a.target = '_blank';
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      ctx.toast('已开始下载 ' + (hit.code || '') + ' 广告配图');
+    } catch (e) {
+      window.open(hit.imageUrl, '_blank', 'noopener');
+    }
+  }
+
+  /* ---------- 多渠道广告效果预览弹窗（顶层叠加，不关闭创意工作台） ---------- */
+  function openAdPreviewModal(creativeId) {
+    var cd = state.creativeDrawer;
+    if (!cd) return;
+    var list = getFilteredCreatives(cd);
+    if (!list.length) list = cd.creatives || [];
+    if (!list.length) { ctx.toast('暂无可预览的广告素材'); return; }
+    var target = creativeId ? list.find(function (c) { return c.id === creativeId; }) : list[0];
+    if (!target) target = (cd.creatives || []).find(function (c) { return c.id === creativeId; }) || list[0];
+    if (!target) return;
+
+    state.adPreview = {
+      creativeId: target.id,
+      channel: CHANNEL_LABELS[target.targetChannel] ? target.targetChannel : 'meta_fb',
+      expandedCopy: false,
+      safeZone: false
+    };
+    renderAdPreviewModal();
+  }
+
+  function renderAdPreviewMockupHtml(c, p, chKey, expandedCopy, safeZone) {
+    var imgUrl = c.imageUrl || (p && p.productImageUrl) || '../image/placeholder.png';
+    var isFallbackImg = !c.imageUrl;
+    var adBody = buildAdReadyCopy(c, 'body') || '点击立即探索人气新品！';
+    var headline = c.headline || (p && p.title) || c.title || '限时人气推荐';
+    var cta = c.cta || '立即選購';
+    var specs = getSpecsMap();
+    var sp = specs[chKey] || DEFAULT_CHANNEL_SPECS.meta_fb;
+    var foldLimit = (sp.copyRules && sp.copyRules.primaryMaxChars) || 125;
+    var isLong = adBody.length > foldLimit;
+    var shownCopy = (isLong && !expandedCopy) ? (adBody.slice(0, foldLimit) + '…') : adBody;
+    var imgFallbackBadge = isFallbackImg ? '<span class="ptpv-img-tag">暂用商品主图预览</span>' : '';
+
+    var safeZoneOverlay = '';
+    if (safeZone) {
+      if (chKey === 'tiktok') {
+        safeZoneOverlay = '<div class="ptpv-sz-overlay is-tt">' +
+          '<div class="ptpv-sz-top">顶部 14% 避让区</div>' +
+          '<div class="ptpv-sz-right">右侧 15% 互动区</div>' +
+          '<div class="ptpv-sz-bot">底部 25% 文案 / 按钮安全区</div>' +
+        '</div>';
+      } else if (chKey === 'meta_ig') {
+        safeZoneOverlay = '<div class="ptpv-sz-overlay is-ig">' +
+          '<div class="ptpv-sz-top">顶部 14% 账号栏安全区</div>' +
+          '<div class="ptpv-sz-bot">底部 20% 行动按钮安全区</div>' +
+        '</div>';
+      } else {
+        safeZoneOverlay = '<div class="ptpv-sz-overlay is-fb">' +
+          '<div class="ptpv-sz-center">核心商品主体安全区（占比 ≥ 60% · 图面文字建议 &lt; 20%）</div>' +
+        '</div>';
+      }
+    }
+
+    if (chKey === 'tiktok') {
+      return '<div class="ptpv-phone is-dark">' +
+        '<div class="ptpv-notch"><span>9:41</span><span>5G · 100%</span></div>' +
+        '<div class="ptpv-tt-stage">' +
+          '<img class="ptpv-tt-bg" src="' + esc(imgUrl) + '" alt="TikTok 广告预览" data-act="zoom-look" data-url="' + esc(imgUrl) + '" data-key="' + esc(c.code) + '" data-title="广告配图原图预览">' +
+          '<div class="ptpv-tt-scrim"></div>' +
+          imgFallbackBadge +
+          safeZoneOverlay +
+          '<div class="ptpv-tt-rail">' +
+            '<div class="ptpv-tt-av">逛</div>' +
+            '<div class="ptpv-tt-ic"><b>♥</b><span>2.4k</span></div>' +
+            '<div class="ptpv-tt-ic"><b>💬</b><span>168</span></div>' +
+            '<div class="ptpv-tt-ic"><b>★</b><span>512</span></div>' +
+            '<div class="ptpv-tt-ic"><b>↗</b><span>94</span></div>' +
+          '</div>' +
+          '<div class="ptpv-tt-info">' +
+            '<div class="ptpv-tt-handle">@guangguang_tw <span class="ptpv-tt-ad">赞助</span></div>' +
+            '<div class="ptpv-tt-caption">' + esc(shownCopy).replace(/\n/g, ' ') +
+              (isLong ? ' <button type="button" class="ptpv-more-btn is-light" data-act="pt-pv-toggle-copy">' + (expandedCopy ? '收起' : '展开') + '</button>' : '') +
+            '</div>' +
+            '<div class="ptpv-tt-cta"><span>' + esc(cta) + '</span><span>›</span></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }
+
+    if (chKey === 'meta_ig') {
+      return '<div class="ptpv-phone">' +
+        '<div class="ptpv-notch"><span>9:41</span><span>5G · 100%</span></div>' +
+        '<div class="ptpv-ig-hd">' +
+          '<div class="ptpv-ig-av">逛</div>' +
+          '<div class="ptpv-ig-meta"><b>guangguang_official</b><span>赞助内容 · Sponsored</span></div>' +
+          '<span class="ptpv-dots">•••</span>' +
+        '</div>' +
+        '<div class="ptpv-media-wrap is-4x5">' +
+          '<img src="' + esc(imgUrl) + '" alt="Instagram 广告预览" data-act="zoom-look" data-url="' + esc(imgUrl) + '" data-key="' + esc(c.code) + '" data-title="广告配图原图预览">' +
+          imgFallbackBadge +
+          safeZoneOverlay +
+        '</div>' +
+        '<div class="ptpv-ig-cta-strip"><span>' + esc(cta) + '</span><span>›</span></div>' +
+        '<div class="ptpv-ig-acts"><span>♡ &nbsp; 💬 &nbsp; ✈</span><span>🔖</span></div>' +
+        '<div class="ptpv-ig-cap">' +
+          '<b>guangguang_official</b> ' + esc(shownCopy).replace(/\n/g, '<br>') +
+          (isLong ? ' <button type="button" class="ptpv-more-btn" data-act="pt-pv-toggle-copy">' + (expandedCopy ? '收起' : '更多') + '</button>' : '') +
+        '</div>' +
+      '</div>';
+    }
+
+    if (chKey === 'google_pmax') {
+      return '<div class="ptpv-phone">' +
+        '<div class="ptpv-notch"><span>9:41</span><span>5G · 100%</span></div>' +
+        '<div class="ptpv-gp-card">' +
+          '<div class="ptpv-media-wrap is-16x10">' +
+            '<img src="' + esc(imgUrl) + '" alt="Google PMax 广告预览" data-act="zoom-look" data-url="' + esc(imgUrl) + '" data-key="' + esc(c.code) + '" data-title="广告配图原图预览">' +
+            imgFallbackBadge +
+            safeZoneOverlay +
+          '</div>' +
+          '<div class="ptpv-gp-bd">' +
+            '<div class="ptpv-gp-top"><span class="ptpv-gp-badge">赞助</span><span>逛逛运动官方优选 · guangguang.tw</span></div>' +
+            '<div class="ptpv-gp-title">' + esc(headline) + '</div>' +
+            '<div class="ptpv-gp-desc">' + esc(shownCopy).replace(/\n/g, ' ') + '</div>' +
+            '<div class="ptpv-gp-ft">' +
+              (p && p.sellPrice ? '<span class="tnum">NT$' + fmtInt(p.sellPrice) + '</span>' : '<span>官方现货</span>') +
+              '<span class="ptpv-gp-cta">' + esc(cta) + '</span>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }
+
+    if (chKey === 'line_lap') {
+      return '<div class="ptpv-phone">' +
+        '<div class="ptpv-notch"><span>9:41</span><span>5G · 100%</span></div>' +
+        '<div class="ptpv-line-card">' +
+          '<div class="ptpv-line-hd">' +
+            '<div class="ptpv-line-av">逛</div>' +
+            '<div><b>逛逛运动官方旗舰</b><span>LINE 推廣 · 廣告</span></div>' +
+          '</div>' +
+          '<div class="ptpv-media-wrap is-1x1">' +
+            '<img src="' + esc(imgUrl) + '" alt="LINE LAP 广告预览" data-act="zoom-look" data-url="' + esc(imgUrl) + '" data-key="' + esc(c.code) + '" data-title="广告配图原图预览">' +
+            imgFallbackBadge +
+            safeZoneOverlay +
+          '</div>' +
+          '<div class="ptpv-line-bd">' +
+            '<div class="ptpv-line-title">' + esc(headline) + '</div>' +
+            '<div class="ptpv-line-desc">' + esc(shownCopy).replace(/\n/g, ' ') + '</div>' +
+            '<div class="ptpv-line-cta">' + esc(cta) + '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }
+
+    // Default: Facebook Feed (meta_fb)
+    return '<div class="ptpv-phone">' +
+      '<div class="ptpv-notch"><span>9:41</span><span>5G · 100%</span></div>' +
+      '<div class="ptpv-fb-hd">' +
+        '<div class="ptpv-fb-av">逛</div>' +
+        '<div class="ptpv-fb-meta"><b>逛逛运动 · 官方优选</b><span>赞助 · Sponsored · 公开</span></div>' +
+        '<span class="ptpv-dots">•••</span>' +
+      '</div>' +
+      '<div class="ptpv-fb-copy">' +
+        esc(shownCopy).replace(/\n/g, '<br>') +
+        (isLong ? ' <button type="button" class="ptpv-more-btn" data-act="pt-pv-toggle-copy">' + (expandedCopy ? '收起' : '查看更多') + '</button>' : '') +
+      '</div>' +
+      '<div class="ptpv-media-wrap is-1x1">' +
+        '<img src="' + esc(imgUrl) + '" alt="Facebook 广告预览" data-act="zoom-look" data-url="' + esc(imgUrl) + '" data-key="' + esc(c.code) + '" data-title="广告配图原图预览">' +
+        imgFallbackBadge +
+        safeZoneOverlay +
+      '</div>' +
+      '<div class="ptpv-fb-bar">' +
+        '<div class="ptpv-fb-bar-l">' +
+          '<div class="ptpv-fb-domain">GUANGGUANG.TW</div>' +
+          '<div class="ptpv-fb-headline">' + esc(headline) + '</div>' +
+          (p && p.sellPrice ? '<div class="ptpv-fb-sub tnum">热卖现货 · NT$' + fmtInt(p.sellPrice) + '</div>' : '') +
+        '</div>' +
+        '<span class="ptpv-fb-cta">' + esc(cta) + '</span>' +
+      '</div>' +
+      '<div class="ptpv-fb-social"><span>👍 赞</span><span>💬 评论</span><span>↗ 分享</span></div>' +
+    '</div>';
+  }
+
+  function renderAdPreviewModal() {
+    var cd = state.creativeDrawer;
+    var pv = state.adPreview;
+    if (!cd || !pv) return;
+    var list = getFilteredCreatives(cd);
+    if (!list.length) list = cd.creatives || [];
+    var idx = list.findIndex(function (x) { return x.id === pv.creativeId; });
+    if (idx < 0) {
+      list = cd.creatives || [];
+      idx = list.findIndex(function (x) { return x.id === pv.creativeId; });
+    }
+    if (idx < 0) {
+      if (ctx.closeTopModal) ctx.closeTopModal();
+      state.adPreview = null;
+      return;
+    }
+    var c = list[idx];
+    var p = cd.product || { id: cd.productId, title: '商品 #' + cd.productId };
+    var chKey = CHANNEL_LABELS[pv.channel] ? pv.channel : (c.targetChannel || 'meta_fb');
+    var specs = getSpecsMap();
+    var sp = specs[chKey] || DEFAULT_CHANNEL_SPECS.meta_fb;
+    var writable = canWrite();
+    var stKey = CREATIVE_STATUS_META[c.status] ? c.status : 'draft';
+
+    var adBody = buildAdReadyCopy(c, 'body');
+    var primaryMax = (sp.copyRules && sp.copyRules.primaryMaxChars) || 125;
+    var headlineMax = (sp.copyRules && sp.copyRules.headlineMaxChars) || 40;
+    var bodyLen = adBody.length;
+    var headLen = String(c.headline || '').trim().length;
+    var imgBusy = cd.imgBusyId === c.id;
+    var previewImgUrl = c.imageUrl || (p && p.productImageUrl) || '';
+
+    var quickBtn = '';
+    if (writable) {
+      if (stKey === 'draft' || stKey === 'rejected') {
+        quickBtn = '<button type="button" class="btn btn-primary btn-xs" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="approved">' + ico('check', 'sm') + ' 采纳素材</button>';
+      } else if (stKey === 'approved') {
+        quickBtn = '<button type="button" class="btn btn-subtle btn-xs ptcr-act-blue" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="testing">设为投放中</button>';
+      } else if (stKey === 'testing') {
+        quickBtn = '<button type="button" class="btn btn-subtle btn-xs ptcr-act-winner" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="winner">' + ico('sparkles', 'sm') + ' 标记跑量爆款</button>';
+      } else {
+        quickBtn = '<span class="ptcr-winner-pill">' + ico('sparkles', 'sm') + ' 跑量爆款</span>';
+      }
+    }
+
+    var html = '<div class="modal-hd ptpv-hd">' +
+      '<div class="ptpv-hd-l">' +
+        '<span class="ptcr-code tnum">' + esc(c.code) + '</span>' +
+        '<h3>广告效果预览 · ' + esc(c.title) + '</h3>' +
+      '</div>' +
+      '<div class="ptpv-hd-r">' +
+        '<div class="ptpv-pager tnum">' +
+          '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-pv-step" data-v="-1"' + (idx <= 0 ? ' disabled' : '') + ' title="上一条 (←)">' + ico('chevronLeft', 'sm') + ' 上一条</button>' +
+          '<span>' + (idx + 1) + ' / ' + list.length + '</span>' +
+          '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-pv-step" data-v="1"' + (idx >= list.length - 1 ? ' disabled' : '') + ' title="下一条 (→)">下一条 ' + ico('chevronRight', 'sm') + '</button>' +
+        '</div>' +
+        '<button type="button" class="btn btn-subtle btn-icon sm" data-act="close-top-modal" title="关闭预览 (Esc)">' + ico('x', 'sm') + '</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="ptpv-ctrl-bar">' +
+      '<div class="ptpv-ch-tabs">' +
+        CHANNEL_KEYS.map(function (k) {
+          var isTarget = (c.targetChannel || 'meta_fb') === k;
+          return '<button type="button" class="ptpv-ch-tab' + (chKey === k ? ' on' : '') + '" data-act="pt-pv-ch" data-v="' + k + '">' +
+            esc(CHANNEL_LABELS[k]) + (isTarget ? ' <em>适配</em>' : '') +
+          '</button>';
+        }).join('') +
+      '</div>' +
+      '<div class="ptpv-ctrl-r">' +
+        '<label class="ptpv-sz-chk"><input type="checkbox" id="ptpv_safezone"' + (pv.safeZone ? ' checked' : '') + '><span>安全区参考线</span></label>' +
+        (previewImgUrl
+          ? '<button type="button" class="btn btn-ghost btn-xs" data-act="zoom-look" data-url="' + esc(previewImgUrl) + '" data-key="' + esc(c.code) + '" data-title="广告配图原图预览">' + ico('eye', 'sm') + ' 查看原图</button>'
+          : '') +
+      '</div>' +
+    '</div>' +
+    '<div class="ptpv-body">' +
+      '<div class="ptpv-stage">' +
+        renderAdPreviewMockupHtml(c, p, chKey, pv.expandedCopy, pv.safeZone) +
+        '<div class="ptpv-stage-hint">模拟 ' + esc(sp.label) + ' 移动端真实信息流呈现效果（支持键盘 ← / → 快速翻看素材）</div>' +
+      '</div>' +
+      '<aside class="ptpv-inspector">' +
+        '<div class="ptpv-sec">' +
+          '<div class="ptpv-sec-hd">渠道合规与投放自检 · ' + esc(sp.label) + '</div>' +
+          '<div class="ptpv-checks">' +
+            '<div class="ptpv-chk-item ' + (bodyLen <= primaryMax ? 'is-ok' : 'is-warn') + '">' +
+              '<b>' + (bodyLen <= primaryMax ? '✓' : '!') + '</b>' +
+              '<div><span>广告正文 <strong class="tnum">' + bodyLen + ' / ' + primaryMax + ' 字</strong></span><em>' +
+                (bodyLen <= primaryMax ? '首屏完整展示，不易触发折叠' : '超过首屏折叠线，建议确保前 ' + primaryMax + ' 字包含核心钩子与价格') +
+              '</em></div>' +
+            '</div>' +
+            '<div class="ptpv-chk-item ' + (headLen > 0 && headLen <= headlineMax ? 'is-ok' : 'is-warn') + '">' +
+              '<b>' + (headLen > 0 && headLen <= headlineMax ? '✓' : '!') + '</b>' +
+              '<div><span>短标题 <strong class="tnum">' + headLen + ' / ' + headlineMax + ' 字</strong></span><em>' +
+                (headLen <= headlineMax ? '符合 ' + esc(sp.label) + ' 标题长度规范' : '超出建议长度，移动端可能被截断') +
+              '</em></div>' +
+            '</div>' +
+            '<div class="ptpv-chk-item ' + (c.imageUrl ? 'is-ok' : 'is-warn') + '">' +
+              '<b>' + (c.imageUrl ? '✓' : '!') + '</b>' +
+              '<div><span>广告配图 <strong>' + (c.imageUrl ? '已生成专属配图' : '暂借用商品主图') + '</strong></span><em>' +
+                (c.imageUrl ? ('推荐画幅：' + esc((sp.aspectRatios || []).slice(0, 2).join(' / '))) : '可点击下方一键按渠道画幅 AI 生成广告图') +
+              '</em></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="ptpv-sec">' +
+          '<div class="ptpv-sec-hd">直接投放导出</div>' +
+          '<div class="ptpv-copy-grid">' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-pv-copy-part" data-id="' + esc(c.id) + '" data-v="body">' + ico('copy', 'sm') + ' 复制广告正文</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-pv-copy-part" data-id="' + esc(c.id) + '" data-v="headline">' + ico('copy', 'sm') + ' 复制短标题</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-pv-copy-part" data-id="' + esc(c.id) + '" data-v="ad">' + ico('copy', 'sm') + ' 复制完整投放文案</button>' +
+            (c.imageUrl
+              ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-download-img" data-id="' + esc(c.id) + '">' + ico('download', 'sm') + ' 下载广告图</button>'
+              : (writable
+                  ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中…' : ' AI 生成广告图') + '</button>'
+                  : '')) +
+          '</div>' +
+        '</div>' +
+        '<div class="ptpv-sec">' +
+          '<div class="ptpv-sec-hd">素材评审状态</div>' +
+          '<div class="ptpv-status-row">' +
+            quickBtn +
+            (writable
+              ? '<select class="ptcr-status-sel is-' + esc(stKey) + '" data-pt-cr-status="' + esc(c.id) + '" title="切换素材状态">' +
+                  Object.keys(CREATIVE_STATUS_META).map(function (k) {
+                    return '<option value="' + k + '"' + (stKey === k ? ' selected' : '') + '>' + CREATIVE_STATUS_META[k].label + '</option>';
+                  }).join('') +
+                '</select>'
+              : '<span class="ptcr-status-badge is-' + esc(stKey) + '">' + esc(CREATIVE_STATUS_META[stKey].label) + '</span>') +
+          '</div>' +
+        '</div>' +
+      '</aside>' +
+    '</div>';
+
+    if (ctx.openTopModal) ctx.openTopModal(html, { cls: 'ptpv-modal' });
+    else ctx.openModal(html, { wide: true });
+  }
+
+  function executeAiGenerateCreatives() {
+    var cd = state.creativeDrawer;
+    if (!cd || cd.generating) return;
     cd.genOpts.instruction = String(cd.genOpts.instruction || '').trim();
     var targetChannels = resolveDrawerActiveChannels(cd);
 
@@ -2402,25 +2859,56 @@
       var p = cd.product || { id: cd.productId, title: '测试商品 #' + cd.productId, sellPrice: 680 };
       var arr = state.offlineCreatives[cd.productId] || [];
       var specs = getSpecsMap();
-      var angles = ['痛点解决 / 显瘦百搭', '场景穿搭 / 一衣多穿', '细节质感 / 口碑种草', 'UGC 实穿开箱', '限时促销冲量'];
-      var types = ['image_ad', 'short_video', 'carousel', 'ugc_review', 'image_ad'];
+      var blueprints = [
+        {
+          angle: '痛点解决 / 显瘦百搭',
+          type: 'image_ad',
+          hook: '还在烦恼出门怎么搭？这件「' + String(p.title || '').slice(0, 10) + '」一穿直接显比例！',
+          copy: '专为日常实穿剪裁打造，显瘦修饰身形又不挑人。' + (cd.genOpts.instruction ? (cd.genOpts.instruction + '，') : '') + '现在限时特惠 NT$' + fmtInt(p.sellPrice || 680) + '，现货快速出货，点击下方立即挑选尺寸！'
+        },
+        {
+          angle: '细节质感 / 口碑种草',
+          type: 'carousel',
+          hook: '实拍无滤镜！拉近看这件的版型与面料细节，难怪回购率这么高',
+          copy: '买衣服最怕图文不符？这件实拍细节经得起放大看：\n✔ 亲肤耐穿面料，透气不易起球\n✔ 修饰肩腰比例，日常通勤都好搭\n✔ 限时价 NT$' + fmtInt(p.sellPrice || 680) + ' 现货直发' + (cd.genOpts.instruction ? ('\n✔ ' + cd.genOpts.instruction) : '')
+        },
+        {
+          angle: 'UGC 实穿开箱',
+          type: 'ugc_review',
+          hook: '本来只是抱着试试看的心态下单，结果一收到直接想包色…',
+          copy: '老实说 NT$' + fmtInt(p.sellPrice || 680) + ' 本来没抱太高期待，结果一穿上版型直接惊艳！' + (cd.genOpts.instruction ? (cd.genOpts.instruction + '，') : '') + '日常上班或周末出门随手一搭都很有型，趁现在尺码齐全赶紧冲！'
+        },
+        {
+          angle: '场景穿搭 / 一衣多穿',
+          type: 'short_video',
+          hook: '只换下装不换主角！看这件怎么轻松穿出 3 种高级感',
+          copy: '【0-3秒】手持上身实拍＋大字「实穿度拉满的宝藏单品」\n【4-10秒】快切通勤 / 约会 / 周末 3 套穿搭与细节特写\n【11-15秒】口播：限时 NT$' + fmtInt(p.sellPrice || 680) + ' 现货速发，点击下方立即选购！'
+        },
+        {
+          angle: '限时稀缺 / 促销冲量',
+          type: 'image_ad',
+          hook: '限时直降！NT$' + fmtInt(p.sellPrice || 680) + ' 就能带走的热卖款，热门尺码补货有限',
+          copy: '人气爆款「' + (p.title || '') + '」热销补货到！限时活动直享 NT$' + fmtInt(p.sellPrice || 680) + '，库存实时扣减，喜欢直接点击下单锁定现货！'
+        }
+      ];
       for (var i = 0; i < cd.genOpts.count; i++) {
+        var bp = blueprints[i % blueprints.length];
         var chKey = targetChannels[i % targetChannels.length] || 'meta_fb';
         var sp = specs[chKey] || DEFAULT_CHANNEL_SPECS.meta_fb;
         var cType = cd.genOpts.creativeType === 'mixed'
-          ? (sp.recommendedTypes && sp.recommendedTypes.indexOf(types[i % types.length]) > -1 ? types[i % types.length] : (sp.recommendedTypes[0] || 'image_ad'))
+          ? (sp.recommendedTypes && sp.recommendedTypes.indexOf(bp.type) > -1 ? bp.type : (sp.recommendedTypes[0] || 'image_ad'))
           : cd.genOpts.creativeType;
         var ratioHint = (sp.aspectRatios && sp.aspectRatios[0]) || '1:1 (1080×1080)';
         arr.unshift({
           id: 'ptc_' + Date.now().toString(36) + '_' + i,
           productId: cd.productId,
           code: 'CR-' + (1001 + arr.length),
-          title: angles[i % angles.length].split(' / ')[0] + ' · ' + String(p.title || '').slice(0, 12),
+          title: bp.angle.split(' / ')[0] + ' · ' + String(p.title || '').slice(0, 12),
           creativeType: cType,
-          angle: angles[i % angles.length],
-          hook: '还在找实穿显瘦的宝藏单品？这件直接闭眼入！',
-          primaryCopy: '聚焦「' + (p.title || '') + '」版型与高性价比（NT$' + fmtInt(p.sellPrice || 680) + '），' + (cd.genOpts.instruction || '现货快速出货，限时优惠立即选购！'),
-          headline: (String(p.title || '').slice(0, 14) + ' · 限时特惠').slice(0, (sp.copyRules && sp.copyRules.headlineMaxChars) || 35),
+          angle: bp.angle,
+          hook: bp.hook,
+          primaryCopy: bp.copy,
+          headline: (String(p.title || '').slice(0, 14) + ' · NT$' + fmtInt(p.sellPrice || 680) + ' 限时特惠').slice(0, (sp.copyRules && sp.copyRules.headlineMaxChars) || 35),
           cta: (sp.ctaOptions && sp.ctaOptions[0]) || '立即選購',
           visualDirection: '【' + sp.label + ' · ' + ratioHint + '】' + (sp.visualSpec || '清晰自然光棚拍构图，保留商品真实廓形与细节。'),
           imagePrompt: 'Clean commercial fashion ad photo for ' + (p.title || 'product') + ', ' + sp.label + ' ' + ratioHint,
@@ -2430,7 +2918,7 @@
           status: 'draft',
           source: 'ai',
           aiMode: 'rule',
-          score: 86 - i,
+          score: 88 - i,
           createdAt: nowStr(),
           updatedAt: nowStr()
         });
@@ -2444,7 +2932,7 @@
       saveOfflineState();
       renderCreativeDrawer({ scrollMainTop: true, skipSync: true });
       ctx.render();
-      ctx.toast('已按 ' + targetChannels.map(function (c) { return CHANNEL_LABELS[c] || c; }).join(' / ') + ' 素材规范生成 ' + cd.genOpts.count + ' 条素材');
+      ctx.toast('已按 ' + targetChannels.map(function (c) { return CHANNEL_LABELS[c] || c; }).join(' / ') + ' 规范生成 ' + cd.genOpts.count + ' 条可直接投放的广告素材');
       return;
     }
 
@@ -2463,14 +2951,15 @@
       if (res.summary) state.summary = res.summary;
       renderCreativeDrawer({ scrollMainTop: true, skipSync: true });
       fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
-      var lbl = res.mode === 'live' ? 'AI 大模型已按渠道规范生成 ' : '已按渠道规范生成 ';
-      ctx.toast(lbl + ((res.created && res.created.length) || 0) + ' 条素材' + (res.notice ? '（' + res.notice + '）' : ''));
+      var imgTip = res.imageGeneratedCount ? ('（含 ' + res.imageGeneratedCount + ' 张广告配图）') : '';
+      var lbl = res.mode === 'live' ? 'AI 已直接生成 ' : '已按渠道规范生成 ';
+      ctx.toast(lbl + ((res.created && res.created.length) || 0) + ' 条广告素材' + imgTip + (res.notice ? ' · ' + res.notice : ''));
     }).catch(function (err) {
       if (state.creativeDrawer) {
         state.creativeDrawer.generating = false;
         renderCreativeDrawer({ skipSync: true });
       }
-      ctx.toast('AI 生成创意失败：' + ((err && err.message) || '未知错误'));
+      ctx.toast('AI 生成广告素材失败：' + ((err && err.message) || '未知错误'));
     });
   }
 
@@ -2483,6 +2972,7 @@
         });
         cd.creatives = (state.offlineCreatives[cd.productId] || []).slice();
         recalcOfflineSummary(); saveOfflineState(); renderCreativeDrawer(); ctx.render();
+        if (state.adPreview && document.getElementById('adm-top-modal')) renderAdPreviewModal();
       }
       ctx.toast('已更新状态为「' + ((CREATIVE_STATUS_META[nextCrSt] || {}).label || nextCrSt) + '」');
       return;
@@ -2492,6 +2982,7 @@
         state.creativeDrawer.creatives = state.creativeDrawer.creatives.map(function (c) { return c.id === cid ? res.creative : c; });
         if (res.summary) state.summary = res.summary;
         renderCreativeDrawer();
+        if (state.adPreview && document.getElementById('adm-top-modal')) renderAdPreviewModal();
         fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
       }
       ctx.toast('已更新状态为「' + ((CREATIVE_STATUS_META[nextCrSt] || {}).label || nextCrSt) + '」');
@@ -2565,7 +3056,6 @@
     switch (act) {
       case 'pt-view-tab':
         state.viewTab = v === 'all' ? 'all' : 'sets';
-        if (state.viewTab === 'sets') state.activeSetId = '';
         state.checked = {};
         ctx.render();
         return true;
@@ -2582,10 +3072,27 @@
       case 'pt-refresh':
         fetchSets({ silentRender: false });
         return true;
+      case 'pt-toggle-set':
+        if (id) {
+          state.viewTab = 'sets';
+          if (state.expandedSets[id]) delete state.expandedSets[id];
+          else state.expandedSets[id] = true;
+          ctx.render();
+        }
+        return true;
+      case 'pt-toggle-all-sets': {
+        var fSets = getFilteredSets();
+        if (v === 'collapse') {
+          state.expandedSets = {};
+        } else {
+          fSets.forEach(function (s) { state.expandedSets[s.id] = true; });
+        }
+        ctx.render();
+        return true;
+      }
       case 'pt-select-set':
         state.viewTab = 'sets';
-        state.activeSetId = id || '';
-        state.checked = {};
+        if (id) state.expandedSets[id] = true;
         ctx.render();
         return true;
       case 'pt-open-ai':
@@ -2811,13 +3318,82 @@
         });
         return true;
       }
-      /* ---------- 创意库抽屉事件 ---------- */
+      /* ---------- 创意库抽屉 & 二次确认 & 广告预览事件 ---------- */
       case 'pt-open-creatives':
         openCreativeDrawer(pid, id || '');
         return true;
       case 'pt-cr-ai-gen':
-        triggerAiGenerateCreatives();
+        openGenerateConfirmModal();
         return true;
+      case 'pt-cr-confirm-gen': {
+        var cdCfg = state.creativeDrawer;
+        if (cdCfg) {
+          var cfmImgEl = document.getElementById('ptcr_cfm_img');
+          if (cfmImgEl) cdCfg.genOpts.withImage = !!cfmImgEl.checked;
+        }
+        if (ctx.closeTopModal) ctx.closeTopModal();
+        executeAiGenerateCreatives();
+        return true;
+      }
+      case 'pt-top-confirm-ok': {
+        var fn = state.pendingTopConfirm;
+        state.pendingTopConfirm = null;
+        if (ctx.closeTopModal) ctx.closeTopModal();
+        if (typeof fn === 'function') fn();
+        return true;
+      }
+      case 'pt-cr-preview-ad':
+        openAdPreviewModal(id || '');
+        return true;
+      case 'pt-pv-ch':
+        if (state.adPreview && v) {
+          state.adPreview.channel = v;
+          state.adPreview.expandedCopy = false;
+          renderAdPreviewModal();
+        }
+        return true;
+      case 'pt-pv-step': {
+        var cdS = state.creativeDrawer;
+        var pvS = state.adPreview;
+        if (!cdS || !pvS) return true;
+        var pvList = getFilteredCreatives(cdS);
+        if (!pvList.length) pvList = cdS.creatives || [];
+        var curIdx = pvList.findIndex(function (x) { return x.id === pvS.creativeId; });
+        var delta = Number(v) || 0;
+        var nextIdx = curIdx + delta;
+        if (nextIdx >= 0 && nextIdx < pvList.length) {
+          var nextCr = pvList[nextIdx];
+          pvS.creativeId = nextCr.id;
+          pvS.channel = CHANNEL_LABELS[nextCr.targetChannel] ? nextCr.targetChannel : pvS.channel;
+          pvS.expandedCopy = false;
+          renderAdPreviewModal();
+        }
+        return true;
+      }
+      case 'pt-pv-toggle-copy':
+        if (state.adPreview) {
+          state.adPreview.expandedCopy = !state.adPreview.expandedCopy;
+          renderAdPreviewModal();
+        }
+        return true;
+      case 'pt-pv-copy-part': {
+        var cdP = state.creativeDrawer;
+        var hitP = cdP && (cdP.creatives || []).find(function (c) { return c.id === id; });
+        if (hitP && ctx.copyText) {
+          var partMode = v || 'ad';
+          var txtP = buildAdReadyCopy(hitP, partMode);
+          var lblP = partMode === 'body' ? '广告正文' : (partMode === 'headline' ? '广告短标题' : '完整投放文案');
+          if (txtP) ctx.copyText(txtP, hitP.code + ' ' + lblP);
+          else ctx.toast('该字段暂无内容');
+        }
+        return true;
+      }
+      case 'pt-cr-download-img': {
+        var cdDl = state.creativeDrawer;
+        var hitDl = cdDl && (cdDl.creatives || []).find(function (c) { return c.id === id; });
+        downloadCreativeImage(hitDl);
+        return true;
+      }
       case 'pt-cr-side-tab':
         if (state.creativeDrawer) {
           if (state.creativeDrawer.sideTab !== 'manual') syncCreativeGenOptsFromDom();
@@ -2869,16 +3445,9 @@
         var batchText = ready.map(function (hit) {
           var stLbl = (CREATIVE_STATUS_META[hit.status] || {}).label || hit.status;
           var chLbl = CHANNEL_LABELS[hit.targetChannel] || hit.targetChannel || 'Facebook';
-          return [
-            '=== ' + hit.code + ' · ' + (hit.title || '') + ' [' + stLbl + ' / ' + chLbl + '] ===',
-            hit.hook ? ('【开场钩子】' + hit.hook) : '',
-            hit.primaryCopy ? ('【主文案/脚本】\n' + hit.primaryCopy) : '',
-            hit.headline ? ('【短标题】' + hit.headline) : '',
-            hit.cta ? ('【CTA】' + hit.cta) : '',
-            hit.visualDirection ? ('【视觉构图】' + hit.visualDirection) : ''
-          ].filter(Boolean).join('\n');
+          return '=== ' + hit.code + ' · ' + (hit.title || '') + ' [' + stLbl + ' / ' + chLbl + '] ===\n' + buildAdReadyCopy(hit, 'ad');
         }).join('\n\n');
-        ctx.copyText(batchText, ready.length + ' 条可用测试素材文案');
+        ctx.copyText(batchText, ready.length + ' 条可用广告投放文案');
         return true;
       }
       case 'pt-cr-create-manual': {
@@ -3002,62 +3571,83 @@
         var cdC = state.creativeDrawer;
         var hit = cdC && (cdC.creatives || []).find(function (c) { return c.id === id; });
         if (hit && ctx.copyText) {
-          var fullText = [
-            hit.title ? ('【创意名称】' + hit.title) : '',
-            hit.hook ? ('【开场钩子】' + hit.hook) : '',
-            hit.primaryCopy ? ('【主文案/分镜脚本】\n' + hit.primaryCopy) : '',
-            hit.headline ? ('【短标题】' + hit.headline) : '',
-            hit.cta ? ('【CTA】' + hit.cta) : '',
-            hit.visualDirection ? ('【视觉构图】' + hit.visualDirection) : ''
-          ].filter(Boolean).join('\n');
-          ctx.copyText(fullText, hit.code + ' 创意文案');
+          ctx.copyText(buildAdReadyCopy(hit, 'ad'), hit.code + ' 广告投放文案');
         }
         return true;
       }
       case 'pt-cr-gen-img': {
         var cdI = state.creativeDrawer;
         if (!cdI || cdI.imgBusyId) return true;
-        if (!ctx.hasApi()) {
-          ctx.toast('AI 生图需在服务端并配置 AI 中转站生图模型后使用');
-          return true;
-        }
-        cdI.imgBusyId = id;
-        renderCreativeDrawer();
-        ctx.api.generateProductCreativeImage(id, {}).then(function (res) {
-          if (!state.creativeDrawer) return;
-          state.creativeDrawer.imgBusyId = '';
-          if (res.creative) {
-            state.creativeDrawer.creatives = state.creativeDrawer.creatives.map(function (c) { return c.id === id ? res.creative : c; });
+        var targetCr = (cdI.creatives || []).find(function (c) { return c.id === id; });
+        var doGenImg = function () {
+          if (!ctx.hasApi()) {
+            ctx.toast('AI 生图需在服务端并配置 AI 中转站生图模型后使用');
+            return;
           }
+          cdI.imgBusyId = id;
           renderCreativeDrawer();
-          ctx.toast('已按渠道规范生成 AI 配图');
-        }).catch(function (err) {
-          if (state.creativeDrawer) {
+          if (state.adPreview && document.getElementById('adm-top-modal')) renderAdPreviewModal();
+          ctx.api.generateProductCreativeImage(id, {}).then(function (res) {
+            if (!state.creativeDrawer) return;
             state.creativeDrawer.imgBusyId = '';
+            if (res.creative) {
+              state.creativeDrawer.creatives = state.creativeDrawer.creatives.map(function (c) { return c.id === id ? res.creative : c; });
+            }
             renderCreativeDrawer();
-          }
-          ctx.toast('AI 生图失败：' + ((err && err.message) || '未知错误'));
-        });
+            if (state.adPreview && document.getElementById('adm-top-modal')) renderAdPreviewModal();
+            ctx.toast('已按渠道规范生成 AI 广告配图');
+          }).catch(function (err) {
+            if (state.creativeDrawer) {
+              state.creativeDrawer.imgBusyId = '';
+              renderCreativeDrawer();
+              if (state.adPreview && document.getElementById('adm-top-modal')) renderAdPreviewModal();
+            }
+            ctx.toast('AI 生图失败：' + ((err && err.message) || '未知错误'));
+          });
+        };
+        if (targetCr && targetCr.imageUrl) {
+          openTopConfirm({
+            title: '确认重新生成广告配图？',
+            message: '将为「' + targetCr.code + ' ' + (targetCr.title || '') + '」按渠道规范重新生成 AI 广告配图。',
+            detail: '重新生成会覆盖当前已有配图，并消耗一次 AI 生图模型调用。',
+            confirmText: '确认重新生成',
+            danger: false,
+            onConfirm: doGenImg
+          });
+        } else {
+          doGenImg();
+        }
         return true;
       }
       case 'pt-cr-del': {
         var cdD = state.creativeDrawer;
         if (!cdD) return true;
-        if (!ctx.hasApi()) {
-          state.offlineCreatives[cdD.productId] = (state.offlineCreatives[cdD.productId] || []).filter(function (c) { return c.id !== id; });
-          cdD.creatives = state.offlineCreatives[cdD.productId].slice();
-          recalcOfflineSummary(); saveOfflineState();
-          renderCreativeDrawer(); ctx.render(); ctx.toast('已删除素材');
-          return true;
-        }
-        ctx.api.deleteProductCreative(id).then(function (res) {
-          if (!state.creativeDrawer) return;
-          state.creativeDrawer.creatives = state.creativeDrawer.creatives.filter(function (c) { return c.id !== id; });
-          if (res.summary) state.summary = res.summary;
-          renderCreativeDrawer();
-          fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
-          ctx.toast('已删除素材');
-        }).catch(function (err) { ctx.toast('删除失败：' + ((err && err.message) || '')); });
+        var delHit = (cdD.creatives || []).find(function (c) { return c.id === id; });
+        openTopConfirm({
+          title: '确认删除此条测试素材？',
+          message: '即将删除「' + ((delHit && (delHit.code + ' ' + delHit.title)) || '所选素材') + '」。',
+          detail: '删除后不可恢复，但不会影响该商品的其余素材与测试参数。',
+          confirmText: '确认删除',
+          danger: true,
+          onConfirm: function () {
+            if (!state.creativeDrawer) return;
+            if (!ctx.hasApi()) {
+              state.offlineCreatives[cdD.productId] = (state.offlineCreatives[cdD.productId] || []).filter(function (c) { return c.id !== id; });
+              cdD.creatives = state.offlineCreatives[cdD.productId].slice();
+              recalcOfflineSummary(); saveOfflineState();
+              renderCreativeDrawer(); ctx.render(); ctx.toast('已删除素材');
+              return;
+            }
+            ctx.api.deleteProductCreative(id).then(function (res) {
+              if (!state.creativeDrawer) return;
+              state.creativeDrawer.creatives = state.creativeDrawer.creatives.filter(function (c) { return c.id !== id; });
+              if (res.summary) state.summary = res.summary;
+              renderCreativeDrawer();
+              fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
+              ctx.toast('已删除素材');
+            }).catch(function (err) { ctx.toast('删除失败：' + ((err && err.message) || '')); });
+          }
+        });
         return true;
       }
       default:
@@ -3113,6 +3703,21 @@
       if (t.parentElement) t.parentElement.classList.toggle('is-on', !!t.checked);
       return true;
     }
+    if (t.id === 'ptcr_cfm_img' && state.creativeDrawer) {
+      state.creativeDrawer.genOpts.withImage = !!t.checked;
+      if (t.parentElement) t.parentElement.classList.toggle('is-on', !!t.checked);
+      var mainImgChk = document.getElementById('ptcr_gen_img');
+      if (mainImgChk) {
+        mainImgChk.checked = !!t.checked;
+        if (mainImgChk.parentElement) mainImgChk.parentElement.classList.toggle('is-on', !!t.checked);
+      }
+      return true;
+    }
+    if (t.id === 'ptpv_safezone' && state.adPreview) {
+      state.adPreview.safeZone = !!t.checked;
+      renderAdPreviewModal();
+      return true;
+    }
     if (t.id === 'ptcr_type_filter' && state.creativeDrawer) {
       state.creativeDrawer.typeFilter = t.value || 'all';
       refreshCreativeFeedOnly();
@@ -3122,6 +3727,28 @@
       var sk = t.getAttribute('data-pt-set-filter');
       state.setFilter[sk] = t.value;
       ctx.render();
+      return true;
+    }
+    if (t.hasAttribute('data-pt-set-item-filter')) {
+      var fk = t.getAttribute('data-pt-set-item-filter');
+      var fSid = t.getAttribute('data-set-id');
+      if (fSid) {
+        var sf = getSetItemFilter(fSid);
+        sf[fk] = t.value;
+        ctx.render();
+      }
+      return true;
+    }
+    if (t.hasAttribute('data-pt-set-chk-all')) {
+      var chkSid = t.getAttribute('data-pt-set-chk-all');
+      var targetS = state.sets.find(function (x) { return x.id === chkSid; });
+      if (targetS) {
+        getSetFilteredItems(targetS).forEach(function (it) {
+          if (t.checked) state.checked[it.id] = true;
+          else delete state.checked[it.id];
+        });
+        ctx.render();
+      }
       return true;
     }
     if (t.hasAttribute('data-pt-filter')) {
@@ -3155,7 +3782,7 @@
         return true;
       }
       ctx.api.updateProductTestSet(sid, { status: nextSt }).then(function (res) {
-        applyServerPayload(res, state.activeSetId ? sid : '');
+        applyServerPayload(res, state.expandedSets[sid] ? sid : '');
         ctx.render();
         ctx.toast('已更新测试集状态');
       }).catch(function (err) { ctx.toast('更新失败：' + ((err && err.message) || '')); });
@@ -3179,6 +3806,28 @@
     }
     if (t.hasAttribute('data-pt-cr-status')) {
       updateCreativeStatus(t.getAttribute('data-pt-cr-status'), t.value);
+      return true;
+    }
+    return false;
+  }
+
+  function handleKeydown(e, key) {
+    if (!state.adPreview || !state.creativeDrawer) return false;
+    var pvModal = document.querySelector('#adm-top-modal .ptpv-modal');
+    if (!pvModal) return false;
+    if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      e.preventDefault();
+      var pvList = getFilteredCreatives(state.creativeDrawer);
+      if (!pvList.length) pvList = state.creativeDrawer.creatives || [];
+      var idx = pvList.findIndex(function (x) { return x.id === state.adPreview.creativeId; });
+      var nextIdx = idx + (key === 'ArrowRight' ? 1 : -1);
+      if (nextIdx >= 0 && nextIdx < pvList.length) {
+        var nextCr = pvList[nextIdx];
+        state.adPreview.creativeId = nextCr.id;
+        state.adPreview.channel = CHANNEL_LABELS[nextCr.targetChannel] ? nextCr.targetChannel : state.adPreview.channel;
+        state.adPreview.expandedCopy = false;
+        renderAdPreviewModal();
+      }
       return true;
     }
     return false;
@@ -3277,6 +3926,7 @@
     handleClick: handleClick,
     handleChange: handleChange,
     handleInput: handleInput,
+    handleKeydown: handleKeydown,
     handleSearchInput: handleSearchInput,
     handleClearSearch: handleClearSearch,
     openAiCreateModal: openAiCreateModal,

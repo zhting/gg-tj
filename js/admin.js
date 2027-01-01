@@ -1915,6 +1915,8 @@
       openModal: openModal,
       openDrawer: openDrawer,
       closeModal: closeModal,
+      openTopModal: openTopModal,
+      closeTopModal: closeTopModal,
       openConfirm: function (opts) {
         var o = opts || {};
         openConfirmModal({
@@ -6674,6 +6676,20 @@
     var m = document.getElementById('adm-preview-modal');
     if (m) m.remove();
   }
+  function openTopModal(html, opts) {
+    closeCommandPalette();
+    var existing = document.getElementById('adm-top-modal');
+    if (existing) existing.remove();
+    var m = document.createElement('div');
+    m.id = 'adm-top-modal';
+    var cls = opts && opts.cls ? (' ' + opts.cls) : (opts && opts.wide ? ' modal-wide' : '');
+    m.innerHTML = '<div class="modal-mask is-top-layer" data-act="close-top-modal"><div class="modal' + cls + '">' + html + '</div></div>';
+    document.body.appendChild(m);
+  }
+  function closeTopModal() {
+    var m = document.getElementById('adm-top-modal');
+    if (m) m.remove();
+  }
   function openLightboxModal(html, opts) {
     closeCommandPalette();
     var existing = document.getElementById('adm-lightbox-modal');
@@ -6690,6 +6706,7 @@
   }
   function closeModal() {
     closeLightboxModal();
+    closeTopModal();
     closePreviewModal();
     pendingConfirmFn = null;
     ST.reviewQueue = null;
@@ -10643,6 +10660,9 @@
       case 'close-preview-modal':
         if ((!el.classList.contains('modal-mask') && !el.classList.contains('drawer-mask')) || e.target === el) closePreviewModal();
         break;
+      case 'close-top-modal':
+        if ((!el.classList.contains('modal-mask') && !el.classList.contains('drawer-mask')) || e.target === el) closeTopModal();
+        break;
       case 'close-lightbox-modal':
         if ((!el.classList.contains('modal-mask') && !el.classList.contains('drawer-mask')) || e.target === el) closeLightboxModal();
         break;
@@ -11387,11 +11407,12 @@
 
     var modalEl = document.getElementById('adm-modal');
     var previewModalEl = document.getElementById('adm-preview-modal');
+    var topModalEl = document.getElementById('adm-top-modal');
     var lightboxModalEl = document.getElementById('adm-lightbox-modal');
     var active = document.activeElement;
 
     // 快捷编辑抽屉 Enter 快速保存
-    if (!lightboxModalEl && !previewModalEl && modalEl && ST.quickEditId && key === 'Enter' && !e.shiftKey && !hasMod) {
+    if (!lightboxModalEl && !topModalEl && !previewModalEl && modalEl && ST.quickEditId && key === 'Enter' && !e.shiftKey && !hasMod) {
       if (active && (active.id === 'qe_name' || active.id === 'qe_tpl' || active.id === 'qe_rate' || active.id === 'qe_rate_zhe')) {
         e.preventDefault();
         saveQuickEditDrawer(ST.quickEditId);
@@ -11400,7 +11421,7 @@
     }
 
     // 搭配折扣设置抽屉 Enter 快速保存
-    if (!lightboxModalEl && !previewModalEl && modalEl && ST.discountModal && key === 'Enter' && !e.shiftKey && !hasMod) {
+    if (!lightboxModalEl && !topModalEl && !previewModalEl && modalEl && ST.discountModal && key === 'Enter' && !e.shiftKey && !hasMod) {
       if (active && (active.id === 'dm_rate_zhe' || active.id === 'dm_rate_range')) {
         e.preventDefault();
         applyDiscountModal();
@@ -11409,14 +11430,14 @@
     }
 
     // 商品测试手动选品弹窗搜索回车
-    if (!lightboxModalEl && !previewModalEl && modalEl && key === 'Enter' && active && active.id === 'pt_pick_kw' && PTEST) {
+    if (!lightboxModalEl && !topModalEl && !previewModalEl && modalEl && key === 'Enter' && active && active.id === 'pt_pick_kw' && PTEST) {
       e.preventDefault();
       PTEST.handleSearchInput(active, true);
       return;
     }
 
     // 蜗牛购按 ID 拉取输入框回车
-    if (!modalEl && !previewModalEl && !lightboxModalEl && key === 'Enter' && active && active.id === 'wn_pull_id_inp') {
+    if (!modalEl && !previewModalEl && !topModalEl && !lightboxModalEl && key === 'Enter' && active && active.id === 'wn_pull_id_inp') {
       e.preventDefault();
       var pullBtn = document.querySelector('[data-act="wn-pull-by-id"]');
       if (pullBtn) pullBtn.click();
@@ -11424,7 +11445,7 @@
     }
 
     // 蜗牛购及本地商品搜索框回车立即查询
-    if (!modalEl && !previewModalEl && !lightboxModalEl && key === 'Enter' && active && HAS_API) {
+    if (!modalEl && !previewModalEl && !topModalEl && !lightboxModalEl && key === 'Enter' && active && HAS_API) {
       if (active.id === 'snail_kw') {
         e.preventDefault();
         if (window.__snailKwTimer) { clearTimeout(window.__snailKwTimer); window.__snailKwTimer = null; }
@@ -11452,11 +11473,16 @@
       }
     }
 
-    // Escape：依次关闭图片放大预览 -> 商品详情抽屉 -> 弹窗/抽屉 -> 顶栏下拉菜单 -> 失焦输入框 -> 清空当前多选
+    // Escape：依次关闭图片放大预览 -> 顶层确认/广告预览弹窗 -> 商品详情抽屉 -> 弹窗/抽屉 -> 顶栏下拉菜单 -> 失焦输入框 -> 清空当前多选
     if (key === 'Escape') {
       if (lightboxModalEl) {
         e.preventDefault();
         closeLightboxModal();
+        return;
+      }
+      if (topModalEl) {
+        e.preventDefault();
+        closeTopModal();
         return;
       }
       if (previewModalEl) {
@@ -11506,8 +11532,14 @@
       return;
     }
 
+    // 商品测试广告预览顶层弹窗键盘切换（左右方向键翻页）
+    if (!lightboxModalEl && topModalEl && !isEditableTarget(active) && !hasMod && !e.altKey) {
+      if (PTEST && PTEST.handleKeydown && PTEST.handleKeydown(e, key)) return;
+      return;
+    }
+
     // 待审核极速审核模式快捷键
-    if (!lightboxModalEl && !previewModalEl && modalEl && ST.reviewQueue && !isEditableTarget(active) && !hasMod && !e.altKey) {
+    if (!lightboxModalEl && !topModalEl && !previewModalEl && modalEl && ST.reviewQueue && !isEditableTarget(active) && !hasMod && !e.altKey) {
       if (lower === 'a') {
         e.preventDefault();
         fastReviewApprove();
@@ -11543,7 +11575,7 @@
     }
 
     // 以下全局单键快捷键仅在无弹窗且未聚焦输入框时生效
-    if (modalEl || previewModalEl || lightboxModalEl || isEditableTarget(active) || hasMod || e.altKey) return;
+    if (modalEl || previewModalEl || topModalEl || lightboxModalEl || isEditableTarget(active) || hasMod || e.altKey) return;
 
     if (key === '/') {
       var searchInp = root.querySelector('.search-box input');
