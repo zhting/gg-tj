@@ -1,8 +1,17 @@
 /* ==========================================================
-   逛逛运动 · 蜗牛pro「商品测试」工作台
-   - 支持 AI 从商品库智能选品建立测试集 & 手动选择具体商品建立/补充测试集
-   - 支持每个商品的智能默认测试配置（测试金额/日预算/周期/渠道/出价/受众/目标CPA/ROAS/CTR/止损线/放量规则），默认值智能定义且均可自由修改与一键恢复
-   - 支持每个商品独立的「测试创意库」，手动触发 AI 生成多角度测试创意及可选 AI 创意配图，支持手工新建/编辑/复制/采纳/删除
+   逛逛运动 · 蜗牛pro「商品测试与放量系统」工作台
+   一、测试集创建与选择：
+       - 后台「测试集列表」展示与多条件实时查询，点击特定测试集进入内部商品「产品图平铺」视图（亦支持切换列表视图）
+       - 支持 AI 智能选品建集（策略/数量/类目/关键词）与手动勾选商品建集，数据实时写入后台 SQLite
+   二、测试参数配置与规则设置：
+       - 单款商品关联测试金额、日预算、周期、渠道（多选）、出价、受众、目标（CPA/ROAS/CTR）、止损线、放量规则
+       - 渠道默认全部勾选 Facebook；其余测试参数与出价默认为空（选填项），亦提供可选「填入智能参考」
+       - 渠道数据联动：自动加载所选渠道的标准素材规范（画幅比例/字数上限/安全区/合规与CTA），指导第三步素材生成
+   三、素材生成（AI 创意库）：
+       - 支持手动触发「AI 生成创意」并提供「同时 AI 生图」可选项
+       - 单条素材完整涵盖：创意名称、形式、切入角度、开场钩子、短标题与 CTA、主文案或分镜脚本、视觉构图、配图
+   四、素材管理与整理：
+       - 支持编辑、复制文案、一键采纳、AI 配图、删除，以及 5 态流转（待审核/已采纳/投放中/跑量爆款/已淘汰）
    ========================================================== */
 (function () {
   'use strict';
@@ -23,17 +32,110 @@
     seasonal: '贴合当前季节与高频刚需品类，抢占季节流量窗口',
     clearance: '优先筛选库存深度高、急需测款起量加速周转的商品'
   };
-  var BUDGET_PROFILES = {
-    conservative: '保守稳健（低试错预算）',
-    balanced: '标准均衡（推荐）',
-    aggressive: '积极冲量（更快收集信号）'
-  };
+  var CHANNEL_KEYS = ['meta_fb', 'meta_ig', 'tiktok', 'google_pmax', 'line_lap'];
   var CHANNEL_LABELS = {
     meta_fb: 'Facebook',
     meta_ig: 'Instagram',
     tiktok: 'TikTok',
     google_pmax: 'Google PMax',
     line_lap: 'LINE LAP'
+  };
+  var DEFAULT_CHANNEL_SPECS = {
+    meta_fb: {
+      key: 'meta_fb',
+      label: 'Facebook',
+      shortLabel: 'Facebook',
+      placements: '动态消息 Feed / Reels / Marketplace / 右栏广告',
+      aspectRatios: ['1:1 (1080×1080)', '4:5 (1080×1350)', '9:16 Reels (1080×1920)'],
+      imageSize: '1024x1024',
+      recommendedTypes: ['image_ad', 'carousel', 'short_video', 'ugc_review'],
+      copyRules: {
+        primaryMaxChars: 125,
+        primarySummary: '主文案前 125 字符内抛出核心痛点与优惠（折叠前完整可读）',
+        headlineMaxChars: 40,
+        headlineSummary: '短标题建议 ≤ 40 字符，突出核心利益点/价格',
+        hookRule: '前 3 秒或主图首屏直给痛点、实穿效果或限时价格钩子'
+      },
+      videoRule: '建议 15 秒内，前 3 秒强视觉钩子＋静音可读大字幕，9:16 竖屏或 4:5 信息流比例',
+      visualSpec: '画面主体清晰占比 60%+，图面文字占比建议 <20%，避免夸张前后对比与绝对化违禁用词',
+      ctaOptions: ['立即選購', '了解更多', '領取優惠', '立即搶購']
+    },
+    meta_ig: {
+      key: 'meta_ig',
+      label: 'Instagram',
+      shortLabel: 'Instagram',
+      placements: 'IG Feed / Stories / Reels / Explore',
+      aspectRatios: ['4:5 Feed (1080×1350)', '9:16 Stories/Reels (1080×1920)', '1:1 (1080×1080)'],
+      imageSize: '1024x1024',
+      recommendedTypes: ['image_ad', 'carousel', 'short_video', 'ugc_review'],
+      copyRules: {
+        primaryMaxChars: 125,
+        primarySummary: '首句 125 字符内直入视觉/穿搭主题，可配 3-5 个精准话题标签',
+        headlineMaxChars: 35,
+        headlineSummary: '短标题 ≤ 35 字符，强调氛围感与穿搭价值',
+        hookRule: '以高颜值上身场景、氛围光影或第一视角试穿开场'
+      },
+      videoRule: 'Reels/Stories 建议 7-15 秒竖屏，顶部留 14%、底部留 20% UI 安全区避开头像与按钮',
+      visualSpec: '强调时尚氛围感与自然实拍质感，低广告感，优先生活穿搭/细节近景与柔和色调',
+      ctaOptions: ['立即選購', '逛逛看', '了解更多']
+    },
+    tiktok: {
+      key: 'tiktok',
+      label: 'TikTok',
+      shortLabel: 'TikTok',
+      placements: 'TikTok In-Feed 信息流 / Spark Ads',
+      aspectRatios: ['9:16 全屏竖屏 (1080×1920)'],
+      imageSize: '1024x1024',
+      recommendedTypes: ['short_video', 'ugc_review', 'image_ad'],
+      copyRules: {
+        primaryMaxChars: 100,
+        primarySummary: '配文 40-100 字符口语化精炼表达，画面大字钩子 8-16 字',
+        headlineMaxChars: 30,
+        headlineSummary: '短标题 ≤ 30 字符，强好奇心或痛点反差',
+        hookRule: '前 2-3 秒强反差动作/提问/痛点直击，立刻锁住滑屏手指'
+      },
+      videoRule: '9-21 秒黄金转化节奏，9:16 全屏竖屏，底部 25% 与右侧 15% 避让点赞/文案安全区，配快节奏口播与字幕',
+      visualSpec: '强原生 UGC 开箱/实穿对比/快切分镜风格，真实生活光线，避免传统硬广海报感',
+      ctaOptions: ['立即選購', '立即搶購', '逛逛看']
+    },
+    google_pmax: {
+      key: 'google_pmax',
+      label: 'Google PMax',
+      shortLabel: 'Google PMax',
+      placements: 'YouTube / Discover / Display / Shopping / Gmail',
+      aspectRatios: ['1.91:1 横图 (1200×628)', '1:1 方图 (1200×1200)', '4:5 竖图 (960×1200)'],
+      imageSize: '1024x1024',
+      recommendedTypes: ['image_ad', 'carousel', 'short_video'],
+      copyRules: {
+        primaryMaxChars: 90,
+        primarySummary: '描述文案 ≤ 90 字符，清晰传递商品品类、核心功能与价格/现货优势',
+        headlineMaxChars: 30,
+        headlineSummary: '短标题 ≤ 30 字符（便于多组标题自动轮播组合），长标题 ≤ 90 字符',
+        hookRule: '直白搜索意图匹配：品类词 + 核心卖点 + 价格/促销权益'
+      },
+      videoRule: 'YouTube 建议 10-30 秒，前 5 秒清晰展示商品全貌、核心卖点与品牌标识',
+      visualSpec: '高清干净商品主体图（白底/浅色或极简场景），无杂乱贴纸、无大面积叠字，便于多版位自动裁切',
+      ctaOptions: ['立即選購', '了解更多', '領取優惠']
+    },
+    line_lap: {
+      key: 'line_lap',
+      label: 'LINE LAP',
+      shortLabel: 'LINE LAP',
+      placements: 'LINE 聊天列表 / VOOM / LINE TODAY / 钱包',
+      aspectRatios: ['1:1 方形 (1080×1080)', '1.91:1 卡片 (1200×628)', '9:16 VOOM (1080×1920)'],
+      imageSize: '1024x1024',
+      recommendedTypes: ['image_ad', 'carousel', 'short_video'],
+      copyRules: {
+        primaryMaxChars: 75,
+        primarySummary: '内文严格精简在 75 字符以内，亲切自然台湾口吻，直给优惠与现货',
+        headlineMaxChars: 20,
+        headlineSummary: '标题建议 ≤ 20 字符，一眼看懂商品与促销钩子',
+        hookRule: '小图缩略图下仍一眼看清商品主体与价格/折扣卖点'
+      },
+      videoRule: '5-15 秒轻快直给，适配台湾本地移动端碎片化浏览场景，静音字幕清晰',
+      visualSpec: '小尺寸高辨识度构图，主体放大居中，利益点清晰简洁（如现货、限时特惠、高CP值）',
+      ctaOptions: ['立即選購', '查看詳情', '領取優惠']
+    }
   };
   var BID_LABELS = {
     lowest_cost: '最低单次成效 (Lowest Cost)',
@@ -45,6 +147,11 @@
     testing: { label: '测试进行中', cls: 'tag-blue' },
     completed: { label: '测试完成', cls: 'tag-ok' },
     archived: { label: '已归档', cls: 'tag-gray' }
+  };
+  var SET_SOURCE_META = {
+    ai: { label: 'AI 选品', cls: 'is-ai' },
+    manual: { label: '手动建集', cls: '' },
+    hybrid: { label: '混合选品', cls: 'is-hybrid' }
   };
   var ITEM_STATUS_META = {
     pending: { label: '待测试', cls: 'tag-gray' },
@@ -69,26 +176,29 @@
 
   var state = {
     viewTab: 'sets', // 'sets' | 'all'
+    activeSetId: '', // '' => 测试集列表; non-empty => 特定测试集（产品图平铺）
+    displayMode: 'grid', // 'grid' (默认产品图平铺) | 'table'
     summary: null,
     sets: [],
-    activeSetId: '',
+    channelSpecs: DEFAULT_CHANNEL_SPECS,
     loading: false,
     loaded: false,
     busy: false,
     error: '',
+    setFilter: {
+      kw: '',
+      status: 'all',
+      source: 'all'
+    },
     filter: {
       kw: '',
       status: 'all',
       channel: 'all'
     },
     checked: {},
-    // Manual picker modal state
     picker: null,
-    // Creative drawer state
     creativeDrawer: null,
-    // Item config drawer state
     configItemId: '',
-    // Offline fallback store
     offlineLoaded: false
   };
 
@@ -105,6 +215,50 @@
     var pad = function (n) { return String(n).padStart(2, '0'); };
     return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' '
       + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+  function getSpecsMap() {
+    return (state.channelSpecs && typeof state.channelSpecs === 'object') ? state.channelSpecs : DEFAULT_CHANNEL_SPECS;
+  }
+  function normalizeChannels(raw, fallback) {
+    var specs = getSpecsMap();
+    var arr = Array.isArray(raw) ? raw : [];
+    var out = [];
+    var seen = {};
+    arr.forEach(function (ch) {
+      var k = String(ch || '').trim();
+      if (k && (specs[k] || CHANNEL_LABELS[k]) && !seen[k]) {
+        seen[k] = true;
+        out.push(k);
+      }
+    });
+    if (!out.length) {
+      var fb = String(fallback || '').trim();
+      out.push((fb && (specs[fb] || CHANNEL_LABELS[fb])) ? fb : 'meta_fb');
+    }
+    return out;
+  }
+  function itemChannels(it) {
+    if (!it) return ['meta_fb'];
+    return normalizeChannels(it.channels, it.channel);
+  }
+  function hasOptNum(v) {
+    return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
+  }
+  function parseInputOptNum(elId) {
+    var el = document.getElementById(elId);
+    if (!el) return null;
+    var raw = String(el.value == null ? '' : el.value).trim();
+    if (!raw) return null;
+    var n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  function getChannelSpecSummary(chList) {
+    var specs = getSpecsMap();
+    return normalizeChannels(chList).map(function (k) {
+      var sp = specs[k] || DEFAULT_CHANNEL_SPECS[k];
+      if (!sp) return CHANNEL_LABELS[k] || k;
+      return sp.label + '（' + (sp.aspectRatios || []).slice(0, 2).join(' / ') + ' · 正文≤' + (sp.copyRules ? sp.copyRules.primaryMaxChars : 125) + '字 · 标题≤' + (sp.copyRules ? sp.copyRules.headlineMaxChars : 40) + '字）';
+    }).join('；');
   }
 
   function init(bridge) {
@@ -126,24 +280,24 @@
     return !(ctx && ctx.isViewer && ctx.isViewer());
   }
 
-  /* ---------- 离线演示回退计算（无后端静态打开时） ---------- */
-  function offlineComputeSmart(p, profile) {
+  /* ---------- 离线演示回退计算（无后端静态打开时，与后端默认规则保持一致） ---------- */
+  function offlineComputeSmart(p) {
     var sellPrice = Math.round(Number(p.minPrice) || Number(p.maxPrice) || Number(p.originalPrice) || 680);
     var estCost = Math.round(sellPrice * 0.42);
     var margin = Math.max(0.2, (sellPrice - estCost) / Math.max(1, sellPrice));
-    var mult = profile === 'conservative' ? 0.75 : (profile === 'aggressive' ? 1.35 : 1.0);
     var days = sellPrice < 450 ? 4 : (sellPrice >= 1200 ? 7 : 5);
     var targetCpa = Math.max(80, Math.round((sellPrice * margin * 0.56) / 10) * 10);
     var targetRoas = Number(Math.max(1.8, Math.min(4.8, (1 / margin) * 1.15)).toFixed(1));
-    var daily = Math.max(250, Math.round(((targetCpa * 5.5 * mult) / days) / 50) * 50);
+    var daily = Math.max(250, Math.round(((targetCpa * 5.5) / days) / 50) * 50);
     var budget = daily * days;
     var stopLoss = Math.max(250, Math.round(Math.min(budget * 0.5, Math.max(targetCpa * 1.5, daily * 1.2)) / 50) * 50);
-    var smart = {
+    return {
       testBudget: budget,
       dailyBudget: daily,
       testDays: days,
       budgetCurrency: 'TWD',
-      channel: sellPrice < 750 ? 'meta_ig' : 'meta_fb',
+      channel: 'meta_fb',
+      channels: ['meta_fb'],
       bidStrategy: sellPrice >= 1200 ? 'cost_cap' : 'lowest_cost',
       targetAudience: '台湾 22-38岁 女性 · 日常穿搭/电商高复购人群',
       targetCpa: targetCpa,
@@ -154,22 +308,64 @@
       creativeCountPlan: sellPrice >= 1100 ? 4 : 3,
       priorityScore: 84,
       selectionReason: '预估毛利率 ' + Math.round(margin * 100) + '% · 主力客单价带 · 现货充足',
-      rationale: '按售价 NT$' + sellPrice + '（预估毛利 ' + Math.round(margin * 100) + '%）推算目标 CPA ≤ NT$' + targetCpa + '、ROAS ≥ ' + targetRoas + '，日预算 NT$' + daily + ' × ' + days + '天。'
+      rationale: '参考测算：按售价 NT$' + sellPrice + '（预估毛利 ' + Math.round(margin * 100) + '%）建议目标 CPA ≤ NT$' + targetCpa + '、ROAS ≥ ' + targetRoas + '，日预算 NT$' + daily + ' × ' + days + '天。'
     };
-    return smart;
+  }
+
+  function buildEmptyDefaultItem(setId, p, source, smart) {
+    var sellPrice = Math.round(Number(p.minPrice) || Number(p.maxPrice) || Number(p.originalPrice) || 590);
+    return {
+      id: 'pti_' + p.id + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5),
+      setId: setId,
+      productId: p.id,
+      status: 'pending',
+      selectionSource: source === 'manual' ? 'manual' : 'ai',
+      priorityScore: smart.priorityScore || 80,
+      selectionReason: smart.selectionReason || '',
+      // 严格遵循需求默认规则：渠道默认勾选 Facebook，其余测试参数与出价默认留空
+      testBudget: null,
+      dailyBudget: null,
+      testDays: null,
+      budgetCurrency: 'TWD',
+      channel: 'meta_fb',
+      channels: ['meta_fb'],
+      bidStrategy: '',
+      targetAudience: '',
+      targetCpa: null,
+      targetRoas: null,
+      targetCtr: null,
+      stopLossSpend: null,
+      scaleRule: '',
+      creativeCountPlan: null,
+      hasConfiguredParams: false,
+      smartDefaults: smart,
+      isCustomized: false,
+      note: '',
+      createdAt: nowStr(),
+      updatedAt: nowStr(),
+      product: {
+        id: p.id,
+        title: p.title,
+        productImageUrl: p.productImageUrl || '',
+        catText: Array.isArray(p.catPath) ? p.catPath.join(' / ') : '',
+        sellPrice: sellPrice,
+        estCost: Math.round(sellPrice * 0.42),
+        grossMarginPct: 58,
+        totalStock: Number(p.totalStock) || 100
+      }
+    };
   }
 
   function ensureOfflineLoaded() {
     if (state.offlineLoaded) return;
     state.offlineLoaded = true;
     try {
-      var raw = localStorage.getItem('gg_product_test_offline_v1');
+      var raw = localStorage.getItem('gg_product_test_offline_v2');
       if (raw) {
         var parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.sets)) {
           state.sets = parsed.sets;
           state.offlineCreatives = parsed.creatives || {};
-          if (state.sets.length && !state.activeSetId) state.activeSetId = state.sets[0].id;
           recalcOfflineSummary();
           return;
         }
@@ -183,7 +379,7 @@
   function saveOfflineState() {
     if (ctx && ctx.hasApi()) return;
     try {
-      localStorage.setItem('gg_product_test_offline_v1', JSON.stringify({
+      localStorage.setItem('gg_product_test_offline_v2', JSON.stringify({
         sets: state.sets,
         creatives: state.offlineCreatives || {}
       }));
@@ -192,14 +388,24 @@
 
   function recalcOfflineSummary() {
     var crMap = state.offlineCreatives || {};
-    var itemCnt = 0, testingCnt = 0, passedCnt = 0, pendingCnt = 0, budgetSum = 0;
+    var itemCnt = 0, testingCnt = 0, passedCnt = 0, pendingCnt = 0, budgetSum = 0, cfgBudgetCnt = 0;
     var pidSet = {};
     state.sets.forEach(function (s) {
       var items = s.items || [];
       s.itemCount = items.length;
       s.testingCount = items.filter(function (i) { return i.status === 'testing'; }).length;
       s.passedCount = items.filter(function (i) { return i.status === 'passed'; }).length;
-      s.totalBudget = items.reduce(function (a, i) { return a + (Number(i.testBudget) || 0); }, 0);
+      s.configuredBudgetCount = items.filter(function (i) { return hasOptNum(i.testBudget); }).length;
+      s.totalBudget = items.reduce(function (a, i) { return a + (hasOptNum(i.testBudget) ? Number(i.testBudget) : 0); }, 0);
+      s.previewImages = items.slice(0, 4).map(function (it) {
+        return {
+          productId: it.productId,
+          title: (it.product && it.product.title) || ('商品 #' + it.productId),
+          imageUrl: (it.product && it.product.productImageUrl) || ''
+        };
+      });
+      var chSeen = {};
+      var chArr = [];
       var cTot = 0;
       items.forEach(function (it) {
         itemCnt++;
@@ -207,7 +413,19 @@
         if (it.status === 'testing') testingCnt++;
         else if (it.status === 'passed') passedCnt++;
         else if (it.status === 'pending') pendingCnt++;
-        budgetSum += Number(it.testBudget) || 0;
+        if (hasOptNum(it.testBudget)) {
+          cfgBudgetCnt++;
+          budgetSum += Number(it.testBudget);
+        }
+        it.channels = itemChannels(it);
+        it.channel = it.channels[0] || 'meta_fb';
+        it.channels.forEach(function (c) { if (!chSeen[c]) { chSeen[c] = true; chArr.push(c); } });
+        it.hasConfiguredParams = Boolean(
+          hasOptNum(it.testBudget) || hasOptNum(it.dailyBudget) || hasOptNum(it.testDays) ||
+          it.bidStrategy || it.targetAudience || hasOptNum(it.targetCpa) ||
+          hasOptNum(it.targetRoas) || hasOptNum(it.targetCtr) || hasOptNum(it.stopLossSpend) ||
+          it.scaleRule || hasOptNum(it.creativeCountPlan)
+        );
         var list = crMap[it.productId] || [];
         it.creativeStats = {
           total: list.length,
@@ -218,6 +436,7 @@
         };
         cTot += list.length;
       });
+      s.channelsSummary = chArr;
       s.creativeTotal = cTot;
     });
     var crTotal = 0, crApp = 0, crAi = 0;
@@ -237,6 +456,7 @@
       pendingItemCount: pendingCnt,
       testingItemCount: testingCnt,
       passedItemCount: passedCnt,
+      configuredBudgetCount: cfgBudgetCnt,
       totalBudgetTwd: Math.round(budgetSum),
       creativeCount: crTotal,
       approvedCreativeCount: crApp,
@@ -248,13 +468,14 @@
   function applyServerPayload(res, preferSetId) {
     if (!res) return;
     if (res.summary) state.summary = res.summary;
+    if (res.meta && res.meta.channelSpecs) state.channelSpecs = res.meta.channelSpecs;
     if (Array.isArray(res.sets)) state.sets = res.sets;
+
     if (preferSetId && state.sets.some(function (s) { return s.id === preferSetId; })) {
       state.activeSetId = preferSetId;
-    } else if (!state.activeSetId || !state.sets.some(function (s) { return s.id === state.activeSetId; })) {
-      state.activeSetId = state.sets.length ? state.sets[0].id : '';
+    } else if (state.activeSetId && !state.sets.some(function (s) { return s.id === state.activeSetId; })) {
+      state.activeSetId = '';
     }
-    // Prune stale checks
     var validIds = {};
     state.sets.forEach(function (s) {
       (s.items || []).forEach(function (it) { validIds[it.id] = true; });
@@ -292,7 +513,26 @@
   }
 
   function getActiveSet() {
-    return state.sets.find(function (s) { return s.id === state.activeSetId; }) || state.sets[0] || null;
+    if (!state.activeSetId) return null;
+    return state.sets.find(function (s) { return s.id === state.activeSetId; }) || null;
+  }
+
+  function getFilteredSets() {
+    var kw = String(state.setFilter.kw || '').trim().toLowerCase();
+    var st = state.setFilter.status || 'all';
+    var src = state.setFilter.source || 'all';
+    return (state.sets || []).filter(function (s) {
+      if (st !== 'all' && s.status !== st) return false;
+      if (src !== 'all' && s.source !== src) return false;
+      if (kw) {
+        var itemHay = (s.items || []).map(function (it) {
+          return it.productId + ' ' + ((it.product && it.product.title) || '');
+        }).join(' ');
+        var hay = [s.code, s.name, s.note, s.aiSummary, STRATEGY_LABELS[s.strategy] || '', itemHay].join(' ').toLowerCase();
+        if (hay.indexOf(kw) < 0) return false;
+      }
+      return true;
+    });
   }
 
   function getAllItems() {
@@ -324,7 +564,8 @@
     var ch = state.filter.channel || 'all';
     return raw.filter(function (it) {
       if (st !== 'all' && it.status !== st) return false;
-      if (ch !== 'all' && it.channel !== ch) return false;
+      var chs = itemChannels(it);
+      if (ch !== 'all' && chs.indexOf(ch) < 0) return false;
       if (kw) {
         var hay = [
           it.productId,
@@ -332,6 +573,8 @@
           it.product && it.product.catText,
           it.selectionReason,
           it.targetAudience,
+          it.scaleRule,
+          chs.map(function (c) { return CHANNEL_LABELS[c] || c; }).join(' '),
           it._setCode,
           it._setName
         ].join(' ').toLowerCase();
@@ -339,6 +582,31 @@
       }
       return true;
     });
+  }
+
+  /* ---------- 渠道标准素材规范渲染（第二步配置 & 第三步创意库联动复用） ---------- */
+  function renderChannelSpecsHtml(chKeys, compact) {
+    var specs = getSpecsMap();
+    var keys = normalizeChannels(chKeys);
+    return '<div class="pt-spec-cards' + (compact ? ' is-compact' : '') + '">' +
+      keys.map(function (k) {
+        var sp = specs[k] || DEFAULT_CHANNEL_SPECS[k];
+        if (!sp) return '';
+        return '<div class="pt-spec-card">' +
+          '<div class="pt-spec-card-hd">' +
+            '<span class="tag tag-blue">' + esc(sp.label) + '</span>' +
+            '<span class="pg-m">' + esc(sp.placements || '') + '</span>' +
+          '</div>' +
+          '<div class="pt-spec-rows">' +
+            '<div><span>画幅比例：</span><b>' + esc((sp.aspectRatios || []).join(' / ')) + '</b></div>' +
+            '<div><span>文案规范：</span>' + esc((sp.copyRules && sp.copyRules.primarySummary) || '') + '；' + esc((sp.copyRules && sp.copyRules.headlineSummary) || '') + '</div>' +
+            '<div><span>视频/安全区：</span>' + esc(sp.videoRule || '') + '</div>' +
+            '<div><span>视觉与合规：</span>' + esc(sp.visualSpec || '') + '</div>' +
+            '<div><span>推荐 CTA：</span>' + (sp.ctaOptions || []).map(function (c) { return '<span class="tag tag-gray">' + esc(c) + '</span>'; }).join(' ') + '</div>' +
+          '</div>' +
+        '</div>';
+      }).join('') +
+    '</div>';
   }
 
   /* ---------- 顶栏渲染 ---------- */
@@ -350,7 +618,7 @@
       '<h1>商品测试</h1>' +
       '<span class="adm-top-sep"></span>' +
       '<div class="seg-group">' +
-        '<button type="button" class="seg-btn' + (state.viewTab !== 'all' ? ' on' : '') + '" data-act="pt-view-tab" data-v="sets">测试集 <span class="cnt tnum">' + fmtInt(setCnt) + '</span></button>' +
+        '<button type="button" class="seg-btn' + (state.viewTab !== 'all' ? ' on' : '') + '" data-act="pt-view-tab" data-v="sets">测试集列表 <span class="cnt tnum">' + fmtInt(setCnt) + '</span></button>' +
         '<button type="button" class="seg-btn' + (state.viewTab === 'all' ? ' on' : '') + '" data-act="pt-view-tab" data-v="all">全部待测商品 <span class="cnt tnum">' + fmtInt(itemCnt) + '</span></button>' +
       '</div>' +
     '</div>';
@@ -372,9 +640,10 @@
     var s = state.summary || {
       setCount: 0, testingSetCount: 0, draftSetCount: 0,
       itemCount: 0, pendingItemCount: 0, testingItemCount: 0, passedItemCount: 0,
-      totalBudgetTwd: 0, creativeCount: 0, approvedCreativeCount: 0, aiCreativeCount: 0
+      configuredBudgetCount: 0, totalBudgetTwd: 0,
+      creativeCount: 0, approvedCreativeCount: 0, aiCreativeCount: 0
     };
-    var avgBudget = s.itemCount > 0 ? Math.round(s.totalBudgetTwd / s.itemCount) : 0;
+    var cfgCnt = Number(s.configuredBudgetCount) || 0;
     return '<div class="kpi-strip">' +
       '<div class="kpi-cell">' +
         '<div class="k-lbl">测试集数量</div>' +
@@ -387,9 +656,9 @@
         '<div class="k-sub tnum">待测 ' + fmtInt(s.pendingItemCount) + ' · 测试中 ' + fmtInt(s.testingItemCount) + ' · 通过放量 ' + fmtInt(s.passedItemCount) + '</div>' +
       '</div>' +
       '<div class="kpi-cell">' +
-        '<div class="k-lbl">规划测试总预算</div>' +
-        '<div class="k-val tnum">NT$' + fmtInt(s.totalBudgetTwd) + '</div>' +
-        '<div class="k-sub tnum">均单品预算 NT$' + fmtInt(avgBudget) + ' · 默认值智能测算</div>' +
+        '<div class="k-lbl">已配置测试预算</div>' +
+        '<div class="k-val tnum">' + (cfgCnt > 0 ? ('NT$' + fmtInt(s.totalBudgetTwd)) : '选填待配') + '</div>' +
+        '<div class="k-sub tnum">' + (cfgCnt > 0 ? ('已配置 ' + fmtInt(cfgCnt) + ' 款 · 其余默认留空') : '渠道默认 Facebook · 参数与出价默认留空') + '</div>' +
       '</div>' +
       '<div class="kpi-cell">' +
         '<div class="k-lbl">商品创意库素材</div>' +
@@ -399,57 +668,381 @@
     '</div>';
   }
 
-  /* ---------- 测试集切换条 & 当前集详情条 ---------- */
-  function renderSetBar() {
-    if (state.viewTab === 'all' || !state.sets.length) return '';
-    var active = getActiveSet();
+  /* ---------- 视图一：后台「测试集列表」（支持实时查询，点击进入产品图平铺） ---------- */
+  function renderSetListView() {
+    var sets = getFilteredSets();
     var writable = canWrite();
+
+    var toolbar = '<div class="pg-toolbar pt-toolbar">' +
+      '<div class="pg-toolbar-l">' +
+        (ctx.renderSearchBox
+          ? ctx.renderSearchBox('pt_set_kw', state.setFilter.kw, '查询测试集名称 / 编号 / 备注 / 集内商品…')
+          : '<input class="inp" id="pt_set_kw" value="' + esc(state.setFilter.kw) + '" placeholder="查询测试集…">') +
+        '<select class="sel" data-pt-set-filter="status">' +
+          '<option value="all"' + (state.setFilter.status === 'all' ? ' selected' : '') + '>全部状态</option>' +
+          Object.keys(SET_STATUS_META).map(function (k) {
+            return '<option value="' + k + '"' + (state.setFilter.status === k ? ' selected' : '') + '>' + SET_STATUS_META[k].label + '</option>';
+          }).join('') +
+        '</select>' +
+        '<select class="sel" data-pt-set-filter="source">' +
+          '<option value="all"' + (state.setFilter.source === 'all' ? ' selected' : '') + '>全部建集方式</option>' +
+          '<option value="ai"' + (state.setFilter.source === 'ai' ? ' selected' : '') + '>AI 智能选品</option>' +
+          '<option value="manual"' + (state.setFilter.source === 'manual' ? ' selected' : '') + '>手动建集</option>' +
+          '<option value="hybrid"' + (state.setFilter.source === 'hybrid' ? ' selected' : '') + '>混合选品</option>' +
+        '</select>' +
+      '</div>' +
+      '<div class="pg-toolbar-r">' +
+        '<span class="pg-m tnum">共 ' + fmtInt(sets.length) + ' 个测试集 · 点击任意测试集平铺浏览内部商品</span>' +
+      '</div>' +
+    '</div>';
+
+    var body = sets.length
+      ? '<div class="pg-tbl-wrap"><table class="pg-tbl pt-set-list-tbl">' +
+          '<thead><tr>' +
+            '<th>测试集名称与摘要</th>' +
+            '<th style="width:196px">商品图预览</th>' +
+            '<th style="width:130px">投放渠道</th>' +
+            '<th style="width:118px">商品 / 创意</th>' +
+            '<th style="width:118px">测试预算</th>' +
+            '<th style="width:116px">状态</th>' +
+            '<th style="width:134px">更新时间</th>' +
+            '<th style="width:144px">操作</th>' +
+          '</tr></thead>' +
+          '<tbody>' +
+            sets.map(function (s) {
+              var srcMeta = SET_SOURCE_META[s.source] || SET_SOURCE_META.manual;
+              var stMeta = SET_STATUS_META[s.status] || SET_STATUS_META.draft;
+              var previews = Array.isArray(s.previewImages) && s.previewImages.length
+                ? s.previewImages
+                : (s.items || []).slice(0, 4).map(function (it) {
+                    return { productId: it.productId, title: (it.product && it.product.title) || '', imageUrl: (it.product && it.product.productImageUrl) || '' };
+                  });
+              var chList = Array.isArray(s.channelsSummary) && s.channelsSummary.length ? s.channelsSummary : ['meta_fb'];
+              var extraCnt = Math.max(0, (s.itemCount || 0) - previews.length);
+              return '<tr class="pt-set-row">' +
+                '<td>' +
+                  '<div class="pt-set-list-main pp-clickable" data-act="pt-select-set" data-id="' + esc(s.id) + '" title="点击进入该测试集（产品图平铺视图）">' +
+                    '<div class="pt-set-list-head">' +
+                      '<span class="dp-code tnum">' + esc(s.code) + '</span>' +
+                      '<span class="pt-set-list-name">' + esc(s.name) + '</span>' +
+                      '<span class="pt-mini-badge ' + srcMeta.cls + '">' + esc(srcMeta.label) + '</span>' +
+                      '<span class="tag tag-gray">' + esc(STRATEGY_LABELS[s.strategy] || '综合优选') + '</span>' +
+                    '</div>' +
+                    (s.aiSummary || s.note
+                      ? '<div class="pt-set-list-desc">' + esc(s.note || s.aiSummary) + '</div>'
+                      : '') +
+                  '</div>' +
+                '</td>' +
+                '<td>' +
+                  '<div class="pt-set-thumbs pp-clickable" data-act="pt-select-set" data-id="' + esc(s.id) + '" title="点击平铺查看集内商品">' +
+                    (previews.length
+                      ? previews.map(function (imgObj) {
+                          return '<img src="' + esc(imgObj.imageUrl || '../image/placeholder.png') + '" alt="' + esc(imgObj.title || '') + '">';
+                        }).join('') + (extraCnt > 0 ? '<span class="pt-set-thumb-more tnum">+' + extraCnt + '</span>' : '')
+                      : '<span class="pg-m">暂无商品</span>') +
+                  '</div>' +
+                '</td>' +
+                '<td><div class="pt-ch-tags">' +
+                  chList.slice(0, 3).map(function (c) {
+                    return '<span class="tag ' + (c === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[c] || c) + '</span>';
+                  }).join('') +
+                  (chList.length > 3 ? '<span class="tag tag-gray">+' + (chList.length - 3) + '</span>' : '') +
+                '</div></td>' +
+                '<td class="tnum">' +
+                  '<div><b>' + fmtInt(s.itemCount) + '</b> 款商品</div>' +
+                  '<div class="pg-m">创意 ' + fmtInt(s.creativeTotal || 0) + ' 条</div>' +
+                '</td>' +
+                '<td class="tnum">' +
+                  (s.configuredBudgetCount > 0 || s.totalBudget > 0
+                    ? '<div><b>NT$' + fmtInt(s.totalBudget) + '</b></div><div class="pg-m">已配 ' + fmtInt(s.configuredBudgetCount || 0) + ' 款</div>'
+                    : '<span class="pg-m">选填未配</span>') +
+                '</td>' +
+                '<td>' +
+                  (writable
+                    ? '<select class="sel pt-set-status-sel" data-pt-set-status="' + esc(s.id) + '">' +
+                        Object.keys(SET_STATUS_META).map(function (k) {
+                          return '<option value="' + k + '"' + (s.status === k ? ' selected' : '') + '>' + SET_STATUS_META[k].label + '</option>';
+                        }).join('') +
+                      '</select>'
+                    : '<span class="tag ' + stMeta.cls + '">' + esc(stMeta.label) + '</span>') +
+                '</td>' +
+                '<td class="tnum"><span class="pg-m">' + esc((s.updatedAt || s.createdAt || '').slice(0, 16)) + '</span></td>' +
+                '<td><div class="pg-ops">' +
+                  '<button type="button" class="btn btn-primary btn-xs" data-act="pt-select-set" data-id="' + esc(s.id) + '">' + ico('grid', 'sm') + ' 查看</button>' +
+                  (writable
+                    ? '<button type="button" class="btn btn-subtle btn-icon sm" data-act="pt-edit-set" data-id="' + esc(s.id) + '" title="编辑测试集">' + ico('edit', 'sm') + '</button>' +
+                      '<button type="button" class="btn btn-subtle is-danger btn-icon sm" data-act="pt-del-set" data-id="' + esc(s.id) + '" title="删除测试集">' + ico('trash', 'sm') + '</button>'
+                    : '') +
+                '</div></td>' +
+              '</tr>';
+            }).join('') +
+          '</tbody>' +
+        '</table></div>'
+      : '<div style="padding:36px 20px;text-align:center;color:var(--ink-3);font-size:13px">未查询到符合条件的测试集，请调整搜索关键词或筛选条件。</div>';
+
+    return '<div class="pg-card">' + toolbar + body + '</div>';
+  }
+
+  /* ---------- 视图二头部：特定测试集信息条 + 返回列表 + 快捷切换 ---------- */
+  function renderActiveSetHeader(active) {
+    if (!active) return '';
+    var writable = canWrite();
+    var stMeta = SET_STATUS_META[active.status] || SET_STATUS_META.draft;
     var pills = state.sets.map(function (s) {
-      var isOn = active && s.id === active.id;
-      var srcBadge = s.source === 'ai'
-        ? '<span class="pt-mini-badge is-ai">AI</span>'
-        : (s.source === 'hybrid' ? '<span class="pt-mini-badge is-hybrid">混合</span>' : '<span class="pt-mini-badge">手工</span>');
+      var isOn = s.id === active.id;
+      var srcMeta = SET_SOURCE_META[s.source] || SET_SOURCE_META.manual;
       return '<button type="button" class="pt-set-pill' + (isOn ? ' on' : '') + '" data-act="pt-select-set" data-id="' + esc(s.id) + '">' +
         '<span class="pt-set-code tnum">' + esc(s.code) + '</span>' +
         '<span class="pt-set-name">' + esc(s.name) + '</span>' +
-        srcBadge +
+        '<span class="pt-mini-badge ' + srcMeta.cls + '">' + esc(srcMeta.label.slice(0, 2)) + '</span>' +
         '<span class="pt-set-cnt tnum">' + fmtInt(s.itemCount) + '</span>' +
       '</button>';
     }).join('');
 
-    var stMeta = active ? (SET_STATUS_META[active.status] || SET_STATUS_META.draft) : SET_STATUS_META.draft;
-    var activeDetail = active
-      ? '<div class="pt-set-meta">' +
-          '<div class="pt-set-meta-l">' +
-            '<span class="dp-code">' + esc(active.code) + '</span>' +
-            '<strong class="pt-set-title">' + esc(active.name) + '</strong>' +
-            '<span class="tag ' + stMeta.cls + '">' + esc(stMeta.label) + '</span>' +
-            '<span class="tag tag-gray">' + esc(STRATEGY_LABELS[active.strategy] || '综合优选') + '</span>' +
-            '<span class="pg-m tnum">共 ' + fmtInt(active.itemCount) + ' 款 · 预算合计 NT$' + fmtInt(active.totalBudget) + ' · 创意 ' + fmtInt(active.creativeTotal) + ' 条</span>' +
-          '</div>' +
-          '<div class="pt-set-meta-r">' +
-            (writable
-              ? '<select class="sel pt-set-status-sel" data-pt-set-status="' + esc(active.id) + '" title="切换测试集状态">' +
-                  Object.keys(SET_STATUS_META).map(function (k) {
-                    return '<option value="' + k + '"' + (active.status === k ? ' selected' : '') + '>' + SET_STATUS_META[k].label + '</option>';
-                  }).join('') +
-                '</select>' +
-                '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-manual" data-v="append" data-id="' + esc(active.id) + '">' + ico('plus', 'sm') + ' 手动添加商品</button>' +
-                '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-ai" data-v="append" data-id="' + esc(active.id) + '">' + ico('sparkles', 'sm') + ' AI 补充选品</button>' +
-                '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-edit-set" data-id="' + esc(active.id) + '">' + ico('edit', 'sm') + ' 编辑</button>' +
-                '<button type="button" class="btn btn-subtle is-danger btn-icon sm" data-act="pt-del-set" data-id="' + esc(active.id) + '" title="删除此测试集">' + ico('trash', 'sm') + '</button>'
-              : '') +
-          '</div>' +
-          (active.aiSummary
-            ? '<div class="pt-set-summary">' + ico('sparkles', 'sm') + '<span>' + esc(active.aiSummary) + '</span></div>'
-            : '') +
-        '</div>'
-      : '';
-
     return '<div class="pg-card pt-sets-card">' +
-      '<div class="pt-set-pills">' + pills + '</div>' +
-      activeDetail +
+      '<div class="pt-set-nav-row">' +
+        '<button type="button" class="btn btn-ghost btn-xs pt-back-btn" data-act="pt-back-sets">' + ico('arrowLeft', 'sm') + ' 返回测试集列表</button>' +
+        '<div class="pt-set-pills">' + pills + '</div>' +
+      '</div>' +
+      '<div class="pt-set-meta">' +
+        '<div class="pt-set-meta-l">' +
+          '<span class="dp-code">' + esc(active.code) + '</span>' +
+          '<strong class="pt-set-title">' + esc(active.name) + '</strong>' +
+          '<span class="tag ' + stMeta.cls + '">' + esc(stMeta.label) + '</span>' +
+          '<span class="tag tag-gray">' + esc(STRATEGY_LABELS[active.strategy] || '综合优选') + '</span>' +
+          '<span class="pg-m tnum">共 ' + fmtInt(active.itemCount) + ' 款' +
+            (active.totalBudget > 0 ? (' · 已配预算 NT$' + fmtInt(active.totalBudget)) : ' · 参数选填未配') +
+            ' · 创意 ' + fmtInt(active.creativeTotal || 0) + ' 条</span>' +
+        '</div>' +
+        '<div class="pt-set-meta-r">' +
+          (writable
+            ? '<select class="sel pt-set-status-sel" data-pt-set-status="' + esc(active.id) + '" title="切换测试集状态">' +
+                Object.keys(SET_STATUS_META).map(function (k) {
+                  return '<option value="' + k + '"' + (active.status === k ? ' selected' : '') + '>' + SET_STATUS_META[k].label + '</option>';
+                }).join('') +
+              '</select>' +
+              '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-manual" data-v="append" data-id="' + esc(active.id) + '">' + ico('plus', 'sm') + ' 手动添加商品</button>' +
+              '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-ai" data-v="append" data-id="' + esc(active.id) + '">' + ico('sparkles', 'sm') + ' AI 补充选品</button>' +
+              '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-edit-set" data-id="' + esc(active.id) + '">' + ico('edit', 'sm') + ' 编辑</button>' +
+              '<button type="button" class="btn btn-subtle is-danger btn-icon sm" data-act="pt-del-set" data-id="' + esc(active.id) + '" title="删除此测试集">' + ico('trash', 'sm') + '</button>'
+            : '') +
+        '</div>' +
+        (active.aiSummary || active.note
+          ? '<div class="pt-set-summary">' + ico('sparkles', 'sm') + '<span>' + esc(active.note || active.aiSummary) + '</span></div>'
+          : '') +
+      '</div>' +
     '</div>';
+  }
+
+  /* ---------- 单品测试参数摘要片段（兼容全留空 / 部分填写） ---------- */
+  function renderItemParamBadges(it) {
+    var cur = it.budgetCurrency || 'TWD';
+    var lines = [];
+    var budgetParts = [];
+    if (hasOptNum(it.testBudget)) budgetParts.push('预算 <b>' + esc(fmtCurrency(it.testBudget, cur)) + '</b>');
+    if (hasOptNum(it.dailyBudget)) budgetParts.push('日均 <b>' + esc(fmtCurrency(it.dailyBudget, cur)) + '</b>');
+    if (hasOptNum(it.testDays)) budgetParts.push('<b>' + fmtInt(it.testDays) + '天</b>');
+    if (budgetParts.length) lines.push('<div class="pt-tile-param-row tnum">' + budgetParts.join(' · ') + '</div>');
+
+    if (it.bidStrategy && BID_LABELS[it.bidStrategy]) {
+      lines.push('<div class="pt-tile-param-row"><span>出价：</span><b>' + esc(BID_LABELS[it.bidStrategy]) + '</b></div>');
+    }
+
+    var goalParts = [];
+    if (hasOptNum(it.targetCpa)) goalParts.push('CPA ≤ <b>' + esc(fmtCurrency(it.targetCpa, cur)) + '</b>');
+    if (hasOptNum(it.targetRoas)) goalParts.push('ROAS ≥ <b>' + Number(it.targetRoas).toFixed(1) + '</b>');
+    if (hasOptNum(it.targetCtr)) goalParts.push('CTR ≥ <b>' + Number(it.targetCtr).toFixed(1) + '%</b>');
+    if (hasOptNum(it.stopLossSpend)) goalParts.push('止损 <b class="is-warn">' + esc(fmtCurrency(it.stopLossSpend, cur)) + '</b>');
+    if (goalParts.length) lines.push('<div class="pt-tile-param-row tnum">' + goalParts.join(' · ') + '</div>');
+
+    if (it.targetAudience) {
+      lines.push('<div class="pt-tile-param-row pt-ellipsis" title="' + esc(it.targetAudience) + '"><span>受众：</span>' + esc(it.targetAudience) + '</div>');
+    }
+    if (it.scaleRule) {
+      lines.push('<div class="pt-tile-param-row pt-ellipsis" title="' + esc(it.scaleRule) + '"><span>放量：</span>' + esc(it.scaleRule) + '</div>');
+    }
+
+    if (!lines.length) {
+      return '<div class="pt-tile-param-empty">测试参数与出价：默认留空（选填，点击配置）</div>';
+    }
+    return lines.join('');
+  }
+
+  /* ---------- 视图二主体：商品「产品图平铺」网格（默认） ---------- */
+  function renderItemsTileGrid(items, writable) {
+    return '<div class="pt-tile-grid">' +
+      items.map(function (it) {
+        var p = it.product || {};
+        var isSel = !!state.checked[it.id];
+        var cStat = it.creativeStats || { total: 0, approved: 0, winner: 0 };
+        var chs = itemChannels(it);
+        var srcTag = it.selectionSource === 'ai'
+          ? '<span class="pt-tile-src is-ai tnum">AI ' + (it.priorityScore || 75) + '</span>'
+          : '<span class="pt-tile-src">手动</span>';
+        return '<div class="pt-tile-card' + (isSel ? ' is-selected' : '') + (it.status === 'eliminated' ? ' is-off' : '') + '">' +
+          '<div class="pt-tile-media">' +
+            '<div class="pt-tile-img-wrap pp-clickable" data-act="preview-product" data-pid="' + it.productId + '" title="点击查看商品详情">' +
+              '<img src="' + esc(p.productImageUrl || '../image/placeholder.png') + '" alt="' + esc(p.title || '') + '" loading="lazy">' +
+            '</div>' +
+            '<label class="pt-tile-chk" title="勾选此商品"><input type="checkbox"' + (isSel ? ' checked' : '') + ' data-pt-chk="' + esc(it.id) + '"></label>' +
+            '<div class="pt-tile-media-tr">' +
+              srcTag +
+              '<button type="button" class="pt-tile-eye" data-act="preview-product" data-pid="' + it.productId + '" title="查看商品详情">' + ico('eye', 'sm') + '</button>' +
+            '</div>' +
+            '<div class="pt-tile-media-bl tnum">' +
+              (p.sellPrice ? '<b>NT$' + fmtInt(p.sellPrice) + '</b>' : '') +
+              (p.grossMarginPct ? '<span>毛利 ' + p.grossMarginPct + '%</span>' : '') +
+              '<span>库存 ' + fmtInt(p.totalStock || 0) + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="pt-tile-body">' +
+            '<div class="pt-tile-title-wrap pp-clickable" data-act="preview-product" data-pid="' + it.productId + '" title="点击查看商品详情">' +
+              '<div class="pt-prod-title">' + esc(p.title || ('商品 #' + it.productId)) + '</div>' +
+              '<div class="pt-tile-sub tnum">' +
+                '<span>#' + it.productId + '</span>' +
+                (p.catText ? '<span>·</span><span class="pt-ellipsis">' + esc(p.catText) + '</span>' : '') +
+                (state.viewTab === 'all' && it._setCode ? '<span class="tag tag-gray">' + esc(it._setCode) + '</span>' : '') +
+              '</div>' +
+            '</div>' +
+            '<div class="pt-ch-tags">' +
+              chs.map(function (c) {
+                return '<span class="tag ' + (c === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[c] || c) + '</span>';
+              }).join('') +
+              (it.selectionReason ? '<span class="pt-tile-reason" title="' + esc(it.selectionReason) + '">' + esc(it.selectionReason) + '</span>' : '') +
+            '</div>' +
+            '<div class="pt-tile-params pp-clickable" data-act="pt-open-config" data-id="' + esc(it.id) + '" title="点击配置渠道、出价与测试参数">' +
+              renderItemParamBadges(it) +
+            '</div>' +
+            '<div class="pt-tile-foot">' +
+              '<div class="pt-tile-foot-top">' +
+                '<button type="button" class="btn btn-subtle btn-xs" style="flex:1" data-act="pt-open-config" data-id="' + esc(it.id) + '">' + ico('sliders', 'sm') + ' 测试参数</button>' +
+                '<button type="button" class="pt-cr-btn' + (cStat.total > 0 ? ' has-data' : '') + '" style="flex:1;justify-content:center" data-act="pt-open-creatives" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '">' +
+                  ico('sparkles', 'sm') +
+                  (cStat.total > 0 ? ('<span class="tnum"><b>' + cStat.total + '</b> 条创意</span>') : '<span>生成创意</span>') +
+                '</button>' +
+              '</div>' +
+              '<div class="pt-tile-foot-bot">' +
+                (writable
+                  ? '<select class="sel pt-row-status" style="flex:1" data-pt-item-status="' + esc(it.id) + '">' +
+                      Object.keys(ITEM_STATUS_META).map(function (k) {
+                        return '<option value="' + k + '"' + (it.status === k ? ' selected' : '') + '>' + ITEM_STATUS_META[k].label + '</option>';
+                      }).join('') +
+                    '</select>' +
+                    '<button type="button" class="btn btn-subtle is-danger btn-icon sm" data-act="pt-del-item" data-id="' + esc(it.id) + '" title="从测试集移除">' + ico('trash', 'sm') + '</button>'
+                  : '<span class="tag ' + ((ITEM_STATUS_META[it.status] || ITEM_STATUS_META.pending).cls) + '">' + esc((ITEM_STATUS_META[it.status] || ITEM_STATUS_META.pending).label) + '</span>') +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      }).join('') +
+    '</div>';
+  }
+
+  /* ---------- 视图二可选：紧凑表格视图 ---------- */
+  function renderItemsTable(items, allChecked, writable) {
+    return '<div class="pg-tbl-wrap"><table class="pg-tbl pt-tbl">' +
+      '<thead><tr>' +
+        '<th style="width:30px"><input type="checkbox"' + (allChecked ? ' checked' : '') + ' data-pt-chk-all="1" aria-label="全选"></th>' +
+        '<th>待测商品与选品依据</th>' +
+        '<th>渠道 / 预算与周期</th>' +
+        '<th>出价 / 目标指标与止损</th>' +
+        '<th style="width:106px">测试创意库</th>' +
+        '<th style="width:98px">测试状态</th>' +
+        '<th style="width:128px">操作</th>' +
+      '</tr></thead>' +
+      '<tbody>' +
+        items.map(function (it) {
+          var p = it.product || {};
+          var isSel = !!state.checked[it.id];
+          var cStat = it.creativeStats || { total: 0, approved: 0, winner: 0 };
+          var cur = it.budgetCurrency || 'TWD';
+          var chs = itemChannels(it);
+          var srcTag = it.selectionSource === 'ai'
+            ? '<span class="tag tag-purple tnum">AI · ' + (it.priorityScore || 75) + '分</span>'
+            : '<span class="tag tag-gray">手动选入</span>';
+          var hasBudgetInfo = hasOptNum(it.testBudget) || hasOptNum(it.dailyBudget) || hasOptNum(it.testDays);
+          var metricParts = [];
+          if (hasOptNum(it.targetCpa)) metricParts.push('<span>CPA</span><b>≤ ' + esc(fmtCurrency(it.targetCpa, cur)) + '</b>');
+          if (hasOptNum(it.targetRoas)) metricParts.push('<span>ROAS</span><b>≥ ' + Number(it.targetRoas).toFixed(1) + '</b>');
+          var metricParts2 = [];
+          if (hasOptNum(it.targetCtr)) metricParts2.push('<span>CTR</span><b>≥ ' + Number(it.targetCtr).toFixed(1) + '%</b>');
+          if (hasOptNum(it.stopLossSpend)) metricParts2.push('<span>止损</span><b class="is-warn">' + esc(fmtCurrency(it.stopLossSpend, cur)) + '</b>');
+
+          return '<tr class="' + (isSel ? 'is-selected' : '') + (it.status === 'eliminated' ? ' is-off' : '') + '">' +
+            '<td><input type="checkbox"' + (isSel ? ' checked' : '') + ' data-pt-chk="' + esc(it.id) + '"></td>' +
+            '<td><div class="pt-prod-cell pp-clickable" data-act="preview-product" data-pid="' + it.productId + '" title="点击预览商品详情">' +
+              '<img class="pt-prod-img" src="' + esc(p.productImageUrl || '../image/placeholder.png') + '" alt="">' +
+              '<div class="pt-prod-info">' +
+                '<div class="pt-prod-head">' +
+                  '<span class="pt-prod-title" title="' + esc(p.title || '') + '">' + esc(p.title || ('商品 #' + it.productId)) + '</span>' +
+                '</div>' +
+                '<div class="pt-prod-sub tnum">' +
+                  '<span>#' + it.productId + '</span>' +
+                  (p.catText ? '<span>·</span><span>' + esc(p.catText) + '</span>' : '') +
+                  (p.sellPrice ? '<span>·</span><b>NT$' + fmtInt(p.sellPrice) + '</b>' : '') +
+                  (p.grossMarginPct ? '<span>毛利' + p.grossMarginPct + '%</span>' : '') +
+                  '<span>库存' + fmtInt(p.totalStock) + '</span>' +
+                '</div>' +
+                '<div class="pt-prod-tags">' +
+                  srcTag +
+                  (state.viewTab === 'all' && it._setCode ? '<span class="tag tag-gray">' + esc(it._setCode) + '</span>' : '') +
+                  (it.selectionReason ? '<span class="pt-reason" title="' + esc(it.selectionReason) + '">' + esc(it.selectionReason) + '</span>' : '') +
+                '</div>' +
+              '</div>' +
+            '</div></td>' +
+            '<td class="tnum">' +
+              '<div class="pt-budget-cell pp-clickable" data-act="pt-open-config" data-id="' + esc(it.id) + '" title="点击配置渠道、预算、周期与出价">' +
+                '<div class="pt-ch-tags">' +
+                  chs.map(function (c) { return '<span class="tag ' + (c === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[c] || c) + '</span>'; }).join('') +
+                '</div>' +
+                (hasBudgetInfo
+                  ? '<div class="pt-budget-main">' +
+                      (hasOptNum(it.testBudget) ? '<b>' + esc(fmtCurrency(it.testBudget, cur)) + '</b>' : '') +
+                      (hasOptNum(it.testDays) ? '<span class="pt-days-chip">' + fmtInt(it.testDays) + '天</span>' : '') +
+                    '</div>' +
+                    (hasOptNum(it.dailyBudget) ? '<div class="pt-budget-sub">日均 ' + esc(fmtCurrency(it.dailyBudget, cur)) + '</div>' : '')
+                  : '<div class="pg-m">预算/周期：留空（选填）</div>') +
+              '</div>' +
+            '</td>' +
+            '<td class="tnum">' +
+              '<div class="pt-metrics-col">' +
+                (it.bidStrategy && BID_LABELS[it.bidStrategy] ? '<div class="pt-metric-line"><span>出价</span><b>' + esc(BID_LABELS[it.bidStrategy]) + '</b></div>' : '') +
+                (metricParts.length ? '<div class="pt-metric-line">' + metricParts.join('<span class="pt-sep">·</span>') + '</div>' : '') +
+                (metricParts2.length ? '<div class="pt-metric-line">' + metricParts2.join('<span class="pt-sep">·</span>') + '</div>' : '') +
+                (it.targetAudience ? '<div class="pt-aud-line" title="' + esc(it.targetAudience) + '">' + esc(it.targetAudience) + '</div>' : '') +
+                (!it.bidStrategy && !metricParts.length && !metricParts2.length && !it.targetAudience
+                  ? '<div class="pg-m">出价与目标：默认留空（选填）</div>'
+                  : '') +
+              '</div>' +
+            '</td>' +
+            '<td>' +
+              '<button type="button" class="pt-cr-btn' + (cStat.total > 0 ? ' has-data' : '') + '" data-act="pt-open-creatives" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '" title="' + (cStat.total > 0 ? ('已生成 ' + cStat.total + ' 条创意，采纳 ' + (cStat.approved || 0) + ' 条，点击管理或继续 AI 生成') : '打开该商品测试创意库，手动触发 AI 生成创意') + '">' +
+                ico('sparkles', 'sm') +
+                (cStat.total > 0
+                  ? '<span class="tnum"><b>' + cStat.total + '</b> 条创意</span>'
+                  : '<span>0 条 · 去生成</span>') +
+              '</button>' +
+            '</td>' +
+            '<td>' +
+              (writable
+                ? '<select class="sel pt-row-status" data-pt-item-status="' + esc(it.id) + '">' +
+                    Object.keys(ITEM_STATUS_META).map(function (k) {
+                      return '<option value="' + k + '"' + (it.status === k ? ' selected' : '') + '>' + ITEM_STATUS_META[k].label + '</option>';
+                    }).join('') +
+                  '</select>'
+                : '<span class="tag ' + ((ITEM_STATUS_META[it.status] || ITEM_STATUS_META.pending).cls) + '">' + esc((ITEM_STATUS_META[it.status] || ITEM_STATUS_META.pending).label) + '</span>') +
+            '</td>' +
+            '<td><div class="pg-ops">' +
+              '<button type="button" class="btn btn-subtle btn-icon sm" data-act="preview-product" data-pid="' + it.productId + '" title="预览详情">' + ico('eye', 'sm') + '</button>' +
+              '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-config" data-id="' + esc(it.id) + '" title="编辑渠道、出价与测试参数">' + ico('sliders', 'sm') + ' 设置</button>' +
+              (writable
+                ? '<button type="button" class="btn btn-subtle is-danger btn-icon sm" data-act="pt-del-item" data-id="' + esc(it.id) + '" title="从测试集移除">' + ico('trash', 'sm') + '</button>'
+                : '') +
+            '</div></td>' +
+          '</tr>';
+        }).join('') +
+      '</tbody>' +
+    '</table></div>';
   }
 
   /* ---------- 主工作区渲染 ---------- */
@@ -466,15 +1059,15 @@
     }
 
     if (!state.sets.length) {
-      var writable = canWrite();
+      var writableEmpty = canWrite();
       return '<div class="stack">' +
         errHtml +
         renderKpis() +
         '<div class="pg-card pt-empty-hero">' +
           '<div class="pt-empty-ico">' + ico('flask', 'lg') + '</div>' +
           '<h3>还没有商品测试集</h3>' +
-          '<p>可由 AI 直接从商品库智能挑选高潜商品建立测试集，或手动挑选具体商品加入；每款商品将自动给出智能默认的测试金额、周期、目标 CPA / ROAS 与止损线（均可随时修改），并拥有专属的 AI 测试创意库。</p>' +
-          (writable
+          '<p>可由 AI 按策略、数量、类目与关键词智能选品建立测试集，或手动勾选商品建集；商品默认勾选 Facebook 渠道（其余测试参数与出价默认留空选填），并联动所选渠道标准素材规范驱动第三步 AI 创意库生成。</p>' +
+          (writableEmpty
             ? '<div class="pt-empty-acts">' +
                 '<button type="button" class="btn btn-primary btn-sm" data-act="pt-open-ai" data-v="new">' + ico('sparkles', 'sm') + ' AI 智能选品建测试集</button>' +
                 '<button type="button" class="btn btn-ghost btn-sm" data-act="pt-open-manual" data-v="new">' + ico('plus', 'sm') + ' 手动选择商品建测试集</button>' +
@@ -484,6 +1077,22 @@
       '</div>';
     }
 
+    // 视图一：测试集列表（默认入口，点击特定测试集进入产品图平铺）
+    if (state.viewTab === 'sets' && !state.activeSetId) {
+      return '<div class="stack">' +
+        errHtml +
+        renderKpis() +
+        renderSetListView() +
+      '</div>';
+    }
+
+    // 视图二：特定测试集内部商品（默认产品图平铺）或「全部待测商品」
+    var activeSet = state.viewTab === 'sets' ? getActiveSet() : null;
+    if (state.viewTab === 'sets' && !activeSet) {
+      state.activeSetId = '';
+      return '<div class="stack">' + errHtml + renderKpis() + renderSetListView() + '</div>';
+    }
+
     var items = getVisibleItems();
     var checkedIds = Object.keys(state.checked).filter(function (id) { return state.checked[id]; });
     var allChecked = items.length > 0 && items.every(function (it) { return !!state.checked[it.id]; });
@@ -491,8 +1100,9 @@
 
     var filterBar = '<div class="pg-toolbar pt-toolbar">' +
       '<div class="pg-toolbar-l">' +
+        '<label class="pt-chk-line" style="margin-right:2px"><input type="checkbox"' + (allChecked ? ' checked' : '') + ' data-pt-chk-all="1"><span>全选</span></label>' +
         (ctx.renderSearchBox
-          ? ctx.renderSearchBox('pt_kw', state.filter.kw, '搜索商品标题 / ID / 选品理由 / 受众…')
+          ? ctx.renderSearchBox('pt_kw', state.filter.kw, '搜索商品标题 / ID / 渠道 / 受众…')
           : '<input class="inp" id="pt_kw" value="' + esc(state.filter.kw) + '" placeholder="搜索商品…">') +
         '<select class="sel" data-pt-filter="status">' +
           '<option value="all"' + (state.filter.status === 'all' ? ' selected' : '') + '>全部状态</option>' +
@@ -502,13 +1112,17 @@
         '</select>' +
         '<select class="sel" data-pt-filter="channel">' +
           '<option value="all"' + (state.filter.channel === 'all' ? ' selected' : '') + '>全部渠道</option>' +
-          Object.keys(CHANNEL_LABELS).map(function (k) {
+          CHANNEL_KEYS.map(function (k) {
             return '<option value="' + k + '"' + (state.filter.channel === k ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + '</option>';
           }).join('') +
         '</select>' +
       '</div>' +
       '<div class="pg-toolbar-r">' +
         '<span class="pg-m tnum">当前显示 ' + fmtInt(items.length) + ' 款</span>' +
+        '<div class="seg-group">' +
+          '<button type="button" class="seg-btn' + (state.displayMode !== 'table' ? ' on' : '') + '" data-act="pt-display-mode" data-v="grid" title="产品图平铺">' + ico('grid', 'sm') + ' 平铺</button>' +
+          '<button type="button" class="seg-btn' + (state.displayMode === 'table' ? ' on' : '') + '" data-act="pt-display-mode" data-v="table" title="紧凑列表">' + ico('list', 'sm') + ' 列表</button>' +
+        '</div>' +
       '</div>' +
     '</div>';
 
@@ -518,114 +1132,24 @@
           '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-status" data-v="testing">设为测试中</button>' +
           '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-status" data-v="passed">标记通过放量</button>' +
           '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-status" data-v="paused">批量暂停</button>' +
-          '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-bulk-config">' + ico('sliders', 'sm') + ' 批量调预算/周期</button>' +
-          '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-reset-smart">' + ico('rotateCcw', 'sm') + ' 恢复智能默认</button>' +
+          '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-bulk-config">' + ico('sliders', 'sm') + ' 批量配置渠道/参数</button>' +
+          '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-bulk-clear-params">' + ico('rotateCcw', 'sm') + ' 清空选填参数</button>' +
           '<button type="button" class="btn btn-subtle is-danger btn-xs" data-act="pt-bulk-del">' + ico('trash', 'sm') + ' 批量移除</button>' +
         '</div>'
       : '';
 
-    var tableBody = items.length
-      ? '<div class="pg-tbl-wrap"><table class="pg-tbl pt-tbl">' +
-          '<thead><tr>' +
-            '<th style="width:30px"><input type="checkbox"' + (allChecked ? ' checked' : '') + ' data-pt-chk-all="1" aria-label="全选"></th>' +
-            '<th>待测商品与选品依据</th>' +
-            '<th>测试预算与周期</th>' +
-            '<th>智能推荐指标与止损</th>' +
-            '<th style="width:106px">测试创意库</th>' +
-            '<th style="width:98px">测试状态</th>' +
-            '<th style="width:128px">操作</th>' +
-          '</tr></thead>' +
-          '<tbody>' +
-            items.map(function (it) {
-              var p = it.product || {};
-              var isSel = !!state.checked[it.id];
-              var cStat = it.creativeStats || { total: 0, approved: 0, winner: 0 };
-              var cur = it.budgetCurrency || 'TWD';
-              var srcTag = it.selectionSource === 'ai'
-                ? '<span class="tag tag-purple tnum">AI · ' + (it.priorityScore || 75) + '分</span>'
-                : '<span class="tag tag-gray">手动选入</span>';
-              return '<tr class="' + (isSel ? 'is-selected' : '') + (it.status === 'eliminated' ? ' is-off' : '') + '">' +
-                '<td><input type="checkbox"' + (isSel ? ' checked' : '') + ' data-pt-chk="' + esc(it.id) + '"></td>' +
-                '<td><div class="pt-prod-cell pp-clickable" data-act="preview-product" data-pid="' + it.productId + '" title="点击预览商品详情">' +
-                  '<img class="pt-prod-img" src="' + esc(p.productImageUrl || '../image/placeholder.png') + '" alt="">' +
-                  '<div class="pt-prod-info">' +
-                    '<div class="pt-prod-head">' +
-                      '<span class="pt-prod-title" title="' + esc(p.title || '') + '">' + esc(p.title || ('商品 #' + it.productId)) + '</span>' +
-                    '</div>' +
-                    '<div class="pt-prod-sub tnum">' +
-                      '<span>#' + it.productId + '</span>' +
-                      (p.catText ? '<span>·</span><span>' + esc(p.catText) + '</span>' : '') +
-                      (p.sellPrice ? '<span>·</span><b>NT$' + fmtInt(p.sellPrice) + '</b>' : '') +
-                      (p.grossMarginPct ? '<span>毛利' + p.grossMarginPct + '%</span>' : '') +
-                      '<span>库存' + fmtInt(p.totalStock) + '</span>' +
-                    '</div>' +
-                    '<div class="pt-prod-tags">' +
-                      srcTag +
-                      (state.viewTab === 'all' && it._setCode ? '<span class="tag tag-gray">' + esc(it._setCode) + '</span>' : '') +
-                      (it.selectionReason ? '<span class="pt-reason" title="' + esc(it.selectionReason) + '">' + esc(it.selectionReason) + '</span>' : '') +
-                    '</div>' +
-                  '</div>' +
-                '</div></td>' +
-                '<td class="tnum">' +
-                  '<div class="pt-budget-cell pp-clickable" data-act="pt-open-config" data-id="' + esc(it.id) + '" title="点击修改测试预算、周期与智能参数">' +
-                    '<div class="pt-budget-main">' +
-                      '<b>' + esc(fmtCurrency(it.testBudget, cur)) + '</b>' +
-                      '<span class="pt-days-chip">' + fmtInt(it.testDays) + '天</span>' +
-                    '</div>' +
-                    '<div class="pt-budget-sub">日均 ' + esc(fmtCurrency(it.dailyBudget, cur)) + ' · ' + esc(CHANNEL_LABELS[it.channel] || it.channel) + '</div>' +
-                    '<div class="pt-budget-flag">' +
-                      (it.isCustomized
-                        ? '<span class="tag tag-purple">已自定义</span>'
-                        : '<span class="tag tag-ok">智能默认</span>') +
-                      '<span class="pg-m">建议' + (it.creativeCountPlan || 3) + '组</span>' +
-                    '</div>' +
-                  '</div>' +
-                '</td>' +
-                '<td class="tnum">' +
-                  '<div class="pt-metrics-col">' +
-                    '<div class="pt-metric-line"><span>CPA</span><b>≤ ' + esc(fmtCurrency(it.targetCpa, cur)) + '</b><span class="pt-sep">·</span><span>ROAS</span><b>≥ ' + Number(it.targetRoas || 2.5).toFixed(1) + '</b></div>' +
-                    '<div class="pt-metric-line"><span>CTR</span><b>≥ ' + Number(it.targetCtr || 1.8).toFixed(1) + '%</b><span class="pt-sep">·</span><span>止损</span><b class="is-warn">' + esc(fmtCurrency(it.stopLossSpend, cur)) + '</b></div>' +
-                    (it.targetAudience ? '<div class="pt-aud-line" title="' + esc(it.targetAudience) + '">' + esc(it.targetAudience) + '</div>' : '') +
-                  '</div>' +
-                '</td>' +
-                '<td>' +
-                  '<button type="button" class="pt-cr-btn' + (cStat.total > 0 ? ' has-data' : '') + '" data-act="pt-open-creatives" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '" title="' + (cStat.total > 0 ? ('已生成 ' + cStat.total + ' 条创意，采纳 ' + (cStat.approved || 0) + ' 条，点击管理或继续 AI 生成') : '打开该商品测试创意库，手动触发 AI 生成创意') + '">' +
-                    ico('sparkles', 'sm') +
-                    (cStat.total > 0
-                      ? '<span class="tnum"><b>' + cStat.total + '</b> 条创意</span>'
-                      : '<span>0 条 · 去生成</span>') +
-                  '</button>' +
-                '</td>' +
-                '<td>' +
-                  (writable
-                    ? '<select class="sel pt-row-status" data-pt-item-status="' + esc(it.id) + '">' +
-                        Object.keys(ITEM_STATUS_META).map(function (k) {
-                          return '<option value="' + k + '"' + (it.status === k ? ' selected' : '') + '>' + ITEM_STATUS_META[k].label + '</option>';
-                        }).join('') +
-                      '</select>'
-                    : '<span class="tag ' + ((ITEM_STATUS_META[it.status] || ITEM_STATUS_META.pending).cls) + '">' + esc((ITEM_STATUS_META[it.status] || ITEM_STATUS_META.pending).label) + '</span>') +
-                '</td>' +
-                '<td><div class="pg-ops">' +
-                  '<button type="button" class="btn btn-subtle btn-icon sm" data-act="preview-product" data-pid="' + it.productId + '" title="预览详情">' + ico('eye', 'sm') + '</button>' +
-                  '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-config" data-id="' + esc(it.id) + '" title="编辑测试预算、周期与智能推荐参数">' + ico('sliders', 'sm') + ' 设置</button>' +
-                  (writable
-                    ? '<button type="button" class="btn btn-subtle is-danger btn-icon sm" data-act="pt-del-item" data-id="' + esc(it.id) + '" title="从测试集移除">' + ico('trash', 'sm') + '</button>'
-                    : '') +
-                '</div></td>' +
-              '</tr>';
-            }).join('') +
-          '</tbody>' +
-        '</table></div>'
+    var itemsBody = items.length
+      ? (state.displayMode === 'table' ? renderItemsTable(items, allChecked, writable) : renderItemsTileGrid(items, writable))
       : '<div style="padding:36px 20px;text-align:center;color:var(--ink-3);font-size:13px">当前条件下暂无待测商品，可点击上方「手动添加商品」或「AI 补充选品」。</div>';
 
     return '<div class="stack">' +
       errHtml +
       renderKpis() +
-      renderSetBar() +
+      (activeSet ? renderActiveSetHeader(activeSet) : '') +
       '<div class="pg-card">' +
         filterBar +
         bulkBar +
-        tableBody +
+        itemsBody +
       '</div>' +
     '</div>';
   }
@@ -638,7 +1162,7 @@
     var html = '<div class="modal-hd">' +
       '<div>' +
         '<h3>' + (isAppend ? ('AI 补充选品 · ' + esc(targetSet ? targetSet.name : '')) : 'AI 智能选品建立测试集') + '</h3>' +
-        '<p class="pg-m" style="margin-top:2px">从商品库综合毛利、库存、季节与客单带筛选待测商品，并自动生成智能默认测试金额、周期、受众与止损线</p>' +
+        '<p class="pg-m" style="margin-top:2px">按策略、数量、类目与关键词从商品库筛选待测商品；默认勾选 Facebook 渠道，测试参数与出价默认留空（选填）</p>' +
       '</div>' +
       '<button type="button" class="btn btn-subtle btn-icon sm" data-act="close-modal">' + ico('x', 'sm') + '</button>' +
     '</div>' +
@@ -653,30 +1177,25 @@
               return '<option value="' + k + '">' + esc(STRATEGY_LABELS[k]) + '</option>';
             }).join('') +
           '</select><div class="pg-m" id="pt_ai_strategy_desc" style="margin-top:4px">' + esc(STRATEGY_DESCS.balanced) + '</div></div>' +
-          '<div class="f-row"><label>智能预算档位（影响默认金额与周期）</label><select class="sel" id="pt_ai_profile">' +
-            Object.keys(BUDGET_PROFILES).map(function (k) {
-              return '<option value="' + k + '"' + (k === 'balanced' ? ' selected' : '') + '>' + esc(BUDGET_PROFILES[k]) + '</option>';
-            }).join('') +
-          '</select></div>' +
-        '</div>' +
-        '<div class="form-grid-2">' +
           '<div class="f-row"><label>选品数量（款）</label><select class="sel" id="pt_ai_count">' +
             [3, 5, 8, 10, 15, 20].map(function (n) {
               return '<option value="' + n + '"' + (n === 8 ? ' selected' : '') + '>' + n + ' 款商品</option>';
             }).join('') +
           '</select></div>' +
+        '</div>' +
+        '<div class="form-grid-2">' +
           '<div class="f-row"><label>限定商品类目（可选）</label><select class="sel" id="pt_ai_cat">' +
             '<option value="all">全部商品库类目</option>' +
             cats.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('') +
           '</select></div>' +
+          '<div class="f-row"><label>关键词筛选（可选）</label><input class="inp" id="pt_ai_kw" placeholder="例如：针织、连衣裙、防晒、小白鞋…"></div>' +
         '</div>' +
-        '<div class="f-row"><label>关键词偏好（可选）</label><input class="inp" id="pt_ai_kw" placeholder="例如：针织、连衣裙、防晒、小白鞋…"></div>' +
         '<div class="f-row"><label>给 AI 的补充选品要求（可选）</label><textarea class="inp" id="pt_ai_inst" rows="2" placeholder="例如：优先适合 25-35 岁通勤女装、单价在 NT$500~1200 之间且视觉卖点直观的款式"></textarea></div>' +
         '<label class="pt-chk-line"><input type="checkbox" id="pt_ai_excl" checked><span>优先排除已在测试队列或已测款通过的商品</span></label>' +
       '</div>' +
     '</div>' +
     '<div class="modal-ft">' +
-      '<span class="pg-m" style="margin-right:auto">建集后每款商品参数均可逐一修改</span>' +
+      '<span class="pg-m" style="margin-right:auto">建集后默认勾选 Facebook 渠道，测试参数与出价留空选填</span>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-act="close-modal">取消</button>' +
       '<button type="button" class="btn btn-primary btn-sm" data-act="pt-submit-ai" data-id="' + esc(targetSetId || '') + '">' + ico('sparkles', 'sm') + ' 开始 AI 智能选品</button>' +
     '</div>';
@@ -686,7 +1205,6 @@
 
   function submitAiCreate(targetSetId) {
     var strategyEl = document.getElementById('pt_ai_strategy');
-    var profileEl = document.getElementById('pt_ai_profile');
     var countEl = document.getElementById('pt_ai_count');
     var catEl = document.getElementById('pt_ai_cat');
     var kwEl = document.getElementById('pt_ai_kw');
@@ -696,7 +1214,6 @@
 
     var payload = {
       strategy: strategyEl ? strategyEl.value : 'balanced',
-      budgetProfile: profileEl ? profileEl.value : 'balanced',
       count: countEl ? Number(countEl.value) : 8,
       cat: catEl ? catEl.value : 'all',
       kw: kwEl ? kwEl.value.trim() : '',
@@ -708,9 +1225,13 @@
 
     if (!ctx.hasApi()) {
       ensureOfflineLoaded();
-      var allLocal = (ctx.getLocalProducts ? ctx.getLocalProducts() : []).slice(0, payload.count);
+      var allLocal = (ctx.getLocalProducts ? ctx.getLocalProducts() : []).filter(function (p) {
+        if (payload.cat && payload.cat !== 'all' && !(p.catPath || []).includes(payload.cat)) return false;
+        if (payload.kw && (String(p.id) + ' ' + (p.title || '')).toLowerCase().indexOf(payload.kw.toLowerCase()) < 0) return false;
+        return true;
+      }).slice(0, payload.count);
       if (!allLocal.length) {
-        ctx.toast('离线模式暂无商品库数据');
+        ctx.toast('暂无符合筛选条件的商品');
         return;
       }
       var setObj = targetSetId ? state.sets.find(function (s) { return s.id === targetSetId; }) : null;
@@ -718,13 +1239,13 @@
         setObj = {
           id: 'pts_' + Date.now().toString(36),
           code: 'PT-' + (1001 + state.sets.length),
-          name: payload.name || (STRATEGY_LABELS[payload.strategy] + ' · 离线演示'),
+          name: payload.name || (STRATEGY_LABELS[payload.strategy] + ' · ' + nowStr().slice(5, 10)),
           source: 'ai',
           strategy: payload.strategy,
-          budgetProfile: payload.budgetProfile,
+          budgetProfile: 'balanced',
           status: 'draft',
           aiMode: 'rule',
-          aiSummary: '离线演示模式：已按毛利与客单价智能算法筛选 ' + allLocal.length + ' 款商品并填充默认测试参数。',
+          aiSummary: '按「' + STRATEGY_LABELS[payload.strategy] + '」筛选 ' + allLocal.length + ' 款商品建集（默认勾选 Facebook 渠道，测试参数与出价默认留空选填）。',
           createdAt: nowStr(),
           updatedAt: nowStr(),
           items: []
@@ -735,40 +1256,21 @@
       (setObj.items || []).forEach(function (i) { exist[i.productId] = true; });
       allLocal.forEach(function (p) {
         if (exist[p.id]) return;
-        var sm = offlineComputeSmart(p, payload.budgetProfile);
-        setObj.items.push(Object.assign({}, sm, {
-          id: 'pti_' + p.id + '_' + Date.now().toString(36),
-          setId: setObj.id,
-          productId: p.id,
-          status: 'pending',
-          selectionSource: 'ai',
-          smartDefaults: sm,
-          isCustomized: false,
-          note: '',
-          createdAt: nowStr(),
-          updatedAt: nowStr(),
-          product: {
-            id: p.id,
-            title: p.title,
-            productImageUrl: p.productImageUrl || '',
-            catText: Array.isArray(p.catPath) ? p.catPath.join(' / ') : '',
-            sellPrice: Math.round(Number(p.minPrice) || 590),
-            grossMarginPct: 58,
-            totalStock: Number(p.totalStock) || 100
-          }
-        }));
+        var sm = offlineComputeSmart(p);
+        setObj.items.push(buildEmptyDefaultItem(setObj.id, p, 'ai', sm));
       });
+      state.viewTab = 'sets';
       state.activeSetId = setObj.id;
       recalcOfflineSummary();
       saveOfflineState();
       ctx.closeModal();
       ctx.render();
-      ctx.toast('离线演示：已智能筛选 ' + allLocal.length + ' 款商品');
+      ctx.toast('已筛选 ' + allLocal.length + ' 款商品并进入产品图平铺视图');
       return;
     }
 
     var btn = document.querySelector('[data-act="pt-submit-ai"]');
-    if (btn) { btn.disabled = true; btn.innerHTML = ico('sparkles', 'sm') + ' AI 选品与参数测算中…'; }
+    if (btn) { btn.disabled = true; btn.innerHTML = ico('sparkles', 'sm') + ' AI 选品中…'; }
     state.busy = true;
     ctx.api.aiCreateProductTestSet(payload).then(function (res) {
       state.busy = false;
@@ -777,7 +1279,7 @@
       ctx.closeModal();
       ctx.render();
       var modeLbl = res.mode === 'live' ? 'AI 大模型精选' : '智能算法精选';
-      ctx.toast(modeLbl + ' ' + (res.addedCount || 0) + ' 款商品并生成默认测试配置' + (res.notice ? '（' + res.notice + '）' : ''));
+      ctx.toast(modeLbl + ' ' + (res.addedCount || 0) + ' 款商品（默认 Facebook 渠道，参数选填）' + (res.notice ? '（' + res.notice + '）' : ''));
     }).catch(function (err) {
       state.busy = false;
       if (btn) { btn.disabled = false; btn.innerHTML = ico('sparkles', 'sm') + ' 开始 AI 智能选品'; }
@@ -798,7 +1300,6 @@
       targetSetId: targetSetId || '',
       targetSetName: targetSet ? targetSet.name : '',
       name: '',
-      budgetProfile: (targetSet && targetSet.budgetProfile) || 'balanced',
       kw: '',
       cat: 'all',
       page: 1,
@@ -827,10 +1328,8 @@
   function syncPickerFormFields() {
     if (!state.picker) return;
     var nameEl = document.getElementById('pt_man_name');
-    var profEl = document.getElementById('pt_man_profile');
     var kwEl = document.getElementById('pt_pick_kw');
     if (nameEl) state.picker.name = nameEl.value;
-    if (profEl) state.picker.budgetProfile = profEl.value;
     if (kwEl) state.picker.kw = kwEl.value;
   }
 
@@ -942,21 +1441,14 @@
     var html = '<div class="modal-hd">' +
       '<div>' +
         '<h3>' + (isAppend ? ('手动添加商品 · ' + esc(pk.targetSetName)) : '手动选择商品建立测试集') + '</h3>' +
-        '<p class="pg-m" style="margin-top:2px">勾选商品后将自动按商品价格/毛利/库存预填智能默认测试预算、周期与止损线，加入后随时可调</p>' +
+        '<p class="pg-m" style="margin-top:2px">勾选商品即可加入测试集（默认勾选 Facebook 渠道，测试参数与出价默认留空选填；点击商品可预览详情）</p>' +
       '</div>' +
       '<button type="button" class="btn btn-subtle btn-icon sm" data-act="close-modal">' + ico('x', 'sm') + '</button>' +
     '</div>' +
     '<div class="modal-bd">' +
       '<div class="stack">' +
         (!isAppend
-          ? '<div class="form-grid-2">' +
-              '<div class="f-row"><label>测试集名称</label><input class="inp" id="pt_man_name" value="' + esc(pk.name) + '" placeholder="留空自动按日期命名"></div>' +
-              '<div class="f-row"><label>默认参数预算档位</label><select class="sel" id="pt_man_profile">' +
-                Object.keys(BUDGET_PROFILES).map(function (k) {
-                  return '<option value="' + k + '"' + (pk.budgetProfile === k ? ' selected' : '') + '>' + esc(BUDGET_PROFILES[k]) + '</option>';
-                }).join('') +
-              '</select></div>' +
-            '</div>'
+          ? '<div class="f-row"><label>测试集名称</label><input class="inp" id="pt_man_name" value="' + esc(pk.name) + '" placeholder="留空自动按日期命名"></div>'
           : '') +
         '<div class="pt-picker-bar">' +
           '<input class="inp" id="pt_pick_kw" value="' + esc(pk.kw) + '" placeholder="输入商品标题或 ID 回车搜索…" style="flex:1">' +
@@ -984,9 +1476,7 @@
     var pk = state.picker;
     if (!pk) return;
     var nameEl = document.getElementById('pt_man_name');
-    var profEl = document.getElementById('pt_man_profile');
     if (nameEl) pk.name = nameEl.value.trim();
-    if (profEl) pk.budgetProfile = profEl.value;
     var pids = Object.keys(pk.selected).filter(function (k) { return pk.selected[k]; }).map(Number);
     if (pk.mode === 'append' && !pids.length) {
       ctx.toast('请先勾选至少 1 款商品');
@@ -1006,10 +1496,10 @@
           name: pk.name || ('手动测款集 · ' + nowStr().slice(5, 10)),
           source: 'manual',
           strategy: 'balanced',
-          budgetProfile: pk.budgetProfile,
+          budgetProfile: 'balanced',
           status: 'draft',
           aiMode: 'manual',
-          aiSummary: '手动建集加入 ' + pids.length + ' 款商品，已自动预填智能默认测试配置。',
+          aiSummary: '手动建集加入 ' + pids.length + ' 款商品，默认勾选 Facebook 渠道，测试参数与出价默认留空（选填）。',
           createdAt: nowStr(),
           updatedAt: nowStr(),
           items: []
@@ -1021,42 +1511,23 @@
       pids.forEach(function (pid) {
         var p = byId[pid];
         if (!p || exist[pid]) return;
-        var sm = offlineComputeSmart(p, pk.budgetProfile);
-        setObj.items.push(Object.assign({}, sm, {
-          id: 'pti_' + pid + '_' + Date.now().toString(36),
-          setId: setObj.id,
-          productId: pid,
-          status: 'pending',
-          selectionSource: 'manual',
-          smartDefaults: sm,
-          isCustomized: false,
-          note: '',
-          createdAt: nowStr(),
-          updatedAt: nowStr(),
-          product: {
-            id: p.id,
-            title: p.title,
-            productImageUrl: p.productImageUrl || '',
-            catText: Array.isArray(p.catPath) ? p.catPath.join(' / ') : '',
-            sellPrice: Math.round(Number(p.minPrice) || 590),
-            grossMarginPct: 58,
-            totalStock: Number(p.totalStock) || 100
-          }
-        }));
+        var sm = offlineComputeSmart(p);
+        setObj.items.push(buildEmptyDefaultItem(setObj.id, p, 'manual', sm));
       });
+      state.viewTab = 'sets';
       state.activeSetId = setObj.id;
       state.picker = null;
       recalcOfflineSummary();
       saveOfflineState();
       ctx.closeModal();
       ctx.render();
-      ctx.toast('已加入 ' + pids.length + ' 款商品并填充智能默认测试参数');
+      ctx.toast('已加入 ' + pids.length + ' 款商品（默认 Facebook 渠道，测试参数默认留空）');
       return;
     }
 
     var reqPromise = pk.mode === 'append'
-      ? ctx.api.addProductTestItems(pk.targetSetId, { productIds: pids, budgetProfile: pk.budgetProfile })
-      : ctx.api.createProductTestSet({ name: pk.name, productIds: pids, budgetProfile: pk.budgetProfile });
+      ? ctx.api.addProductTestItems(pk.targetSetId, { productIds: pids })
+      : ctx.api.createProductTestSet({ name: pk.name, productIds: pids });
 
     reqPromise.then(function (res) {
       applyServerPayload(res, res.setId || pk.targetSetId);
@@ -1065,14 +1536,34 @@
       ctx.closeModal();
       ctx.render();
       ctx.toast(pk.mode === 'append'
-        ? ('已添加 ' + (res.addedCount || 0) + ' 款商品并自动填充智能默认测试配置')
+        ? ('已添加 ' + (res.addedCount || 0) + ' 款商品（默认 Facebook 渠道，参数选填）')
         : ('已建立测试集 ' + (res.code || '') + '（含 ' + (res.addedCount || 0) + ' 款商品）'));
     }).catch(function (err) {
       ctx.toast('保存失败：' + ((err && err.message) || '未知错误'));
     });
   }
 
-  /* ---------- Drawer 1: 单品测试参数设置（智能默认 + 自由修改） ---------- */
+  /* ---------- Drawer 1 (第二步): 单品测试参数配置与渠道规范联动 ---------- */
+  function readCheckedConfigChannels() {
+    var boxes = document.querySelectorAll('input[data-ptc-ch]');
+    var out = [];
+    for (var i = 0; i < boxes.length; i++) {
+      if (boxes[i].checked) out.push(boxes[i].getAttribute('data-ptc-ch'));
+    }
+    return out;
+  }
+
+  function refreshConfigChannelSpecsDom() {
+    var box = document.getElementById('ptc_channel_specs_box');
+    if (!box) return;
+    var chs = readCheckedConfigChannels();
+    if (!chs.length) {
+      box.innerHTML = '<div class="pg-m" style="padding:8px 0;color:var(--warn)">请至少勾选 1 个投放渠道（默认 Facebook）</div>';
+      return;
+    }
+    box.innerHTML = renderChannelSpecsHtml(chs, false);
+  }
+
   function openItemConfigDrawer(itemId) {
     var found = findItemById(itemId);
     if (!found) return;
@@ -1081,12 +1572,14 @@
     var p = it.product || {};
     var sm = it.smartDefaults || {};
     var cur = it.budgetCurrency || 'TWD';
+    var chs = itemChannels(it);
     var writable = canWrite();
+    var optVal = function (v) { return hasOptNum(v) ? String(v) : ''; };
 
     var html = '<div class="drawer-hd">' +
       '<div>' +
-        '<h3>商品测试参数设置</h3>' +
-        '<p class="pg-m" style="margin-top:2px">默认值已按商品售价、毛利与库存智能测算，支持按需修改或一键恢复智能默认</p>' +
+        '<h3>测试参数配置与规则设置</h3>' +
+        '<p class="pg-m" style="margin-top:2px">渠道默认勾选 Facebook（可多选，并自动联动渠道素材规范至创意库）；测试参数与出价均为选填、默认留空</p>' +
       '</div>' +
       '<button type="button" class="btn btn-subtle btn-icon sm" data-act="close-modal">' + ico('x', 'sm') + '</button>' +
     '</div>' +
@@ -1100,58 +1593,69 @@
           '</div>' +
           '<span class="pt-drawer-prod-act">' + ico('eye', 'sm') + ' 查看详情</span>' +
         '</div>' +
-        (sm.rationale
-          ? '<div class="pt-smart-banner">' +
-              '<div class="pt-smart-banner-hd">' +
-                '<span>' + ico('sparkles', 'sm') + ' <b>智能推荐依据</b></span>' +
-                (writable
-                  ? '<div style="display:flex;gap:6px">' +
-                      '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-item-recompute" data-id="' + esc(it.id) + '">重新测算</button>' +
-                      '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-item-reset-smart" data-id="' + esc(it.id) + '">恢复智能默认</button>' +
-                    '</div>'
-                  : '') +
-              '</div>' +
-              '<div class="pt-smart-banner-txt">' + esc(sm.rationale) + '</div>' +
-            '</div>'
-          : '') +
 
-        '<div class="pt-sec-title">预算与测试周期</div>' +
+        '<div class="pt-sec-title">1. 投放渠道（默认勾选 Facebook，支持多选）</div>' +
+        '<div class="pt-ch-chk-grid">' +
+          CHANNEL_KEYS.map(function (k) {
+            var isChk = chs.indexOf(k) > -1;
+            return '<label class="pt-ch-chk-item' + (isChk ? ' is-on' : '') + '">' +
+              '<input type="checkbox" data-ptc-ch="' + k + '"' + (isChk ? ' checked' : '') + (writable ? '' : ' disabled') + '>' +
+              '<span>' + esc(CHANNEL_LABELS[k]) + '</span>' +
+              (k === 'meta_fb' ? '<em class="pt-ch-def">默认</em>' : '') +
+            '</label>';
+          }).join('') +
+        '</div>' +
+
+        '<div class="pt-spec-box">' +
+          '<div class="pt-spec-box-hd">' +
+            '<span>' + ico('sparkles', 'sm') + ' <b>已选渠道标准素材规范（自动联动至第三步 AI 创意库）</b></span>' +
+          '</div>' +
+          '<div id="ptc_channel_specs_box">' + renderChannelSpecsHtml(chs, false) + '</div>' +
+        '</div>' +
+
+        '<div class="pt-sec-title" style="display:flex;align-items:center;justify-content:space-between">' +
+          '<span>2. 预算、周期与出价（均为选填，默认留空）</span>' +
+          (writable
+            ? '<div style="display:flex;gap:6px;font-weight:400">' +
+                '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-item-fill-smart" data-id="' + esc(it.id) + '" title="按商品毛利/客单价填入参考值（可再修改）">' + ico('sparkles', 'sm') + ' 填入智能参考</button>' +
+                '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-item-clear-params" data-id="' + esc(it.id) + '" title="清空全部选填参数并恢复仅勾选 Facebook">清空选填</button>' +
+              '</div>'
+            : '') +
+        '</div>' +
         '<div class="form-grid-3">' +
-          '<div class="f-row"><label>总测试金额</label><input class="inp tnum" type="number" min="50" step="50" id="ptc_budget" value="' + esc(it.testBudget) + '"><div class="pg-m tnum">智能推荐：' + esc(fmtCurrency(sm.testBudget || it.testBudget, cur)) + '</div></div>' +
-          '<div class="f-row"><label>测试周期（天）</label><input class="inp tnum" type="number" min="1" max="90" step="1" id="ptc_days" value="' + esc(it.testDays) + '"><div class="pg-m tnum">智能推荐：' + (sm.testDays || it.testDays) + ' 天</div></div>' +
-          '<div class="f-row"><label>日均预算</label><input class="inp tnum" type="number" min="10" step="50" id="ptc_daily" value="' + esc(it.dailyBudget) + '"><div class="pg-m tnum">智能推荐：' + esc(fmtCurrency(sm.dailyBudget || it.dailyBudget, cur)) + '</div></div>' +
+          '<div class="f-row"><label>测试金额（选填）</label><input class="inp tnum" type="number" min="1" step="50" id="ptc_budget" value="' + esc(optVal(it.testBudget)) + '" placeholder="留空（选填）">' + (sm.testBudget ? '<div class="pg-m tnum">参考：' + esc(fmtCurrency(sm.testBudget, cur)) + '</div>' : '') + '</div>' +
+          '<div class="f-row"><label>日预算（选填）</label><input class="inp tnum" type="number" min="1" step="50" id="ptc_daily" value="' + esc(optVal(it.dailyBudget)) + '" placeholder="留空（选填）">' + (sm.dailyBudget ? '<div class="pg-m tnum">参考：' + esc(fmtCurrency(sm.dailyBudget, cur)) + '</div>' : '') + '</div>' +
+          '<div class="f-row"><label>测试周期（天 · 选填）</label><input class="inp tnum" type="number" min="1" max="365" step="1" id="ptc_days" value="' + esc(optVal(it.testDays)) + '" placeholder="留空（选填）">' + (sm.testDays ? '<div class="pg-m tnum">参考：' + sm.testDays + ' 天</div>' : '') + '</div>' +
         '</div>' +
         '<div class="form-grid-3">' +
           '<div class="f-row"><label>预算币种</label><select class="sel" id="ptc_currency">' +
             ['TWD', 'USD', 'CNY'].map(function (c) { return '<option value="' + c + '"' + (cur === c ? ' selected' : '') + '>' + c + '</option>'; }).join('') +
           '</select></div>' +
-          '<div class="f-row"><label>主投渠道</label><select class="sel" id="ptc_channel">' +
-            Object.keys(CHANNEL_LABELS).map(function (k) { return '<option value="' + k + '"' + (it.channel === k ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + '</option>'; }).join('') +
-          '</select><div class="pg-m">推荐：' + esc(CHANNEL_LABELS[sm.channel] || CHANNEL_LABELS[it.channel]) + '</div></div>' +
-          '<div class="f-row"><label>出价策略</label><select class="sel" id="ptc_bid">' +
+          '<div class="f-row"><label>出价（默认留空）</label><select class="sel" id="ptc_bid">' +
+            '<option value=""' + (!it.bidStrategy ? ' selected' : '') + '>不设置（默认留空）</option>' +
             Object.keys(BID_LABELS).map(function (k) { return '<option value="' + k + '"' + (it.bidStrategy === k ? ' selected' : '') + '>' + BID_LABELS[k] + '</option>'; }).join('') +
           '</select></div>' +
+          '<div class="f-row"><label>规划创意组数（选填）</label><input class="inp tnum" type="number" min="1" max="50" step="1" id="ptc_crplan" value="' + esc(optVal(it.creativeCountPlan)) + '" placeholder="留空（选填）"></div>' +
         '</div>' +
 
-        '<div class="pt-sec-title">智能达标指标与止损风控</div>' +
-        '<div class="form-grid-3">' +
-          '<div class="f-row"><label>目标 CPA 上限</label><input class="inp tnum" type="number" min="1" step="10" id="ptc_cpa" value="' + esc(it.targetCpa) + '"><div class="pg-m tnum">推荐：≤ ' + esc(fmtCurrency(sm.targetCpa || it.targetCpa, cur)) + '</div></div>' +
-          '<div class="f-row"><label>目标 ROAS 达标线</label><input class="inp tnum" type="number" min="0.5" max="20" step="0.1" id="ptc_roas" value="' + esc(it.targetRoas) + '"><div class="pg-m tnum">推荐：≥ ' + (sm.targetRoas || it.targetRoas) + '</div></div>' +
-          '<div class="f-row"><label>目标 CTR（%）</label><input class="inp tnum" type="number" min="0.1" max="30" step="0.1" id="ptc_ctr" value="' + esc(it.targetCtr) + '"><div class="pg-m tnum">推荐：≥ ' + (sm.targetCtr || it.targetCtr) + '%</div></div>' +
+        '<div class="pt-sec-title">3. 目标（CPA / ROAS / CTR）与止损线（选填，默认留空）</div>' +
+        '<div class="form-grid-2">' +
+          '<div class="f-row"><label>目标 CPA 上限（选填）</label><input class="inp tnum" type="number" min="1" step="10" id="ptc_cpa" value="' + esc(optVal(it.targetCpa)) + '" placeholder="留空（选填）">' + (sm.targetCpa ? '<div class="pg-m tnum">参考：≤ ' + esc(fmtCurrency(sm.targetCpa, cur)) + '</div>' : '') + '</div>' +
+          '<div class="f-row"><label>目标 ROAS（选填）</label><input class="inp tnum" type="number" min="0.1" max="30" step="0.1" id="ptc_roas" value="' + esc(optVal(it.targetRoas)) + '" placeholder="留空（选填）">' + (sm.targetRoas ? '<div class="pg-m tnum">参考：≥ ' + sm.targetRoas + '</div>' : '') + '</div>' +
         '</div>' +
         '<div class="form-grid-2">' +
-          '<div class="f-row"><label>止损线金额（无转化建议停投）</label><input class="inp tnum" type="number" min="0" step="50" id="ptc_stoploss" value="' + esc(it.stopLossSpend) + '"><div class="pg-m tnum">推荐：' + esc(fmtCurrency(sm.stopLossSpend || it.stopLossSpend, cur)) + '</div></div>' +
-          '<div class="f-row"><label>建议测试创意组数</label><input class="inp tnum" type="number" min="1" max="20" step="1" id="ptc_crplan" value="' + esc(it.creativeCountPlan || 3) + '"><div class="pg-m tnum">推荐：' + (sm.creativeCountPlan || 3) + ' 组</div></div>' +
+          '<div class="f-row"><label>目标 CTR %（选填）</label><input class="inp tnum" type="number" min="0.1" max="50" step="0.1" id="ptc_ctr" value="' + esc(optVal(it.targetCtr)) + '" placeholder="留空（选填）">' + (sm.targetCtr ? '<div class="pg-m tnum">参考：≥ ' + sm.targetCtr + '%</div>' : '') + '</div>' +
+          '<div class="f-row"><label>止损线金额（选填）</label><input class="inp tnum" type="number" min="1" step="50" id="ptc_stoploss" value="' + esc(optVal(it.stopLossSpend)) + '" placeholder="留空（选填）">' + (sm.stopLossSpend ? '<div class="pg-m tnum">参考：' + esc(fmtCurrency(sm.stopLossSpend, cur)) + '</div>' : '') + '</div>' +
         '</div>' +
 
-        '<div class="pt-sec-title">受众定向与放量判定规则</div>' +
-        '<div class="f-row"><label>推荐目标受众画像</label><input class="inp" id="ptc_aud" value="' + esc(it.targetAudience || '') + '"></div>' +
-        '<div class="f-row"><label>放量 / 淘汰判定规则</label><textarea class="inp" id="ptc_rule" rows="2">' + esc(it.scaleRule || '') + '</textarea></div>' +
-        '<div class="f-row"><label>测试备注</label><input class="inp" id="ptc_note" value="' + esc(it.note || '') + '" placeholder="记录投放观察、调整原因等…"></div>' +
+        '<div class="pt-sec-title">4. 受众与放量规则（选填，默认留空）</div>' +
+        '<div class="f-row"><label>目标受众（选填）</label><input class="inp" id="ptc_aud" value="' + esc(it.targetAudience || '') + '" placeholder="选填：如 台湾 22-38岁 女性 · 日常穿搭与高复购人群"></div>' +
+        '<div class="f-row"><label>放量规则（选填）</label><textarea class="inp" id="ptc_rule" rows="2" placeholder="选填：如 消耗满 NT$1,000 且 ROAS ≥ 2.5 → 晋级放量；达止损线零加购 → 淘汰">' + esc(it.scaleRule || '') + '</textarea></div>' +
+        '<div class="f-row"><label>测试备注（选填）</label><input class="inp" id="ptc_note" value="' + esc(it.note || '') + '" placeholder="记录投放观察、调整原因等…"></div>' +
       '</div>' +
     '</div>' +
     '<div class="drawer-ft">' +
-      '<button type="button" class="btn btn-subtle btn-sm" data-act="pt-open-creatives" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '">' + ico('sparkles', 'sm') + ' 打开创意库</button>' +
+      '<button type="button" class="btn btn-subtle btn-sm" data-act="pt-open-creatives" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '">' + ico('sparkles', 'sm') + ' 进入测试创意库</button>' +
       '<div style="display:flex;gap:8px">' +
         '<button type="button" class="btn btn-ghost btn-sm" data-act="close-modal">取消</button>' +
         (writable ? '<button type="button" class="btn btn-primary btn-sm" data-act="pt-save-config" data-id="' + esc(it.id) + '">' + ico('save', 'sm') + ' 保存设置</button>' : '') +
@@ -1161,19 +1665,66 @@
     ctx.openDrawer(html, { wide: true });
   }
 
+  function fillSmartReferenceIntoForm(itemId) {
+    var found = findItemById(itemId);
+    if (!found) return;
+    var sm = found.item.smartDefaults;
+    if (!sm || !sm.testBudget) {
+      sm = offlineComputeSmart(found.item.product || {});
+    }
+    var setVal = function (id, val) {
+      var el = document.getElementById(id);
+      if (el && val != null && val !== '') el.value = String(val);
+    };
+    setVal('ptc_budget', sm.testBudget);
+    setVal('ptc_daily', sm.dailyBudget);
+    setVal('ptc_days', sm.testDays);
+    setVal('ptc_cpa', sm.targetCpa);
+    setVal('ptc_roas', sm.targetRoas);
+    setVal('ptc_ctr', sm.targetCtr);
+    setVal('ptc_stoploss', sm.stopLossSpend);
+    setVal('ptc_crplan', sm.creativeCountPlan);
+    setVal('ptc_aud', sm.targetAudience);
+    setVal('ptc_rule', sm.scaleRule);
+    ctx.toast('已将智能参考值填入表单（出价仍默认留空，可按需调整后点击保存）');
+  }
+
+  function clearConfigFormToDefaults() {
+    ['ptc_budget', 'ptc_daily', 'ptc_days', 'ptc_cpa', 'ptc_roas', 'ptc_ctr', 'ptc_stoploss', 'ptc_crplan', 'ptc_aud', 'ptc_rule', 'ptc_note'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    var bidEl = document.getElementById('ptc_bid');
+    if (bidEl) bidEl.value = '';
+    var boxes = document.querySelectorAll('input[data-ptc-ch]');
+    for (var i = 0; i < boxes.length; i++) {
+      var k = boxes[i].getAttribute('data-ptc-ch');
+      boxes[i].checked = (k === 'meta_fb');
+      if (boxes[i].parentElement) boxes[i].parentElement.classList.toggle('is-on', boxes[i].checked);
+    }
+    refreshConfigChannelSpecsDom();
+    ctx.toast('已清空全部选填参数并恢复默认勾选 Facebook（点击保存生效）');
+  }
+
   function saveItemConfig(itemId) {
+    var checkedChannels = readCheckedConfigChannels();
+    if (!checkedChannels.length) {
+      ctx.toast('请至少勾选 1 个投放渠道');
+      return;
+    }
     var payload = {
-      testBudget: Number((document.getElementById('ptc_budget') || {}).value),
-      testDays: Number((document.getElementById('ptc_days') || {}).value),
-      dailyBudget: Number((document.getElementById('ptc_daily') || {}).value),
+      channels: checkedChannels,
+      channel: checkedChannels[0],
+      testBudget: parseInputOptNum('ptc_budget'),
+      dailyBudget: parseInputOptNum('ptc_daily'),
+      testDays: parseInputOptNum('ptc_days'),
       budgetCurrency: (document.getElementById('ptc_currency') || {}).value || 'TWD',
-      channel: (document.getElementById('ptc_channel') || {}).value || 'meta_fb',
-      bidStrategy: (document.getElementById('ptc_bid') || {}).value || 'lowest_cost',
-      targetCpa: Number((document.getElementById('ptc_cpa') || {}).value),
-      targetRoas: Number((document.getElementById('ptc_roas') || {}).value),
-      targetCtr: Number((document.getElementById('ptc_ctr') || {}).value),
-      stopLossSpend: Number((document.getElementById('ptc_stoploss') || {}).value),
-      creativeCountPlan: Number((document.getElementById('ptc_crplan') || {}).value),
+      bidStrategy: (document.getElementById('ptc_bid') || {}).value || '',
+      targetCpa: parseInputOptNum('ptc_cpa'),
+      targetRoas: parseInputOptNum('ptc_roas'),
+      targetCtr: parseInputOptNum('ptc_ctr'),
+      stopLossSpend: parseInputOptNum('ptc_stoploss'),
+      creativeCountPlan: parseInputOptNum('ptc_crplan'),
       targetAudience: ((document.getElementById('ptc_aud') || {}).value || '').trim(),
       scaleRule: ((document.getElementById('ptc_rule') || {}).value || '').trim(),
       note: ((document.getElementById('ptc_note') || {}).value || '').trim()
@@ -1182,13 +1733,13 @@
     if (!ctx.hasApi()) {
       var found = findItemById(itemId);
       if (found) {
-        Object.assign(found.item, payload, { isCustomized: true, updatedAt: nowStr() });
+        Object.assign(found.item, payload, { updatedAt: nowStr() });
         recalcOfflineSummary();
         saveOfflineState();
       }
       ctx.closeModal();
       ctx.render();
-      ctx.toast('已保存测试参数设置');
+      ctx.toast('已保存测试参数与渠道设置');
       return;
     }
 
@@ -1196,27 +1747,60 @@
       applyServerPayload(res);
       ctx.closeModal();
       ctx.render();
-      ctx.toast('测试参数已保存');
+      ctx.toast('测试参数与渠道规范联动已保存');
     }).catch(function (err) {
       ctx.toast('保存失败：' + ((err && err.message) || ''));
     });
   }
 
-  /* ---------- Drawer 2: 每款商品专属测试创意库（手动触发 AI 生成） ---------- */
+  /* ---------- Drawer 2 (第三步 & 第四步): 商品专属测试创意库 ---------- */
+  function resolveDrawerActiveChannels(cd) {
+    var linked = (cd && cd.testContext && Array.isArray(cd.testContext.channels) && cd.testContext.channels.length)
+      ? cd.testContext.channels
+      : ['meta_fb'];
+    var sel = (cd && cd.genOpts && cd.genOpts.channel) || 'linked';
+    if (sel === 'linked') return linked;
+    return normalizeChannels([sel], linked[0]);
+  }
+
+  function refreshCreativeSpecPanelDom() {
+    var cd = state.creativeDrawer;
+    var box = document.getElementById('ptcr_linked_specs');
+    var chEl = document.getElementById('ptcr_gen_ch');
+    if (!cd || !box) return;
+    if (chEl) cd.genOpts.channel = chEl.value;
+    var targetChs = resolveDrawerActiveChannels(cd);
+    box.innerHTML = renderChannelSpecsHtml(targetChs, true);
+  }
+
   function openCreativeDrawer(pid, itemId) {
     var productId = Number(pid);
     var found = itemId ? findItemById(itemId) : null;
+    var initChannels = found ? itemChannels(found.item) : ['meta_fb'];
     state.creativeDrawer = {
       productId: productId,
       testItemId: itemId || '',
       product: found ? found.item.product : null,
       testContext: found ? {
-        channel: found.item.channel,
-        targetAudience: found.item.targetAudience,
+        itemId: found.item.id,
+        channel: initChannels[0],
+        channels: initChannels,
+        bidStrategy: found.item.bidStrategy || '',
+        targetAudience: found.item.targetAudience || '',
         testBudget: found.item.testBudget,
+        dailyBudget: found.item.dailyBudget,
         testDays: found.item.testDays,
+        targetCpa: found.item.targetCpa,
+        targetRoas: found.item.targetRoas,
+        targetCtr: found.item.targetCtr,
+        stopLossSpend: found.item.stopLossSpend,
+        scaleRule: found.item.scaleRule || '',
         creativeCountPlan: found.item.creativeCountPlan
-      } : null,
+      } : {
+        itemId: '',
+        channel: 'meta_fb',
+        channels: ['meta_fb']
+      },
       creatives: [],
       loading: true,
       generating: false,
@@ -1227,7 +1811,7 @@
       genOpts: {
         count: 3,
         creativeType: 'mixed',
-        channel: (found && found.item.channel) || 'meta_fb',
+        channel: initChannels.length > 1 ? 'linked' : initChannels[0],
         instruction: '',
         withImage: false
       }
@@ -1242,14 +1826,16 @@
       return;
     }
 
-    ctx.api.listProductCreatives(productId).then(function (res) {
+    ctx.api.listProductCreatives(productId, itemId ? { testItemId: itemId } : undefined).then(function (res) {
       if (!state.creativeDrawer || state.creativeDrawer.productId !== productId) return;
       state.creativeDrawer.loading = false;
+      if (res.channelSpecs) state.channelSpecs = res.channelSpecs;
       state.creativeDrawer.product = res.product || state.creativeDrawer.product;
       state.creativeDrawer.testContext = res.testContext || state.creativeDrawer.testContext;
-      if (state.creativeDrawer.testContext && state.creativeDrawer.testContext.channel) {
-        state.creativeDrawer.genOpts.channel = state.creativeDrawer.testContext.channel;
-      }
+      var linkedChs = (state.creativeDrawer.testContext && Array.isArray(state.creativeDrawer.testContext.channels) && state.creativeDrawer.testContext.channels.length)
+        ? state.creativeDrawer.testContext.channels
+        : ['meta_fb'];
+      state.creativeDrawer.genOpts.channel = linkedChs.length > 1 ? 'linked' : linkedChs[0];
       state.creativeDrawer.creatives = Array.isArray(res.creatives) ? res.creatives : [];
       renderCreativeDrawer();
     }).catch(function (err) {
@@ -1269,26 +1855,45 @@
     var visibleCr = allCr.filter(function (c) {
       return cd.statusFilter === 'all' || c.status === cd.statusFilter;
     });
+    var linkedChs = (cd.testContext && Array.isArray(cd.testContext.channels) && cd.testContext.channels.length)
+      ? cd.testContext.channels
+      : ['meta_fb'];
+    var activeSpecChs = resolveDrawerActiveChannels(cd);
+    var defaultCh = linkedChs[0] || 'meta_fb';
+
+    var linkedSpecPanel = '<div class="pt-spec-box">' +
+      '<div class="pt-spec-box-hd">' +
+        '<span>' + ico('sparkles', 'sm') + ' <b>已联动第二步渠道标准素材规范</b>（当前渠道：' + esc(linkedChs.map(function (c) { return CHANNEL_LABELS[c] || c; }).join(' / ')) + '）</span>' +
+        (cd.testItemId
+          ? '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-config" data-id="' + esc(cd.testItemId) + '">' + ico('sliders', 'sm') + ' 调整渠道/参数</button>'
+          : '') +
+      '</div>' +
+      '<div id="ptcr_linked_specs">' + renderChannelSpecsHtml(activeSpecChs, true) + '</div>' +
+    '</div>';
 
     var aiGenPanel = writable
       ? '<div class="pt-ai-cr-box">' +
           '<div class="pt-ai-cr-hd">' +
-            '<span>' + ico('sparkles', 'sm') + ' <b>AI 生成测试创意</b> <span class="pg-m">（手动触发，按需为该商品生成多角度文案、脚本与视觉方案）</span></span>' +
-            '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-toggle-manual">' + (cd.showManualForm ? '收起手工录入' : '+ 手工新建创意') + '</button>' +
+            '<span>' + ico('sparkles', 'sm') + ' <b>AI 生成创意</b> <span class="pg-m">（手动触发，严格按上方渠道标准素材规范生成完整 8 项素材字段）</span></span>' +
+            '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-toggle-manual">' + (cd.showManualForm ? '收起手工录入' : '+ 手工新建素材') + '</button>' +
           '</div>' +
           '<div class="pt-ai-cr-grid">' +
             '<div class="f-row"><label>生成数量</label><select class="sel" id="ptcr_gen_cnt">' +
-              [2, 3, 4, 5].map(function (n) { return '<option value="' + n + '"' + (cd.genOpts.count === n ? ' selected' : '') + '>' + n + ' 条创意</option>'; }).join('') +
+              [2, 3, 4, 5].map(function (n) { return '<option value="' + n + '"' + (cd.genOpts.count === n ? ' selected' : '') + '>' + n + ' 条素材</option>'; }).join('') +
             '</select></div>' +
-            '<div class="f-row"><label>创意形式</label><select class="sel" id="ptcr_gen_type">' +
-              '<option value="mixed"' + (cd.genOpts.creativeType === 'mixed' ? ' selected' : '') + '>综合多样（图文/轮播/视频/UGC）</option>' +
+            '<div class="f-row"><label>素材形式</label><select class="sel" id="ptcr_gen_type">' +
+              '<option value="mixed"' + (cd.genOpts.creativeType === 'mixed' ? ' selected' : '') + '>综合多样（按渠道推荐形式）</option>' +
               Object.keys(CREATIVE_TYPE_LABELS).map(function (k) {
                 return '<option value="' + k + '"' + (cd.genOpts.creativeType === k ? ' selected' : '') + '>' + CREATIVE_TYPE_LABELS[k] + '</option>';
               }).join('') +
             '</select></div>' +
-            '<div class="f-row"><label>目标投放渠道</label><select class="sel" id="ptcr_gen_ch">' +
-              Object.keys(CHANNEL_LABELS).map(function (k) {
-                return '<option value="' + k + '"' + (cd.genOpts.channel === k ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + '</option>';
+            '<div class="f-row"><label>适用渠道规范</label><select class="sel" id="ptcr_gen_ch">' +
+              (linkedChs.length > 1
+                ? '<option value="linked"' + (cd.genOpts.channel === 'linked' ? ' selected' : '') + '>联动第二步全部渠道（' + esc(linkedChs.map(function (k) { return CHANNEL_LABELS[k]; }).join('+')) + '）</option>'
+                : '') +
+              CHANNEL_KEYS.map(function (k) {
+                var isStep2 = linkedChs.indexOf(k) > -1;
+                return '<option value="' + k + '"' + (cd.genOpts.channel === k ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + (isStep2 ? '（第二步已选）' : '') + '</option>';
               }).join('') +
             '</select></div>' +
           '</div>' +
@@ -1302,20 +1907,26 @@
 
     var manualFormHtml = (writable && cd.showManualForm)
       ? '<div class="pt-cr-form">' +
-          '<div class="pt-sec-title" style="margin-top:0">手工新建测试创意</div>' +
+          '<div class="pt-sec-title" style="margin-top:0">手工新建测试素材（完整 8 项素材字段）</div>' +
           '<div class="form-grid-3">' +
             '<div class="f-row"><label>创意名称 *</label><input class="inp" id="ptcr_m_title" placeholder="例如：显瘦痛点对比图"></div>' +
-            '<div class="f-row"><label>创意形式</label><select class="sel" id="ptcr_m_type">' +
+            '<div class="f-row"><label>形式</label><select class="sel" id="ptcr_m_type">' +
               Object.keys(CREATIVE_TYPE_LABELS).map(function (k) { return '<option value="' + k + '">' + CREATIVE_TYPE_LABELS[k] + '</option>'; }).join('') +
             '</select></div>' +
             '<div class="f-row"><label>切入角度</label><input class="inp" id="ptcr_m_angle" placeholder="痛点解决 / 场景穿搭 / 限时促销"></div>' +
           '</div>' +
-          '<div class="form-grid-2">' +
-            '<div class="f-row"><label>黄金前 3 秒钩子 / 主大字</label><input class="inp" id="ptcr_m_hook" placeholder="第一眼抓住注意力的开场钩子"></div>' +
-            '<div class="f-row"><label>卡片短标题 & CTA</label><div style="display:flex;gap:6px"><input class="inp" id="ptcr_m_headline" placeholder="卡片短标题" style="flex:1"><input class="inp" id="ptcr_m_cta" value="立即選購" style="width:100px"></div></div>' +
+          '<div class="form-grid-3">' +
+            '<div class="f-row"><label>适用渠道</label><select class="sel" id="ptcr_m_ch">' +
+              CHANNEL_KEYS.map(function (k) { return '<option value="' + k + '"' + (k === defaultCh ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + '</option>'; }).join('') +
+            '</select></div>' +
+            '<div class="f-row"><label>开场钩子 (Hook)</label><input class="inp" id="ptcr_m_hook" placeholder="黄金前3秒或主图首屏抓人卖点"></div>' +
+            '<div class="f-row"><label>短标题 & CTA</label><div style="display:flex;gap:6px"><input class="inp" id="ptcr_m_headline" placeholder="短标题" style="flex:1"><input class="inp" id="ptcr_m_cta" value="立即選購" style="width:96px"></div></div>' +
           '</div>' +
-          '<div class="f-row"><label>广告主文案 / 视频脚本</label><textarea class="inp" id="ptcr_m_copy" rows="3" placeholder="完整广告文案或分秒脚本…"></textarea></div>' +
-          '<div class="f-row"><label>视觉构图 / 画面建议</label><input class="inp" id="ptcr_m_vis" placeholder="画面构图、场景光线、核心卖点角标建议…"></div>' +
+          '<div class="f-row"><label>主文案或分镜脚本</label><textarea class="inp" id="ptcr_m_copy" rows="3" placeholder="完整广告主文案或分秒视频脚本…"></textarea></div>' +
+          '<div class="form-grid-2">' +
+            '<div class="f-row"><label>视觉构图</label><input class="inp" id="ptcr_m_vis" placeholder="画幅比例、构图重点、安全区与光线建议…"></div>' +
+            '<div class="f-row"><label>配图链接（选填，保存后亦可点击 AI 生成配图）</label><input class="inp" id="ptcr_m_img" placeholder="https://... 或 /generated/..."></div>' +
+          '</div>' +
           '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">' +
             '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-toggle-manual">取消</button>' +
             '<button type="button" class="btn btn-primary btn-xs" data-act="pt-cr-create-manual">' + ico('save', 'sm') + ' 保存到创意库</button>' +
@@ -1346,13 +1957,19 @@
                       '</select></div>' +
                       '<div class="f-row"><label>切入角度</label><input class="inp" id="ptcr_e_angle" value="' + esc(c.angle || '') + '"></div>' +
                     '</div>' +
-                    '<div class="form-grid-2">' +
+                    '<div class="form-grid-3">' +
+                      '<div class="f-row"><label>适用渠道</label><select class="sel" id="ptcr_e_ch">' +
+                        CHANNEL_KEYS.map(function (k) { return '<option value="' + k + '"' + ((c.targetChannel || 'meta_fb') === k ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + '</option>'; }).join('') +
+                      '</select></div>' +
                       '<div class="f-row"><label>开场钩子 (Hook)</label><input class="inp" id="ptcr_e_hook" value="' + esc(c.hook || '') + '"></div>' +
-                      '<div class="f-row"><label>短标题 / CTA</label><div style="display:flex;gap:6px"><input class="inp" id="ptcr_e_headline" value="' + esc(c.headline || '') + '" style="flex:1"><input class="inp" id="ptcr_e_cta" value="' + esc(c.cta || '立即選購') + '" style="width:100px"></div></div>' +
+                      '<div class="f-row"><label>短标题 / CTA</label><div style="display:flex;gap:6px"><input class="inp" id="ptcr_e_headline" value="' + esc(c.headline || '') + '" style="flex:1"><input class="inp" id="ptcr_e_cta" value="' + esc(c.cta || '立即選購') + '" style="width:96px"></div></div>' +
                     '</div>' +
-                    '<div class="f-row"><label>主文案 / 分镜脚本</label><textarea class="inp" id="ptcr_e_copy" rows="3">' + esc(c.primaryCopy || '') + '</textarea></div>' +
-                    '<div class="f-row"><label>视觉构图说明</label><input class="inp" id="ptcr_e_vis" value="' + esc(c.visualDirection || '') + '"></div>' +
-                    '<div class="f-row"><label>AI 生图 Prompt</label><input class="inp" id="ptcr_e_prompt" value="' + esc(c.imagePrompt || '') + '"></div>' +
+                    '<div class="f-row"><label>主文案或分镜脚本</label><textarea class="inp" id="ptcr_e_copy" rows="3">' + esc(c.primaryCopy || '') + '</textarea></div>' +
+                    '<div class="f-row"><label>视觉构图</label><input class="inp" id="ptcr_e_vis" value="' + esc(c.visualDirection || '') + '"></div>' +
+                    '<div class="form-grid-2">' +
+                      '<div class="f-row"><label>配图链接 (URL)</label><input class="inp" id="ptcr_e_img" value="' + esc(c.imageUrl || '') + '" placeholder="留空或输入图片 URL"></div>' +
+                      '<div class="f-row"><label>AI 生图 Prompt</label><input class="inp" id="ptcr_e_prompt" value="' + esc(c.imagePrompt || '') + '"></div>' +
+                    '</div>' +
                     '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">' +
                       '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-cancel-edit">取消</button>' +
                       '<button type="button" class="btn btn-primary btn-xs" data-act="pt-cr-save-edit" data-id="' + esc(c.id) + '">' + ico('save', 'sm') + ' 保存修改</button>' +
@@ -1360,58 +1977,79 @@
                   '</div>';
                 }
                 var imgBusy = cd.imgBusyId === c.id;
-                return '<div class="pt-cr-card">' +
+                var stMeta = CREATIVE_STATUS_META[c.status] || CREATIVE_STATUS_META.draft;
+                var quickStatusBtn = '';
+                if (writable) {
+                  if (c.status === 'draft' || c.status === 'rejected') {
+                    quickStatusBtn = '<button type="button" class="btn btn-primary btn-xs" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="approved">' + ico('check', 'sm') + ' 采纳</button>';
+                  } else if (c.status === 'approved') {
+                    quickStatusBtn = '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="testing">设为投放中</button>';
+                  } else if (c.status === 'testing') {
+                    quickStatusBtn = '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="winner">' + ico('sparkles', 'sm') + ' 标记跑量爆款</button>';
+                  }
+                }
+                return '<div class="pt-cr-card' + (c.status === 'rejected' ? ' is-off' : '') + '">' +
                   '<div class="pt-cr-card-hd">' +
                     '<div class="pt-cr-card-hl">' +
                       '<span class="dp-code">' + esc(c.code) + '</span>' +
                       '<strong>' + esc(c.title) + '</strong>' +
                       '<span class="tag tag-gray">' + esc(CREATIVE_TYPE_LABELS[c.creativeType] || c.creativeType) + '</span>' +
                       (c.angle ? '<span class="tag tag-blue">' + esc(c.angle) + '</span>' : '') +
+                      '<span class="tag ' + (c.targetChannel === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[c.targetChannel] || c.targetChannel || 'Facebook') + '</span>' +
                       '<span class="tag ' + (c.source === 'ai' ? 'tag-purple' : 'tag-gray') + '">' + (c.source === 'ai' ? 'AI' : '手工') + '</span>' +
-                      '<span class="pg-m tnum">评分 ' + (c.score || 80) + '</span>' +
+                      '<span class="tag ' + stMeta.cls + '">' + esc(stMeta.label) + '</span>' +
                     '</div>' +
                     '<div class="pt-cr-card-hr">' +
                       (writable
-                        ? '<select class="sel pt-cr-status-sel" data-pt-cr-status="' + esc(c.id) + '">' +
+                        ? '<select class="sel pt-cr-status-sel" data-pt-cr-status="' + esc(c.id) + '" title="切换素材状态">' +
                             Object.keys(CREATIVE_STATUS_META).map(function (k) {
                               return '<option value="' + k + '"' + (c.status === k ? ' selected' : '') + '>' + CREATIVE_STATUS_META[k].label + '</option>';
                             }).join('') +
                           '</select>'
-                        : '<span class="tag ' + ((CREATIVE_STATUS_META[c.status] || CREATIVE_STATUS_META.draft).cls) + '">' + esc((CREATIVE_STATUS_META[c.status] || CREATIVE_STATUS_META.draft).label) + '</span>') +
+                        : '') +
                     '</div>' +
                   '</div>' +
-                  '<div class="pt-cr-body' + (c.imageUrl ? ' has-img' : '') + '">' +
+                  '<div class="pt-cr-body has-img">' +
                     '<div class="pt-cr-content">' +
-                      (c.hook ? '<div class="pt-cr-hook"><span>HOOK</span>' + esc(c.hook) + '</div>' : '') +
+                      (c.hook ? '<div class="pt-cr-hook"><span>开场钩子</span>' + esc(c.hook) + '</div>' : '') +
                       (c.primaryCopy ? '<div class="pt-cr-copy">' + esc(c.primaryCopy).replace(/\n/g, '<br>') + '</div>' : '') +
                       '<div class="pt-cr-meta-row">' +
-                        (c.headline ? '<span>标题：<b>' + esc(c.headline) + '</b></span>' : '') +
-                        (c.cta ? '<span class="tag tag-gray">CTA: ' + esc(c.cta) + '</span>' : '') +
-                        '<span class="pg-m">' + esc(CHANNEL_LABELS[c.targetChannel] || c.targetChannel) + ' · ' + esc(c.updatedAt || '') + '</span>' +
+                        (c.headline ? '<span>短标题：<b>' + esc(c.headline) + '</b></span>' : '') +
+                        (c.cta ? '<span class="tag tag-gray">CTA：' + esc(c.cta) + '</span>' : '') +
+                        '<span class="pg-m">' + esc(c.updatedAt || '') + '</span>' +
                       '</div>' +
-                      (c.visualDirection ? '<div class="pt-cr-vis"><b>视觉/画面：</b>' + esc(c.visualDirection) + '</div>' : '') +
+                      (c.visualDirection ? '<div class="pt-cr-vis"><b>视觉构图：</b>' + esc(c.visualDirection) + '</div>' : '') +
+                      (c.channelSpecSnapshot ? '<div class="pt-cr-spec-line">渠道规范：' + esc(c.channelSpecSnapshot) + '</div>' : '') +
                     '</div>' +
-                    (c.imageUrl
-                      ? '<div class="pt-cr-img-box"><img src="' + esc(c.imageUrl) + '" alt="创意图" data-act="zoom-look" data-url="' + esc(c.imageUrl) + '" data-key="' + esc(c.code) + '"></div>'
-                      : '') +
+                    '<div class="pt-cr-img-box">' +
+                      (c.imageUrl
+                        ? '<img src="' + esc(c.imageUrl) + '" alt="素材配图" data-act="zoom-look" data-url="' + esc(c.imageUrl) + '" data-key="' + esc(c.code) + '">'
+                        : '<div class="pt-cr-img-empty">' +
+                            '<span>暂无配图</span>' +
+                            (writable
+                              ? '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中…' : ' AI 生图') + '</button>'
+                              : '') +
+                          '</div>') +
+                    '</div>' +
                   '</div>' +
                   '<div class="pt-cr-ft">' +
+                    quickStatusBtn +
                     '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-copy" data-id="' + esc(c.id) + '">' + ico('copy', 'sm') + ' 复制文案</button>' +
                     (writable
-                      ? '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中…' : (c.imageUrl ? ' 重新 AI 生图' : ' AI 生成配图')) + '</button>' +
-                        '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-edit" data-id="' + esc(c.id) + '">' + ico('edit', 'sm') + ' 编辑</button>' +
+                      ? '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-edit" data-id="' + esc(c.id) + '">' + ico('edit', 'sm') + ' 编辑</button>' +
+                        '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中…' : (c.imageUrl ? ' 重新 AI 生图' : ' AI 生成配图')) + '</button>' +
                         '<button type="button" class="btn btn-subtle is-danger btn-xs" data-act="pt-cr-del" data-id="' + esc(c.id) + '">' + ico('trash', 'sm') + ' 删除</button>'
                       : '') +
                   '</div>' +
                 '</div>';
               }).join('') +
             '</div>'
-          : '<div style="padding:36px 20px;text-align:center;color:var(--ink-3);font-size:13px">该商品创意库暂无素材，点击上方「AI 生成创意」手动触发 AI 生成，或点击「手工新建创意」。</div>');
+          : '<div style="padding:36px 20px;text-align:center;color:var(--ink-3);font-size:13px">该商品创意库暂无素材，点击上方「AI 生成创意」按联动渠道规范手动触发生成，或点击「手工新建素材」。</div>');
 
     var html = '<div class="drawer-hd">' +
       '<div>' +
         '<h3>商品专属测试创意库 · #' + cd.productId + '</h3>' +
-        '<p class="pg-m" style="margin-top:2px">独立沉淀每款商品的测试广告创意、话术脚本与视觉配图</p>' +
+        '<p class="pg-m" style="margin-top:2px">联动所选渠道标准素材规范，生成与管理创意名称、形式、切入角度、开场钩子、短标题与 CTA、文案/脚本、视觉构图与配图</p>' +
       '</div>' +
       '<button type="button" class="btn btn-subtle btn-icon sm" data-act="close-modal">' + ico('x', 'sm') + '</button>' +
     '</div>' +
@@ -1421,10 +2059,11 @@
           '<img src="' + esc(p.productImageUrl || '../image/placeholder.png') + '" alt="">' +
           '<div class="pt-drawer-prod-info">' +
             '<div class="pt-drawer-prod-t">' + esc(p.title || ('商品 #' + cd.productId)) + '</div>' +
-            '<div class="pt-drawer-prod-s tnum">售价 NT$' + fmtInt(p.sellPrice || 0) + (p.grossMarginPct ? ' · 毛利 ' + p.grossMarginPct + '%' : '') + (cd.testContext ? (' · 主投 ' + esc(CHANNEL_LABELS[cd.testContext.channel] || cd.testContext.channel) + ' · 建议 ' + (cd.testContext.creativeCountPlan || 3) + ' 组创意') : '') + '</div>' +
+            '<div class="pt-drawer-prod-s tnum">售价 NT$' + fmtInt(p.sellPrice || 0) + (p.grossMarginPct ? ' · 毛利 ' + p.grossMarginPct + '%' : '') + ' · 已选渠道 ' + esc(linkedChs.map(function (c) { return CHANNEL_LABELS[c] || c; }).join(' / ')) + '</div>' +
           '</div>' +
           '<span class="pt-drawer-prod-act">' + ico('eye', 'sm') + ' 查看详情</span>' +
         '</div>' +
+        linkedSpecPanel +
         aiGenPanel +
         manualFormHtml +
         statusTabs +
@@ -1432,7 +2071,7 @@
       '</div>' +
     '</div>' +
     '<div class="drawer-ft">' +
-      '<span class="pg-m tnum">共 ' + allCr.length + ' 条创意</span>' +
+      '<span class="pg-m tnum">共 ' + allCr.length + ' 条素材</span>' +
       '<button type="button" class="btn btn-primary btn-sm" data-act="close-modal">完成</button>' +
     '</div>';
 
@@ -1450,33 +2089,42 @@
     cd.genOpts = {
       count: cntEl ? Number(cntEl.value) : 3,
       creativeType: typeEl ? typeEl.value : 'mixed',
-      channel: chEl ? chEl.value : 'meta_fb',
+      channel: chEl ? chEl.value : 'linked',
       instruction: instEl ? instEl.value.trim() : '',
       withImage: imgEl ? imgEl.checked : false
     };
+    var targetChannels = resolveDrawerActiveChannels(cd);
 
     if (!ctx.hasApi()) {
       ensureOfflineLoaded();
       var p = cd.product || { id: cd.productId, title: '测试商品 #' + cd.productId, sellPrice: 680 };
       var arr = state.offlineCreatives[cd.productId] || [];
+      var specs = getSpecsMap();
       var angles = ['痛点解决 / 显瘦百搭', '场景穿搭 / 一衣多穿', '细节质感 / 口碑种草', 'UGC 实穿开箱', '限时促销冲量'];
       var types = ['image_ad', 'short_video', 'carousel', 'ugc_review', 'image_ad'];
       for (var i = 0; i < cd.genOpts.count; i++) {
+        var chKey = targetChannels[i % targetChannels.length] || 'meta_fb';
+        var sp = specs[chKey] || DEFAULT_CHANNEL_SPECS.meta_fb;
+        var cType = cd.genOpts.creativeType === 'mixed'
+          ? (sp.recommendedTypes && sp.recommendedTypes.indexOf(types[i % types.length]) > -1 ? types[i % types.length] : (sp.recommendedTypes[0] || 'image_ad'))
+          : cd.genOpts.creativeType;
+        var ratioHint = (sp.aspectRatios && sp.aspectRatios[0]) || '1:1 (1080×1080)';
         arr.unshift({
           id: 'ptc_' + Date.now().toString(36) + '_' + i,
           productId: cd.productId,
           code: 'CR-' + (1001 + arr.length),
           title: angles[i % angles.length].split(' / ')[0] + ' · ' + String(p.title || '').slice(0, 12),
-          creativeType: cd.genOpts.creativeType === 'mixed' ? types[i % types.length] : cd.genOpts.creativeType,
+          creativeType: cType,
           angle: angles[i % angles.length],
           hook: '还在找实穿显瘦的宝藏单品？这件直接闭眼入！',
-          primaryCopy: '离线演示创意：聚焦「' + (p.title || '') + '」版型与性价比（NT$' + fmtInt(p.sellPrice || 680) + '），' + (cd.genOpts.instruction || '现货快速出货，限时优惠立即选购！'),
-          headline: String(p.title || '').slice(0, 16) + ' · 限时特惠',
-          cta: '立即選購',
-          visualDirection: '清晰自然光棚拍构图，保留商品真实廓形与细节，右上角突出核心卖点标签。',
-          imagePrompt: 'Clean studio commercial fashion ad photo',
-          imageUrl: '',
-          targetChannel: cd.genOpts.channel,
+          primaryCopy: '聚焦「' + (p.title || '') + '」版型与高性价比（NT$' + fmtInt(p.sellPrice || 680) + '），' + (cd.genOpts.instruction || '现货快速出货，限时优惠立即选购！'),
+          headline: (String(p.title || '').slice(0, 14) + ' · 限时特惠').slice(0, (sp.copyRules && sp.copyRules.headlineMaxChars) || 35),
+          cta: (sp.ctaOptions && sp.ctaOptions[0]) || '立即選購',
+          visualDirection: '【' + sp.label + ' · ' + ratioHint + '】' + (sp.visualSpec || '清晰自然光棚拍构图，保留商品真实廓形与细节。'),
+          imagePrompt: 'Clean commercial fashion ad photo for ' + (p.title || 'product') + ', ' + sp.label + ' ' + ratioHint,
+          imageUrl: cd.genOpts.withImage ? (p.productImageUrl || '') : '',
+          targetChannel: chKey,
+          channelSpecSnapshot: getChannelSpecSummary([chKey]),
           status: 'draft',
           source: 'ai',
           aiMode: 'rule',
@@ -1491,13 +2139,14 @@
       saveOfflineState();
       renderCreativeDrawer();
       ctx.render();
-      ctx.toast('离线演示：已生成 ' + cd.genOpts.count + ' 条商品测试创意');
+      ctx.toast('已按 ' + targetChannels.map(function (c) { return CHANNEL_LABELS[c] || c; }).join(' / ') + ' 素材规范生成 ' + cd.genOpts.count + ' 条素材');
       return;
     }
 
     cd.generating = true;
     renderCreativeDrawer();
     ctx.api.aiGenerateProductCreatives(cd.productId, Object.assign({}, cd.genOpts, {
+      channels: targetChannels,
       testItemId: cd.testItemId
     })).then(function (res) {
       if (!state.creativeDrawer || state.creativeDrawer.productId !== cd.productId) return;
@@ -1506,8 +2155,8 @@
       if (res.summary) state.summary = res.summary;
       renderCreativeDrawer();
       fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
-      var lbl = res.mode === 'live' ? 'AI 大模型已生成 ' : '已生成 ';
-      ctx.toast(lbl + ((res.created && res.created.length) || 0) + ' 条创意' + (res.notice ? '（' + res.notice + '）' : ''));
+      var lbl = res.mode === 'live' ? 'AI 大模型已按渠道规范生成 ' : '已按渠道规范生成 ';
+      ctx.toast(lbl + ((res.created && res.created.length) || 0) + ' 条素材' + (res.notice ? '（' + res.notice + '）' : ''));
     }).catch(function (err) {
       if (state.creativeDrawer) {
         state.creativeDrawer.generating = false;
@@ -1517,7 +2166,31 @@
     });
   }
 
-  /* ---------- 其他编辑弹窗（测试集编辑 / 批量调预算周期） ---------- */
+  function updateCreativeStatus(cid, nextCrSt) {
+    if (!ctx.hasApi()) {
+      var cd = state.creativeDrawer;
+      if (cd) {
+        (state.offlineCreatives[cd.productId] || []).forEach(function (c) {
+          if (c.id === cid) { c.status = nextCrSt; c.updatedAt = nowStr(); }
+        });
+        cd.creatives = (state.offlineCreatives[cd.productId] || []).slice();
+        recalcOfflineSummary(); saveOfflineState(); renderCreativeDrawer(); ctx.render();
+      }
+      ctx.toast('已更新状态为「' + ((CREATIVE_STATUS_META[nextCrSt] || {}).label || nextCrSt) + '」');
+      return;
+    }
+    ctx.api.updateProductCreative(cid, { status: nextCrSt }).then(function (res) {
+      if (state.creativeDrawer && res.creative) {
+        state.creativeDrawer.creatives = state.creativeDrawer.creatives.map(function (c) { return c.id === cid ? res.creative : c; });
+        if (res.summary) state.summary = res.summary;
+        renderCreativeDrawer();
+        fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
+      }
+      ctx.toast('已更新状态为「' + ((CREATIVE_STATUS_META[nextCrSt] || {}).label || nextCrSt) + '」');
+    }).catch(function (err) { ctx.toast('更新失败：' + ((err && err.message) || '')); });
+  }
+
+  /* ---------- 其他编辑弹窗（测试集编辑 / 批量配置渠道与参数） ---------- */
   function openEditSetModal(setId) {
     var s = state.sets.find(function (x) { return x.id === setId; });
     if (!s) return;
@@ -1541,19 +2214,27 @@
     var ids = Object.keys(state.checked).filter(function (id) { return state.checked[id]; });
     if (!ids.length) return;
     ctx.openModal(
-      '<div class="modal-hd"><h3>批量调整测试预算与周期（已选 ' + ids.length + ' 款）</h3><button type="button" class="btn btn-subtle btn-icon sm" data-act="close-modal">' + ico('x', 'sm') + '</button></div>' +
+      '<div class="modal-hd"><h3>批量配置渠道与测试参数（已选 ' + ids.length + ' 款）</h3><button type="button" class="btn btn-subtle btn-icon sm" data-act="close-modal">' + ico('x', 'sm') + '</button></div>' +
       '<div class="modal-bd"><div class="stack">' +
-        '<p class="pg-m">仅填写需要统一覆盖的字段，留空的字段将保持各商品原有设置不变。</p>' +
-        '<div class="form-grid-2">' +
-          '<div class="f-row"><label>统一总测试金额（可选）</label><input class="inp tnum" type="number" min="50" step="50" id="pt_bk_budget" placeholder="留空不修改"></div>' +
-          '<div class="f-row"><label>统一测试周期天数（可选）</label><input class="inp tnum" type="number" min="1" max="90" step="1" id="pt_bk_days" placeholder="留空不修改"></div>' +
+        '<p class="pg-m">仅填写或勾选需要统一覆盖的项；留空字段将保持各商品原有设置不变。</p>' +
+        '<div class="f-row"><label>统一覆盖投放渠道（不勾选则保持各自渠道）</label>' +
+          '<div class="pt-ch-chk-grid">' +
+            CHANNEL_KEYS.map(function (k) {
+              return '<label class="pt-ch-chk-item"><input type="checkbox" data-ptbk-ch="' + k + '"><span>' + esc(CHANNEL_LABELS[k]) + '</span></label>';
+            }).join('') +
+          '</div>' +
         '</div>' +
         '<div class="form-grid-2">' +
-          '<div class="f-row"><label>统一主投渠道（可选）</label><select class="sel" id="pt_bk_channel">' +
-            '<option value="">保持各自渠道</option>' +
-            Object.keys(CHANNEL_LABELS).map(function (k) { return '<option value="' + k + '">' + CHANNEL_LABELS[k] + '</option>'; }).join('') +
+          '<div class="f-row"><label>统一测试金额（选填）</label><input class="inp tnum" type="number" min="1" step="50" id="pt_bk_budget" placeholder="留空不修改"></div>' +
+          '<div class="f-row"><label>统一测试周期天数（选填）</label><input class="inp tnum" type="number" min="1" max="365" step="1" id="pt_bk_days" placeholder="留空不修改"></div>' +
+        '</div>' +
+        '<div class="form-grid-2">' +
+          '<div class="f-row"><label>统一出价（选填）</label><select class="sel" id="pt_bk_bid">' +
+            '<option value="__keep__">保持各自出价</option>' +
+            '<option value="">清空出价（留空）</option>' +
+            Object.keys(BID_LABELS).map(function (k) { return '<option value="' + k + '">' + BID_LABELS[k] + '</option>'; }).join('') +
           '</select></div>' +
-          '<div class="f-row"><label>统一测试状态（可选）</label><select class="sel" id="pt_bk_status">' +
+          '<div class="f-row"><label>统一测试状态（选填）</label><select class="sel" id="pt_bk_status">' +
             '<option value="">保持各自状态</option>' +
             Object.keys(ITEM_STATUS_META).map(function (k) { return '<option value="' + k + '">' + ITEM_STATUS_META[k].label + '</option>'; }).join('') +
           '</select></div>' +
@@ -1576,13 +2257,25 @@
     switch (act) {
       case 'pt-view-tab':
         state.viewTab = v === 'all' ? 'all' : 'sets';
+        if (state.viewTab === 'sets') state.activeSetId = '';
         state.checked = {};
+        ctx.render();
+        return true;
+      case 'pt-back-sets':
+        state.viewTab = 'sets';
+        state.activeSetId = '';
+        state.checked = {};
+        ctx.render();
+        return true;
+      case 'pt-display-mode':
+        state.displayMode = v === 'table' ? 'table' : 'grid';
         ctx.render();
         return true;
       case 'pt-refresh':
         fetchSets({ silentRender: false });
         return true;
       case 'pt-select-set':
+        state.viewTab = 'sets';
         state.activeSetId = id || '';
         state.checked = {};
         ctx.render();
@@ -1601,11 +2294,9 @@
         var kwEl = document.getElementById('pt_pick_kw');
         var catEl = document.getElementById('pt_pick_cat');
         var nEl = document.getElementById('pt_man_name');
-        var pEl = document.getElementById('pt_man_profile');
         if (kwEl) state.picker.kw = kwEl.value.trim();
         if (catEl) state.picker.cat = catEl.value;
         if (nEl) state.picker.name = nEl.value;
-        if (pEl) state.picker.budgetProfile = pEl.value;
         loadPickerPage(1);
         return true;
       }
@@ -1639,7 +2330,7 @@
           return true;
         }
         ctx.api.updateProductTestSet(id, { name: name, status: status, note: note }).then(function (res) {
-          applyServerPayload(res, id);
+          applyServerPayload(res, state.activeSetId ? id : '');
           ctx.closeModal();
           ctx.render();
           ctx.toast('测试集已更新');
@@ -1657,11 +2348,12 @@
           onConfirm: function () {
             if (!ctx.hasApi()) {
               state.sets = state.sets.filter(function (x) { return x.id !== id; });
-              state.activeSetId = state.sets.length ? state.sets[0].id : '';
+              if (state.activeSetId === id) state.activeSetId = '';
               recalcOfflineSummary(); saveOfflineState(); ctx.render(); ctx.toast('已删除测试集');
               return;
             }
             ctx.api.deleteProductTestSet(id).then(function (res) {
+              if (state.activeSetId === id) state.activeSetId = '';
               applyServerPayload(res);
               ctx.render();
               ctx.toast('已删除测试集');
@@ -1676,29 +2368,12 @@
       case 'pt-save-config':
         saveItemConfig(id);
         return true;
-      case 'pt-item-reset-smart':
-      case 'pt-item-recompute': {
-        var isRecomp = act === 'pt-item-recompute';
-        if (!ctx.hasApi()) {
-          var found = findItemById(id);
-          if (found) {
-            var sm = found.item.smartDefaults || {};
-            Object.assign(found.item, sm, { isCustomized: false, updatedAt: nowStr() });
-            recalcOfflineSummary(); saveOfflineState();
-            openItemConfigDrawer(id);
-            ctx.render();
-          }
-          ctx.toast('已恢复智能默认参数');
-          return true;
-        }
-        ctx.api.updateProductTestItem(id, isRecomp ? { recomputeSmartDefaults: true } : { resetToSmartDefaults: true }).then(function (res) {
-          applyServerPayload(res);
-          ctx.render();
-          openItemConfigDrawer(id);
-          ctx.toast(isRecomp ? '已按最新商品数据重新智能测算参数' : '已恢复智能默认测试参数');
-        }).catch(function (err) { ctx.toast('操作失败：' + ((err && err.message) || '')); });
+      case 'pt-item-fill-smart':
+        fillSmartReferenceIntoForm(id);
         return true;
-      }
+      case 'pt-item-clear-params':
+        clearConfigFormToDefaults();
+        return true;
       case 'pt-del-item': {
         if (!ctx.hasApi()) {
           state.sets.forEach(function (s) { s.items = (s.items || []).filter(function (x) { return x.id !== id; }); });
@@ -1729,19 +2404,29 @@
         }).catch(function (err) { ctx.toast('批量操作失败：' + ((err && err.message) || '')); });
         return true;
       }
-      case 'pt-bulk-reset-smart': {
-        var rIds = Object.keys(state.checked).filter(function (k) { return state.checked[k]; });
-        if (!rIds.length) return true;
+      case 'pt-bulk-clear-params': {
+        var cIds = Object.keys(state.checked).filter(function (k) { return state.checked[k]; });
+        if (!cIds.length) return true;
         if (!ctx.hasApi()) {
-          rIds.forEach(function (iid) { var f = findItemById(iid); if (f && f.item.smartDefaults) Object.assign(f.item, f.item.smartDefaults, { isCustomized: false }); });
-          recalcOfflineSummary(); saveOfflineState(); state.checked = {}; ctx.render(); ctx.toast('已批量恢复智能默认');
+          cIds.forEach(function (iid) {
+            var f = findItemById(iid);
+            if (!f) return;
+            Object.assign(f.item, {
+              testBudget: null, dailyBudget: null, testDays: null,
+              channel: 'meta_fb', channels: ['meta_fb'], bidStrategy: '',
+              targetAudience: '', targetCpa: null, targetRoas: null, targetCtr: null,
+              stopLossSpend: null, scaleRule: '', creativeCountPlan: null,
+              hasConfiguredParams: false, isCustomized: false
+            });
+          });
+          recalcOfflineSummary(); saveOfflineState(); state.checked = {}; ctx.render(); ctx.toast('已清空选填参数并恢复默认 Facebook 渠道');
           return true;
         }
-        ctx.api.bulkUpdateProductTestItems({ ids: rIds, resetToSmartDefaults: true }).then(function (res) {
+        ctx.api.bulkUpdateProductTestItems({ ids: cIds, clearOptionalParams: true }).then(function (res) {
           applyServerPayload(res);
           state.checked = {};
           ctx.render();
-          ctx.toast('已为 ' + (res.updatedCount || rIds.length) + ' 款商品恢复智能默认参数');
+          ctx.toast('已为 ' + (res.updatedCount || cIds.length) + ' 款商品清空选填参数');
         }).catch(function (err) { ctx.toast('操作失败：' + ((err && err.message) || '')); });
         return true;
       }
@@ -1752,27 +2437,36 @@
         var bIds = Object.keys(state.checked).filter(function (k) { return state.checked[k]; });
         if (!bIds.length) return true;
         var patch = { ids: bIds };
+        var bkChBoxes = document.querySelectorAll('input[data-ptbk-ch]:checked');
+        var bkChs = [];
+        for (var bi = 0; bi < bkChBoxes.length; bi++) bkChs.push(bkChBoxes[bi].getAttribute('data-ptbk-ch'));
+        if (bkChs.length) {
+          patch.channels = bkChs;
+          patch.channel = bkChs[0];
+        }
         var bVal = (document.getElementById('pt_bk_budget') || {}).value;
         var dVal = (document.getElementById('pt_bk_days') || {}).value;
-        var cVal = (document.getElementById('pt_bk_channel') || {}).value;
+        var bidVal = (document.getElementById('pt_bk_bid') || {}).value;
         var sVal = (document.getElementById('pt_bk_status') || {}).value;
         if (bVal) patch.testBudget = Number(bVal);
         if (dVal) patch.testDays = Number(dVal);
-        if (cVal) patch.channel = cVal;
+        if (bidVal !== '__keep__') patch.bidStrategy = bidVal;
         if (sVal) patch.status = sVal;
-        if (Object.keys(patch).length <= 1) { ctx.toast('请至少填写一项需要批量调整的参数'); return true; }
+        if (Object.keys(patch).length <= 1) { ctx.toast('请至少填写或勾选一项需要批量调整的参数'); return true; }
         if (!ctx.hasApi()) {
           bIds.forEach(function (iid) {
             var f = findItemById(iid);
             if (!f) return;
+            if (patch.channels) { f.item.channels = patch.channels.slice(); f.item.channel = patch.channels[0]; }
             if (patch.testBudget) f.item.testBudget = patch.testBudget;
             if (patch.testDays) f.item.testDays = patch.testDays;
-            if (patch.testBudget || patch.testDays) f.item.dailyBudget = Math.round(f.item.testBudget / Math.max(1, f.item.testDays));
-            if (patch.channel) f.item.channel = patch.channel;
+            if (hasOptNum(f.item.testBudget) && hasOptNum(f.item.testDays)) {
+              f.item.dailyBudget = Math.round(f.item.testBudget / Math.max(1, f.item.testDays));
+            }
+            if (patch.bidStrategy !== undefined) f.item.bidStrategy = patch.bidStrategy;
             if (patch.status) f.item.status = patch.status;
-            f.item.isCustomized = true;
           });
-          recalcOfflineSummary(); saveOfflineState(); state.checked = {}; ctx.closeModal(); ctx.render(); ctx.toast('批量调整已生效');
+          recalcOfflineSummary(); saveOfflineState(); state.checked = {}; ctx.closeModal(); ctx.render(); ctx.toast('批量配置已生效');
           return true;
         }
         ctx.api.bulkUpdateProductTestItems(patch).then(function (res) {
@@ -1827,6 +2521,7 @@
         if (!cd) return true;
         var title = ((document.getElementById('ptcr_m_title') || {}).value || '').trim();
         if (!title) { ctx.toast('请输入创意名称'); return true; }
+        var chSel = (document.getElementById('ptcr_m_ch') || {}).value || 'meta_fb';
         var body = {
           title: title,
           creativeType: (document.getElementById('ptcr_m_type') || {}).value || 'image_ad',
@@ -1836,7 +2531,9 @@
           cta: ((document.getElementById('ptcr_m_cta') || {}).value || '立即選購').trim(),
           primaryCopy: ((document.getElementById('ptcr_m_copy') || {}).value || '').trim(),
           visualDirection: ((document.getElementById('ptcr_m_vis') || {}).value || '').trim(),
-          targetChannel: (cd.genOpts && cd.genOpts.channel) || 'meta_fb',
+          imageUrl: ((document.getElementById('ptcr_m_img') || {}).value || '').trim(),
+          targetChannel: chSel,
+          channelSpecSnapshot: getChannelSpecSummary([chSel]),
           testItemId: cd.testItemId || '',
           source: 'manual'
         };
@@ -1849,7 +2546,6 @@
             code: 'CR-' + (1001 + list.length),
             status: 'draft',
             score: 82,
-            imageUrl: '',
             imagePrompt: '',
             createdAt: nowStr(),
             updatedAt: nowStr()
@@ -1868,7 +2564,7 @@
           if (res.summary) state.summary = res.summary;
           renderCreativeDrawer();
           fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
-          ctx.toast('已新增手工创意');
+          ctx.toast('已新增手工素材');
         }).catch(function (err) { ctx.toast('新增失败：' + ((err && err.message) || '')); });
         return true;
       }
@@ -1877,6 +2573,9 @@
           state.creativeDrawer.statusFilter = v || 'all';
           renderCreativeDrawer();
         }
+        return true;
+      case 'pt-cr-quick-status':
+        if (id && v) updateCreativeStatus(id, v);
         return true;
       case 'pt-cr-edit':
         if (state.creativeDrawer) {
@@ -1893,15 +2592,19 @@
       case 'pt-cr-save-edit': {
         var cdE = state.creativeDrawer;
         if (!cdE) return true;
+        var editCh = (document.getElementById('ptcr_e_ch') || {}).value || 'meta_fb';
         var patchCr = {
           title: ((document.getElementById('ptcr_e_title') || {}).value || '').trim(),
           creativeType: (document.getElementById('ptcr_e_type') || {}).value,
           angle: ((document.getElementById('ptcr_e_angle') || {}).value || '').trim(),
+          targetChannel: editCh,
+          channelSpecSnapshot: getChannelSpecSummary([editCh]),
           hook: ((document.getElementById('ptcr_e_hook') || {}).value || '').trim(),
           headline: ((document.getElementById('ptcr_e_headline') || {}).value || '').trim(),
           cta: ((document.getElementById('ptcr_e_cta') || {}).value || '').trim(),
           primaryCopy: ((document.getElementById('ptcr_e_copy') || {}).value || '').trim(),
           visualDirection: ((document.getElementById('ptcr_e_vis') || {}).value || '').trim(),
+          imageUrl: ((document.getElementById('ptcr_e_img') || {}).value || '').trim(),
           imagePrompt: ((document.getElementById('ptcr_e_prompt') || {}).value || '').trim()
         };
         if (!patchCr.title) { ctx.toast('创意名称不能为空'); return true; }
@@ -1912,7 +2615,7 @@
           cdE.editingId = '';
           saveOfflineState();
           renderCreativeDrawer();
-          ctx.toast('已更新创意');
+          ctx.toast('已更新素材');
           return true;
         }
         ctx.api.updateProductCreative(id, patchCr).then(function (res) {
@@ -1920,7 +2623,7 @@
           state.creativeDrawer.creatives = state.creativeDrawer.creatives.map(function (c) { return c.id === id ? res.creative : c; });
           state.creativeDrawer.editingId = '';
           renderCreativeDrawer();
-          ctx.toast('已保存创意修改');
+          ctx.toast('已保存素材修改');
         }).catch(function (err) { ctx.toast('保存失败：' + ((err && err.message) || '')); });
         return true;
       }
@@ -1929,10 +2632,12 @@
         var hit = cdC && (cdC.creatives || []).find(function (c) { return c.id === id; });
         if (hit && ctx.copyText) {
           var fullText = [
-            hit.hook ? ('【Hook】' + hit.hook) : '',
-            hit.primaryCopy || '',
-            hit.headline ? ('【标题】' + hit.headline) : '',
-            hit.cta ? ('【CTA】' + hit.cta) : ''
+            hit.title ? ('【创意名称】' + hit.title) : '',
+            hit.hook ? ('【开场钩子】' + hit.hook) : '',
+            hit.primaryCopy ? ('【主文案/分镜脚本】\n' + hit.primaryCopy) : '',
+            hit.headline ? ('【短标题】' + hit.headline) : '',
+            hit.cta ? ('【CTA】' + hit.cta) : '',
+            hit.visualDirection ? ('【视觉构图】' + hit.visualDirection) : ''
           ].filter(Boolean).join('\n');
           ctx.copyText(fullText, hit.code + ' 创意文案');
         }
@@ -1954,7 +2659,7 @@
             state.creativeDrawer.creatives = state.creativeDrawer.creatives.map(function (c) { return c.id === id ? res.creative : c; });
           }
           renderCreativeDrawer();
-          ctx.toast('已为创意生成 AI 配图');
+          ctx.toast('已按渠道规范生成 AI 配图');
         }).catch(function (err) {
           if (state.creativeDrawer) {
             state.creativeDrawer.imgBusyId = '';
@@ -1971,7 +2676,7 @@
           state.offlineCreatives[cdD.productId] = (state.offlineCreatives[cdD.productId] || []).filter(function (c) { return c.id !== id; });
           cdD.creatives = state.offlineCreatives[cdD.productId].slice();
           recalcOfflineSummary(); saveOfflineState();
-          renderCreativeDrawer(); ctx.render(); ctx.toast('已删除创意');
+          renderCreativeDrawer(); ctx.render(); ctx.toast('已删除素材');
           return true;
         }
         ctx.api.deleteProductCreative(id).then(function (res) {
@@ -1980,7 +2685,7 @@
           if (res.summary) state.summary = res.summary;
           renderCreativeDrawer();
           fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
-          ctx.toast('已删除创意');
+          ctx.toast('已删除素材');
         }).catch(function (err) { ctx.toast('删除失败：' + ((err && err.message) || '')); });
         return true;
       }
@@ -2009,6 +2714,25 @@
       if (t.checked) state.picker.selected[pid] = true;
       else delete state.picker.selected[pid];
       renderManualPickerModal();
+      return true;
+    }
+    if (t.hasAttribute('data-ptc-ch')) {
+      if (t.parentElement) t.parentElement.classList.toggle('is-on', t.checked);
+      refreshConfigChannelSpecsDom();
+      return true;
+    }
+    if (t.hasAttribute('data-ptbk-ch')) {
+      if (t.parentElement) t.parentElement.classList.toggle('is-on', t.checked);
+      return true;
+    }
+    if (t.id === 'ptcr_gen_ch') {
+      refreshCreativeSpecPanelDom();
+      return true;
+    }
+    if (t.hasAttribute('data-pt-set-filter')) {
+      var sk = t.getAttribute('data-pt-set-filter');
+      state.setFilter[sk] = t.value;
+      ctx.render();
       return true;
     }
     if (t.hasAttribute('data-pt-filter')) {
@@ -2042,7 +2766,7 @@
         return true;
       }
       ctx.api.updateProductTestSet(sid, { status: nextSt }).then(function (res) {
-        applyServerPayload(res, sid);
+        applyServerPayload(res, state.activeSetId ? sid : '');
         ctx.render();
         ctx.toast('已更新测试集状态');
       }).catch(function (err) { ctx.toast('更新失败：' + ((err && err.message) || '')); });
@@ -2065,26 +2789,7 @@
       return true;
     }
     if (t.hasAttribute('data-pt-cr-status')) {
-      var cid = t.getAttribute('data-pt-cr-status');
-      var nextCrSt = t.value;
-      if (!ctx.hasApi()) {
-        var cd = state.creativeDrawer;
-        if (cd) {
-          (state.offlineCreatives[cd.productId] || []).forEach(function (c) { if (c.id === cid) c.status = nextCrSt; });
-          cd.creatives = (state.offlineCreatives[cd.productId] || []).slice();
-          recalcOfflineSummary(); saveOfflineState(); renderCreativeDrawer(); ctx.render();
-        }
-        return true;
-      }
-      ctx.api.updateProductCreative(cid, { status: nextCrSt }).then(function (res) {
-        if (state.creativeDrawer && res.creative) {
-          state.creativeDrawer.creatives = state.creativeDrawer.creatives.map(function (c) { return c.id === cid ? res.creative : c; });
-          if (res.summary) state.summary = res.summary;
-          renderCreativeDrawer();
-          fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
-        }
-        ctx.toast('已更新创意状态');
-      }).catch(function (err) { ctx.toast('更新失败：' + ((err && err.message) || '')); });
+      updateCreativeStatus(t.getAttribute('data-pt-cr-status'), t.value);
       return true;
     }
     return false;
@@ -2092,24 +2797,30 @@
 
   function handleInput(t) {
     if (!t) return false;
-    // Budget / days / daily live linkage inside config drawer
+    // 仅在相关数值均填写为正数时自动联动计算，保留选填留空行为
     if (t.id === 'ptc_budget' || t.id === 'ptc_days') {
       var bEl = document.getElementById('ptc_budget');
       var dEl = document.getElementById('ptc_days');
       var dyEl = document.getElementById('ptc_daily');
-      if (bEl && dEl && dyEl) {
+      if (bEl && dEl && dyEl && bEl.value.trim() && dEl.value.trim()) {
         var b = Number(bEl.value);
-        var d = Math.max(1, Number(dEl.value) || 1);
-        if (Number.isFinite(b) && b > 0) dyEl.value = String(Math.round(b / d));
+        var d = Number(dEl.value);
+        if (Number.isFinite(b) && b > 0 && Number.isFinite(d) && d > 0) {
+          dyEl.value = String(Math.max(1, Math.round(b / d)));
+        }
       }
       return true;
     }
     if (t.id === 'ptc_daily') {
       var bEl2 = document.getElementById('ptc_budget');
       var dEl2 = document.getElementById('ptc_days');
-      var dy = Number(t.value);
-      var d2 = Math.max(1, Number(dEl2 && dEl2.value) || 1);
-      if (bEl2 && Number.isFinite(dy) && dy > 0) bEl2.value = String(Math.round(dy * d2));
+      if (bEl2 && dEl2 && t.value.trim() && dEl2.value.trim()) {
+        var dy = Number(t.value);
+        var d2 = Number(dEl2.value);
+        if (Number.isFinite(dy) && dy > 0 && Number.isFinite(d2) && d2 > 0) {
+          bEl2.value = String(Math.round(dy * d2));
+        }
+      }
       return true;
     }
     return false;
@@ -2117,6 +2828,13 @@
 
   function handleSearchInput(t, immediate) {
     if (!t) return false;
+    if (t.id === 'pt_set_kw') {
+      state.setFilter.kw = t.value;
+      ctx.render();
+      var inpS = document.getElementById('pt_set_kw');
+      if (inpS) { inpS.focus(); try { inpS.setSelectionRange(inpS.value.length, inpS.value.length); } catch (e) {} }
+      return true;
+    }
     if (t.id === 'pt_kw') {
       state.filter.kw = t.value;
       ctx.render();
@@ -2133,6 +2851,13 @@
   }
 
   function handleClearSearch(targetId) {
+    if (targetId === 'pt_set_kw') {
+      state.setFilter.kw = '';
+      ctx.render();
+      var inpS = document.getElementById('pt_set_kw');
+      if (inpS) inpS.focus();
+      return true;
+    }
     if (targetId === 'pt_kw') {
       state.filter.kw = '';
       ctx.render();

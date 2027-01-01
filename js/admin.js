@@ -10374,7 +10374,7 @@
         else if (clearTarget === 'user_kw') ST.userFilter.kw = '';
         else if (clearTarget === 'raw_kw' && RAW) { RAW.handleClearSearch('raw_kw'); break; }
         else if (clearTarget === 'gght_reco_kw' && GGHT) { GGHT.handleClearSearch('gght_reco_kw'); break; }
-        else if (clearTarget === 'pt_kw' && PTEST) { PTEST.handleClearSearch('pt_kw'); break; }
+        else if ((clearTarget === 'pt_kw' || clearTarget === 'pt_set_kw') && PTEST) { PTEST.handleClearSearch(clearTarget); break; }
         render();
         var clearedInp = clearTarget ? document.getElementById(clearTarget) : null;
         if (clearedInp) clearedInp.focus();
@@ -10918,6 +10918,7 @@
       case 'gght_reco_kw':
         return !!(GGHT && GGHT.handleSearchInput(t, immediate));
       case 'pt_kw':
+      case 'pt_set_kw':
       case 'pt_pick_kw':
         return !!(PTEST && PTEST.handleSearchInput(t, immediate));
       case 'pm_kw':
