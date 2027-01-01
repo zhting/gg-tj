@@ -1228,7 +1228,10 @@ input[type="checkbox"] {
 
 .pp-clickable { cursor: pointer; }
 .pp-clickable:hover .pg-t,
-.pp-clickable:hover .bi-t { color: var(--pink); }
+.pp-clickable:hover .bi-t,
+.pp-clickable:hover .pt-prod-title,
+.pp-clickable:hover .pt-picker-t,
+.pp-clickable:hover .pt-drawer-prod-t { color: var(--pink); }
 .pg-chip.pp-clickable:hover { border-color: var(--border-strong); background: var(--surface); }
 
 .cat-crumb {
@@ -1634,6 +1637,9 @@ input[type="checkbox"] {
   display: flex;
   justify-content: flex-end;
   animation: fadeIn .14s ease-out;
+}
+.drawer-mask.is-preview-layer {
+  z-index: 125;
 }
 .adm-drawer {
   width: min(560px, 96vw);
@@ -4299,12 +4305,28 @@ textarea.inp {
   border-radius: 8px;
   border: 1px solid var(--border);
   background: #fff;
-  cursor: pointer;
   transition: border-color .12s, background .12s;
 }
 .pt-picker-row:hover { border-color: var(--border-strong, #cbd5e1); background: var(--bg); }
 .pt-picker-row.is-sel { border-color: var(--accent); background: rgba(17, 17, 20, .035); }
-.pt-picker-row.is-disabled { opacity: .55; cursor: not-allowed; }
+.pt-picker-row.is-disabled { opacity: .72; }
+.pt-picker-chk {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  padding: 0 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.pt-picker-row.is-disabled .pt-picker-chk { cursor: not-allowed; }
+.pt-picker-prod {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
 .pt-picker-row img {
   width: 38px;
   height: 38px;
@@ -4316,6 +4338,7 @@ textarea.inp {
 .pt-picker-info { min-width: 0; flex: 1; }
 .pt-picker-t { font-size: 12px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-picker-s { font-size: 11px; color: var(--ink-3); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-picker-eye { flex-shrink: 0; }
 .pt-picker-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; }
 
 /* 抽屉公用商品条与智能推荐依据 */
@@ -4327,6 +4350,11 @@ textarea.inp {
   border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--bg);
+  transition: border-color .12s, background .12s;
+}
+.pt-drawer-prod.pp-clickable:hover {
+  border-color: var(--border-strong, #cbd5e1);
+  background: #fff;
 }
 .pt-drawer-prod img {
   width: 48px;
@@ -4339,6 +4367,17 @@ textarea.inp {
 .pt-drawer-prod-info { min-width: 0; flex: 1; }
 .pt-drawer-prod-t { font-size: 13px; font-weight: 600; color: var(--ink); }
 .pt-drawer-prod-s { font-size: 11.5px; color: var(--ink-3); margin-top: 3px; line-height: 1.45; }
+.pt-drawer-prod-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.pt-drawer-prod.pp-clickable:hover .pt-drawer-prod-act { color: var(--pink); }
 
 .pt-smart-banner {
   padding: 10px 12px;
