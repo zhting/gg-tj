@@ -6638,6 +6638,8 @@
 
   /* ---------- 弹窗、右侧抽屉、命令面板 & Toast ---------- */
   var pendingConfirmFn = null;
+  var previewDetailReqSeq = 0;
+  var previewCurrentPid = null;
   function openModal(html, opts) {
     closeCommandPalette();
     closeModal();
@@ -6656,7 +6658,24 @@
     m.innerHTML = '<div class="drawer-mask" data-act="close-modal"><div class="adm-drawer' + sizeCls + '">' + html + '</div></div>';
     document.body.appendChild(m);
   }
+  function openPreviewDrawer(html, opts) {
+    closeCommandPalette();
+    var existing = document.getElementById('adm-preview-modal');
+    if (existing) existing.remove();
+    var m = document.createElement('div');
+    m.id = 'adm-preview-modal';
+    var sizeCls = opts && opts.wide ? ' is-wide' : (opts && opts.narrow ? ' is-narrow' : '');
+    m.innerHTML = '<div class="drawer-mask is-preview-layer" data-act="close-preview-modal"><div class="adm-drawer' + sizeCls + '">' + html + '</div></div>';
+    document.body.appendChild(m);
+  }
+  function closePreviewModal() {
+    previewDetailReqSeq++;
+    previewCurrentPid = null;
+    var m = document.getElementById('adm-preview-modal');
+    if (m) m.remove();
+  }
   function closeModal() {
+    closePreviewModal();
     pendingConfirmFn = null;
     ST.reviewQueue = null;
     ST.quickEditId = null;
@@ -7870,9 +7889,8 @@
     );
   }
 
-  var previewDetailReqSeq = 0;
-  var previewCurrentPid = null;
   function openProductPreviewModal(pid) {
+    if (!Number.isFinite(pid) || pid <= 0) return;
     previewCurrentPid = pid;
     var localP = PM[pid];
     var snailItem = SNAIL_MALL_MAP[pid];
@@ -7880,8 +7898,8 @@
     if (!p) {
       if (HAS_API) {
         var reqSeqMiss = ++previewDetailReqSeq;
-        openDrawer(
-          '<div class="drawer-hd"><h3>商品详情 <span class="dp-code">#' + pid + '</span></h3><button class="modal-close" data-act="close-modal">×</button></div>' +
+        openPreviewDrawer(
+          '<div class="drawer-hd"><h3>商品详情 <span class="dp-code">#' + pid + '</span></h3><button class="modal-close" data-act="close-preview-modal">×</button></div>' +
           '<div class="drawer-bd"><div class="pg-m" style="padding:36px;text-align:center">正在从 SQLite 加载商品详情…</div></div>',
           { wide: true }
         );
@@ -7892,10 +7910,10 @@
             openProductPreviewModal(pid);
           } else {
             toast('未找到商品 #' + pid);
-            closeModal();
+            closePreviewModal();
           }
         }).catch(function () {
-          if (reqSeqMiss === previewDetailReqSeq) { toast('未找到商品 #' + pid); closeModal(); }
+          if (reqSeqMiss === previewDetailReqSeq) { toast('未找到商品 #' + pid); closePreviewModal(); }
         });
         return;
       }
@@ -7989,12 +8007,12 @@
         '</div>'
       : (needFullDetail ? '<div class="pg-m" style="padding:6px 0">正在按需加载商品详情图与完整参数…</div>' : '');
 
-    openDrawer(
+    openPreviewDrawer(
       '<div class="drawer-hd">' +
         '<h3>商品详情 <button type="button" class="dp-code" data-act="copy-text" data-copy="' + pid + '" title="点击复制 SPU ID">#' + pid + '</button>' +
           (barcode ? ' <button type="button" class="dp-code" data-act="copy-text" data-copy="' + esc(barcode) + '" title="点击复制条码">' + esc(barcode) + '</button>' : '') +
         '</h3>' +
-        '<button class="modal-close" data-act="close-modal">×</button>' +
+        '<button class="modal-close" data-act="close-preview-modal">×</button>' +
       '</div>' +
       '<div class="drawer-bd">' +
         '<div class="pp-grid">' +
@@ -8082,7 +8100,7 @@
             ? '<a class="btn btn-ghost btn-sm" href="../shop/index.html#/p/' + pid + '" target="_blank">前台预览 ↗</a>'
             : '') +
         '</div>' +
-        '<button class="btn btn-ghost btn-sm" data-act="close-modal">关闭</button>' +
+        '<button class="btn btn-ghost btn-sm" data-act="close-preview-modal">关闭</button>' +
       '</div>',
       { wide: true }
     );
@@ -10607,6 +10625,9 @@
       case 'close-modal':
         if ((!el.classList.contains('modal-mask') && !el.classList.contains('drawer-mask')) || e.target === el) closeModal();
         break;
+      case 'close-preview-modal':
+        if ((!el.classList.contains('modal-mask') && !el.classList.contains('drawer-mask')) || e.target === el) closePreviewModal();
+        break;
       case 'pv-pick':
         ST.previewPicks[sIdx] = pid;
         if (ST.previewSlotColors) delete ST.previewSlotColors[sIdx];
@@ -11344,10 +11365,11 @@
     }
 
     var modalEl = document.getElementById('adm-modal');
+    var previewModalEl = document.getElementById('adm-preview-modal');
     var active = document.activeElement;
 
     // 快捷编辑抽屉 Enter 快速保存
-    if (modalEl && ST.quickEditId && key === 'Enter' && !e.shiftKey && !hasMod) {
+    if (!previewModalEl && modalEl && ST.quickEditId && key === 'Enter' && !e.shiftKey && !hasMod) {
       if (active && (active.id === 'qe_name' || active.id === 'qe_tpl' || active.id === 'qe_rate' || active.id === 'qe_rate_zhe')) {
         e.preventDefault();
         saveQuickEditDrawer(ST.quickEditId);
@@ -11356,7 +11378,7 @@
     }
 
     // 搭配折扣设置抽屉 Enter 快速保存
-    if (modalEl && ST.discountModal && key === 'Enter' && !e.shiftKey && !hasMod) {
+    if (!previewModalEl && modalEl && ST.discountModal && key === 'Enter' && !e.shiftKey && !hasMod) {
       if (active && (active.id === 'dm_rate_zhe' || active.id === 'dm_rate_range')) {
         e.preventDefault();
         applyDiscountModal();
@@ -11365,14 +11387,14 @@
     }
 
     // 商品测试手动选品弹窗搜索回车
-    if (modalEl && key === 'Enter' && active && active.id === 'pt_pick_kw' && PTEST) {
+    if (!previewModalEl && modalEl && key === 'Enter' && active && active.id === 'pt_pick_kw' && PTEST) {
       e.preventDefault();
       PTEST.handleSearchInput(active, true);
       return;
     }
 
     // 蜗牛购按 ID 拉取输入框回车
-    if (!modalEl && key === 'Enter' && active && active.id === 'wn_pull_id_inp') {
+    if (!modalEl && !previewModalEl && key === 'Enter' && active && active.id === 'wn_pull_id_inp') {
       e.preventDefault();
       var pullBtn = document.querySelector('[data-act="wn-pull-by-id"]');
       if (pullBtn) pullBtn.click();
@@ -11380,7 +11402,7 @@
     }
 
     // 蜗牛购及本地商品搜索框回车立即查询
-    if (!modalEl && key === 'Enter' && active && HAS_API) {
+    if (!modalEl && !previewModalEl && key === 'Enter' && active && HAS_API) {
       if (active.id === 'snail_kw') {
         e.preventDefault();
         if (window.__snailKwTimer) { clearTimeout(window.__snailKwTimer); window.__snailKwTimer = null; }
@@ -11408,8 +11430,13 @@
       }
     }
 
-    // Escape：依次关闭弹窗/抽屉 -> 顶栏下拉菜单 -> 失焦输入框 -> 清空当前多选
+    // Escape：依次关闭商品详情抽屉 -> 弹窗/抽屉 -> 顶栏下拉菜单 -> 失焦输入框 -> 清空当前多选
     if (key === 'Escape') {
+      if (previewModalEl) {
+        e.preventDefault();
+        closePreviewModal();
+        return;
+      }
       if (modalEl) {
         e.preventDefault();
         closeModal();
@@ -11453,7 +11480,7 @@
     }
 
     // 待审核极速审核模式快捷键
-    if (modalEl && ST.reviewQueue && !isEditableTarget(active) && !hasMod && !e.altKey) {
+    if (!previewModalEl && modalEl && ST.reviewQueue && !isEditableTarget(active) && !hasMod && !e.altKey) {
       if (lower === 'a') {
         e.preventDefault();
         fastReviewApprove();
@@ -11489,7 +11516,7 @@
     }
 
     // 以下全局单键快捷键仅在无弹窗且未聚焦输入框时生效
-    if (modalEl || isEditableTarget(active) || hasMod || e.altKey) return;
+    if (modalEl || previewModalEl || isEditableTarget(active) || hasMod || e.altKey) return;
 
     if (key === '/') {
       var searchInp = root.querySelector('.search-box input');

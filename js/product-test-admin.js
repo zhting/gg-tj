@@ -533,7 +533,7 @@
             '<th>智能推荐指标与止损</th>' +
             '<th style="width:106px">测试创意库</th>' +
             '<th style="width:98px">测试状态</th>' +
-            '<th style="width:96px">操作</th>' +
+            '<th style="width:128px">操作</th>' +
           '</tr></thead>' +
           '<tbody>' +
             items.map(function (it) {
@@ -546,7 +546,7 @@
                 : '<span class="tag tag-gray">手动选入</span>';
               return '<tr class="' + (isSel ? 'is-selected' : '') + (it.status === 'eliminated' ? ' is-off' : '') + '">' +
                 '<td><input type="checkbox"' + (isSel ? ' checked' : '') + ' data-pt-chk="' + esc(it.id) + '"></td>' +
-                '<td><div class="pt-prod-cell">' +
+                '<td><div class="pt-prod-cell pp-clickable" data-act="preview-product" data-pid="' + it.productId + '" title="点击预览商品详情">' +
                   '<img class="pt-prod-img" src="' + esc(p.productImageUrl || '../image/placeholder.png') + '" alt="">' +
                   '<div class="pt-prod-info">' +
                     '<div class="pt-prod-head">' +
@@ -606,6 +606,7 @@
                     : '<span class="tag ' + ((ITEM_STATUS_META[it.status] || ITEM_STATUS_META.pending).cls) + '">' + esc((ITEM_STATUS_META[it.status] || ITEM_STATUS_META.pending).label) + '</span>') +
                 '</td>' +
                 '<td><div class="pg-ops">' +
+                  '<button type="button" class="btn btn-subtle btn-icon sm" data-act="preview-product" data-pid="' + it.productId + '" title="预览详情">' + ico('eye', 'sm') + '</button>' +
                   '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-config" data-id="' + esc(it.id) + '" title="编辑测试预算、周期与智能推荐参数">' + ico('sliders', 'sm') + ' 设置</button>' +
                   (writable
                     ? '<button type="button" class="btn btn-subtle is-danger btn-icon sm" data-act="pt-del-item" data-id="' + esc(it.id) + '" title="从测试集移除">' + ico('trash', 'sm') + '</button>'
@@ -912,15 +913,20 @@
                 var img = p.productImageUrl || ((p.productSkus && p.productSkus[0] && p.productSkus[0].productImageUrl)) || '../image/placeholder.png';
                 var price = Math.round(Number(p.minPrice) || Number(p.maxPrice) || Number(p.originalPrice) || 0);
                 var catTxt = Array.isArray(p.catPath) ? p.catPath.filter(Boolean).join(' / ') : (p.categoryName || p.catL1 || '');
-                return '<label class="pt-picker-row' + (checked ? ' is-sel' : '') + (inSet ? ' is-disabled' : '') + '">' +
-                  '<input type="checkbox"' + (checked ? ' checked' : '') + (inSet ? ' disabled' : '') + ' data-pt-pick-pid="' + pid + '">' +
-                  '<img src="' + esc(img) + '" alt="">' +
-                  '<div class="pt-picker-info">' +
-                    '<div class="pt-picker-t">' + esc(p.title || ('商品 #' + pid)) + '</div>' +
-                    '<div class="pt-picker-s tnum">#' + pid + (catTxt ? ' · ' + esc(catTxt) : '') + (price ? ' · NT$' + fmtInt(price) : '') + ' · 库存 ' + fmtInt(p.totalStock || 0) + '</div>' +
+                return '<div class="pt-picker-row' + (checked ? ' is-sel' : '') + (inSet ? ' is-disabled' : '') + '">' +
+                  '<label class="pt-picker-chk" title="' + (inSet ? '已在测试集内' : '勾选此商品') + '">' +
+                    '<input type="checkbox"' + (checked ? ' checked' : '') + (inSet ? ' disabled' : '') + ' data-pt-pick-pid="' + pid + '">' +
+                  '</label>' +
+                  '<div class="pt-picker-prod pp-clickable" data-act="preview-product" data-pid="' + pid + '" title="点击预览商品详情">' +
+                    '<img src="' + esc(img) + '" alt="">' +
+                    '<div class="pt-picker-info">' +
+                      '<div class="pt-picker-t">' + esc(p.title || ('商品 #' + pid)) + '</div>' +
+                      '<div class="pt-picker-s tnum">#' + pid + (catTxt ? ' · ' + esc(catTxt) : '') + (price ? ' · NT$' + fmtInt(price) : '') + ' · 库存 ' + fmtInt(p.totalStock || 0) + '</div>' +
+                    '</div>' +
                   '</div>' +
                   (inSet ? '<span class="tag tag-gray">已在集内</span>' : '') +
-                '</label>';
+                  '<button type="button" class="btn btn-subtle btn-icon sm pt-picker-eye" data-act="preview-product" data-pid="' + pid + '" title="预览详情">' + ico('eye', 'sm') + '</button>' +
+                '</div>';
               }).join('') +
             '</div>'
           : '<div style="padding:32px;text-align:center;color:var(--ink-3)">未找到匹配商品，请调整关键词或类目</div>');
@@ -1086,12 +1092,13 @@
     '</div>' +
     '<div class="drawer-bd">' +
       '<div class="stack">' +
-        '<div class="pt-drawer-prod">' +
+        '<div class="pt-drawer-prod pp-clickable" data-act="preview-product" data-pid="' + it.productId + '" title="点击预览商品详情">' +
           '<img src="' + esc(p.productImageUrl || '../image/placeholder.png') + '" alt="">' +
           '<div class="pt-drawer-prod-info">' +
             '<div class="pt-drawer-prod-t">' + esc(p.title || ('商品 #' + it.productId)) + '</div>' +
             '<div class="pt-drawer-prod-s tnum">#' + it.productId + ' · ' + esc(p.catText || '') + ' · 售价 NT$' + fmtInt(p.sellPrice) + ' · 预估成本 NT$' + fmtInt(p.estCost) + ' · 毛利率 ' + (p.grossMarginPct || 0) + '% · 库存 ' + fmtInt(p.totalStock) + '</div>' +
           '</div>' +
+          '<span class="pt-drawer-prod-act">' + ico('eye', 'sm') + ' 查看详情</span>' +
         '</div>' +
         (sm.rationale
           ? '<div class="pt-smart-banner">' +
@@ -1410,12 +1417,13 @@
     '</div>' +
     '<div class="drawer-bd">' +
       '<div class="stack">' +
-        '<div class="pt-drawer-prod">' +
+        '<div class="pt-drawer-prod pp-clickable" data-act="preview-product" data-pid="' + cd.productId + '" title="点击预览商品详情">' +
           '<img src="' + esc(p.productImageUrl || '../image/placeholder.png') + '" alt="">' +
           '<div class="pt-drawer-prod-info">' +
             '<div class="pt-drawer-prod-t">' + esc(p.title || ('商品 #' + cd.productId)) + '</div>' +
             '<div class="pt-drawer-prod-s tnum">售价 NT$' + fmtInt(p.sellPrice || 0) + (p.grossMarginPct ? ' · 毛利 ' + p.grossMarginPct + '%' : '') + (cd.testContext ? (' · 主投 ' + esc(CHANNEL_LABELS[cd.testContext.channel] || cd.testContext.channel) + ' · 建议 ' + (cd.testContext.creativeCountPlan || 3) + ' 组创意') : '') + '</div>' +
           '</div>' +
+          '<span class="pt-drawer-prod-act">' + ico('eye', 'sm') + ' 查看详情</span>' +
         '</div>' +
         aiGenPanel +
         manualFormHtml +
