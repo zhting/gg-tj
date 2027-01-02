@@ -552,9 +552,9 @@ function computeSmartTestConfig(product, opts = {}) {
   const priorityScore = Math.round(clampNum(score, 35, 98, 76));
 
   const reasons = [];
-  reasons.push(`预估毛利率 ${m.grossMarginPct}%`);
-  if (m.totalStock >= 50) reasons.push(`现货充足(${m.totalStock}件)`);
-  else if (m.totalStock > 0) reasons.push(`库存 ${m.totalStock} 件`);
+  if (m.grossMarginPct >= 60) reasons.push('高毛利溢价空间');
+  else if (m.grossMarginPct >= 48) reasons.push('毛利结构稳健');
+  if (m.totalStock >= 50) reasons.push('现货尺码充足');
   if (seasonMatch) reasons.push('应季契合');
   if (m.sellPrice >= 450 && m.sellPrice <= 1100) reasons.push('主力成交客单带');
   else if (m.sellPrice > 1100) reasons.push('高客单利润款');
@@ -681,13 +681,122 @@ function hydrateTestItemRow(row, productsById, creativeStatsByPid) {
   };
 }
 
+const AD_PKG_STATUS_LABELS = {
+  pending_review: '待检',
+  ready: '可投放',
+  ad_created: '已建广告',
+  delivering: '投放中',
+  paused_void: '已暂停/作废'
+};
+
+function parseCreativeCodeNum(code) {
+  const m = String(code || '').match(/(\d+)/);
+  return m ? Number(m[1]) : 999999;
+}
+
+function compareCreativeCodeAsc(a, b) {
+  const na = parseCreativeCodeNum(a && a.code);
+  const nb = parseCreativeCodeNum(b && b.code);
+  if (na !== nb) return na - nb;
+  return String((a && a.code) || '').localeCompare(String((b && b.code) || ''));
+}
+
+function loadAdFlowLinkageMap(d) {
+  const byPid = {};
+  const byCreativeId = {};
+  const byCreativeCode = {};
+  try {
+    const hasFlowTbl = Boolean(d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ad_flow_products'").get());
+    if (!hasFlowTbl) return { byPid, byCreativeId, byCreativeCode };
+    const flowRows = d.prepare('SELECT product_id, source_creative_ids_json, extracted_creatives_json, latest_package_id FROM ad_flow_products').all();
+    const hasPkgTbl = Boolean(d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ad_packages'").get());
+    const pkgRows = hasPkgTbl
+      ? d.prepare('SELECT id, package_code, product_id, status, source_creative_codes_json FROM ad_packages ORDER BY updated_at DESC, created_at DESC').all()
+      : [];
+
+    const latestPkgByPid = {};
+    const pkgById = {};
+    for (const pr of pkgRows) {
+      pkgById[pr.id] = pr;
+      const pid = Number(pr.product_id);
+      if (!latestPkgByPid[pid]) latestPkgByPid[pid] = pr;
+      let codes = [];
+      try { codes = JSON.parse(pr.source_creative_codes_json || '[]'); } catch (e) { codes = []; }
+      if (Array.isArray(codes)) {
+        for (const rawCode of codes) {
+          const baseCode = String(rawCode || '').split('·')[0].trim();
+          if (baseCode && !byCreativeCode[baseCode]) {
+            byCreativeCode[baseCode] = {
+              inAdFlow: true,
+              packageCode: pr.package_code || '',
+              packageStatus: pr.status || '',
+              packageStatusLabel: AD_PKG_STATUS_LABELS[pr.status] || pr.status || ''
+            };
+          }
+        }
+      }
+    }
+
+    for (const fr of flowRows) {
+      const pid = Number(fr.product_id);
+      let cids = [];
+      let extCrs = [];
+      try { cids = JSON.parse(fr.source_creative_ids_json || '[]'); } catch (e) { cids = []; }
+      try { extCrs = JSON.parse(fr.extracted_creatives_json || '[]'); } catch (e) { extCrs = []; }
+      const codes = Array.isArray(extCrs) ? extCrs.map((c) => c && c.code).filter(Boolean) : [];
+      const lPkg = (fr.latest_package_id && pkgById[fr.latest_package_id]) || latestPkgByPid[pid] || null;
+      const pkgCode = lPkg ? (lPkg.package_code || '') : '';
+      const pkgStatus = lPkg ? (lPkg.status || '') : '';
+      const pkgStatusLabel = pkgStatus ? (AD_PKG_STATUS_LABELS[pkgStatus] || pkgStatus) : '已送入流转';
+
+      byPid[pid] = {
+        inAdFlow: true,
+        sentCreativeIds: Array.isArray(cids) ? cids : [],
+        sentCreativeCodes: codes,
+        sentCount: Math.max((Array.isArray(cids) ? cids.length : 0), codes.length),
+        latestPackageCode: pkgCode,
+        latestPackageStatus: pkgStatus,
+        latestPackageStatusLabel: pkgStatusLabel
+      };
+
+      for (const cid of (Array.isArray(cids) ? cids : [])) {
+        if (cid) {
+          byCreativeId[String(cid)] = {
+            inAdFlow: true,
+            packageCode: pkgCode,
+            packageStatus: pkgStatus,
+            packageStatusLabel: pkgStatusLabel
+          };
+        }
+      }
+      for (const code of codes) {
+        if (code && !byCreativeCode[code]) {
+          byCreativeCode[code] = {
+            inAdFlow: true,
+            packageCode: pkgCode,
+            packageStatus: pkgStatus,
+            packageStatusLabel: pkgStatusLabel
+          };
+        }
+      }
+    }
+  } catch (e) {
+    // non-fatal linkage lookup
+  }
+  return { byPid, byCreativeId, byCreativeCode };
+}
+
 function loadCreativeStatsMap(d, pids) {
   const map = {};
   if (!pids || !pids.length) return map;
+  const linkage = loadAdFlowLinkageMap(d);
   const rows = d.prepare(`
     SELECT product_id,
-           COUNT(*) AS total,
-           SUM(CASE WHEN status IN ('approved', 'testing', 'winner') THEN 1 ELSE 0 END) AS approved,
+           COUNT(*) AS raw_total,
+           SUM(CASE WHEN status != 'rejected' THEN 1 ELSE 0 END) AS usable_total,
+           SUM(CASE WHEN status IN ('approved', 'testing', 'winner') THEN 1 ELSE 0 END) AS confirmed,
+           SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draft_cnt,
+           SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected_cnt,
            SUM(CASE WHEN status = 'winner' THEN 1 ELSE 0 END) AS winner,
            SUM(CASE WHEN source = 'ai' THEN 1 ELSE 0 END) AS ai_cnt,
            SUM(CASE WHEN image_url != '' THEN 1 ELSE 0 END) AS img_cnt
@@ -695,13 +804,47 @@ function loadCreativeStatsMap(d, pids) {
     GROUP BY product_id
   `).all();
   for (const r of rows) {
-    map[Number(r.product_id)] = {
-      total: Number(r.total) || 0,
-      approved: Number(r.approved) || 0,
+    const pid = Number(r.product_id);
+    const lk = linkage.byPid[pid] || null;
+    const confirmedCnt = Number(r.confirmed) || 0;
+    map[pid] = {
+      total: Number(r.usable_total) || 0,
+      rawTotal: Number(r.raw_total) || 0,
+      confirmed: confirmedCnt,
+      approved: confirmedCnt,
+      draft: Number(r.draft_cnt) || 0,
+      rejected: Number(r.rejected_cnt) || 0,
       winner: Number(r.winner) || 0,
       aiCount: Number(r.ai_cnt) || 0,
-      hasImage: Number(r.img_cnt) || 0
+      hasImage: Number(r.img_cnt) || 0,
+      inAdFlow: Boolean(lk && lk.inAdFlow),
+      sentToAdFlowCount: lk ? lk.sentCount : 0,
+      adPackageCode: lk ? lk.latestPackageCode : '',
+      adPackageStatus: lk ? lk.latestPackageStatus : '',
+      adPackageStatusLabel: lk ? lk.latestPackageStatusLabel : ''
     };
+  }
+  for (const rawPid of pids) {
+    const pid = Number(rawPid);
+    if (!map[pid] && linkage.byPid[pid]) {
+      const lk = linkage.byPid[pid];
+      map[pid] = {
+        total: 0,
+        rawTotal: 0,
+        confirmed: 0,
+        approved: 0,
+        draft: 0,
+        rejected: 0,
+        winner: 0,
+        aiCount: 0,
+        hasImage: 0,
+        inAdFlow: true,
+        sentToAdFlowCount: lk.sentCount,
+        adPackageCode: lk.latestPackageCode,
+        adPackageStatus: lk.latestPackageStatus,
+        adPackageStatusLabel: lk.latestPackageStatusLabel
+      };
+    }
   }
   return map;
 }
@@ -1556,8 +1699,19 @@ function listProductCreatives(d, dbMod, productId, opts = {}) {
   }
   const p = dbMod.getProductById(pid, { light: true });
   const m = p ? resolveProductMetrics(p) : null;
-  const rows = d.prepare('SELECT * FROM product_test_creatives WHERE product_id = ? ORDER BY created_at DESC, id DESC').all(pid);
-  const creatives = rows.map(hydrateCreativeRow);
+  const rows = d.prepare('SELECT * FROM product_test_creatives WHERE product_id = ?').all(pid);
+  const linkage = loadAdFlowLinkageMap(d);
+  const creatives = rows.map((r) => {
+    const base = hydrateCreativeRow(r);
+    const hit = linkage.byCreativeId[String(base.id)] || linkage.byCreativeCode[String(base.code)] || null;
+    return {
+      ...base,
+      inAdFlow: Boolean(hit && hit.inAdFlow),
+      adPackageCode: hit ? hit.packageCode : '',
+      adPackageStatus: hit ? hit.packageStatus : '',
+      adPackageStatusLabel: hit ? hit.packageStatusLabel : ''
+    };
+  }).sort(compareCreativeCodeAsc);
   const linkedItem = opts.testItemId
     ? (d.prepare('SELECT * FROM product_test_items WHERE id = ?').get(String(opts.testItemId))
       || d.prepare('SELECT * FROM product_test_items WHERE product_id = ? ORDER BY updated_at DESC LIMIT 1').get(pid))
@@ -1570,6 +1724,7 @@ function listProductCreatives(d, dbMod, productId, opts = {}) {
 
   return {
     productId: pid,
+    adFlowStatus: linkage.byPid[pid] || { inAdFlow: false, sentCount: 0, sentCreativeIds: [], sentCreativeCodes: [] },
     product: p
       ? {
           id: p.id,

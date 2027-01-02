@@ -1970,6 +1970,8 @@
       toast: toast,
       copyText: copyText,
       openModal: openModal,
+      openTopModal: openTopModal,
+      closeTopModal: closeTopModal,
       openDrawer: openDrawer,
       closeModal: closeModal,
       openConfirm: function (opts) {
@@ -6732,8 +6734,8 @@
     closeModal();
     var m = document.createElement('div');
     m.id = 'adm-modal';
-    var wideCls = opts && opts.wide ? ' modal-wide' : '';
-    m.innerHTML = '<div class="modal-mask" data-act="close-modal"><div class="modal' + wideCls + '">' + html + '</div></div>';
+    var extraCls = (opts && opts.cls ? ' ' + opts.cls : '') + (opts && opts.wide ? ' modal-wide' : '');
+    m.innerHTML = '<div class="modal-mask" data-act="close-modal"><div class="modal' + extraCls + '">' + html + '</div></div>';
     document.body.appendChild(m);
   }
   function openDrawer(html, opts) {

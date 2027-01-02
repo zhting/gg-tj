@@ -1377,7 +1377,15 @@ async function handleApi(req, res, urlObj) {
           return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, 1);
         }
 
-        // 7. STEP 5：Grok Bot 在 Meta 建好暂停状态广告后回填 Meta 广告 ID
+        // 6b. Grok Bot 上报建广告子阶段进度（领取 -> 建广告 -> 待回填）
+        const progressMatch = pathname.match(/^\/api\/external\/ad-packages\/([^/]+)\/progress$/);
+        if (method === 'POST' && progressMatch) {
+          const body = await readBody(req);
+          const data = adAutomation.reportBotBuildProgressForGrok(db.getDb(), decodeURIComponent(progressMatch[1]), body || {});
+          return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, 1);
+        }
+
+        // 7. Grok Bot 在 Meta 建好暂停状态广告后回填 Meta 广告 ID
         const metaCreatedMatch = pathname.match(/^\/api\/external\/ad-packages\/([^/]+)\/meta-created$/);
         if (method === 'POST' && metaCreatedMatch) {
           const body = await readBody(req);
@@ -3413,7 +3421,18 @@ async function handleApi(req, res, urlObj) {
       const body = await readBody(req);
       const act = String(body.action || '');
       let simResult = null;
-      if (act === 'create_meta_paused') {
+      if (act === 'claim_only') {
+        simResult = adAutomation.claimReadyPackageForGrok(db.getDb(), body.packageId, {
+          agentId: body.agentId || 'grok_bot_sim',
+          substage: body.substage || 'building',
+          note: body.note || ''
+        });
+      } else if (act === 'update_progress') {
+        simResult = adAutomation.reportBotBuildProgressForGrok(db.getDb(), body.packageId, {
+          substage: body.substage || 'pending_callback',
+          note: body.note || ''
+        });
+      } else if (act === 'create_meta_paused') {
         const claim = adAutomation.claimReadyPackageForGrok(db.getDb(), body.packageId, { agentId: 'grok_bot_sim' });
         const suffix = Date.now().toString().slice(-6);
         simResult = adAutomation.reportMetaAdCreatedByGrok(db.getDb(), db, body.packageId, {

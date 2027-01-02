@@ -354,11 +354,25 @@ function initAdAutomationSchema(d) {
   ensureCol('ad_flow_products', 'source_set_name', "TEXT NOT NULL DEFAULT ''");
   ensureCol('ad_flow_products', 'source_test_item_id', "TEXT NOT NULL DEFAULT ''");
   ensureCol('ad_flow_products', 'source_creative_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureCol('ad_flow_products', 'confirmed_creative_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureCol('ad_flow_products', 'creatives_confirmed', 'INTEGER NOT NULL DEFAULT 0');
   ensureCol('ad_flow_products', 'extracted_creatives_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureCol('ad_flow_products', 'suggested_daily_budget', 'REAL NOT NULL DEFAULT 0');
   ensureCol('ad_flow_products', 'suggested_total_budget', 'REAL NOT NULL DEFAULT 0');
   ensureCol('ad_packages', 'source_set_code', "TEXT NOT NULL DEFAULT ''");
   ensureCol('ad_packages', 'source_creative_codes_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureCol('ad_packages', 'claimed_at', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('ad_packages', 'bot_substage', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('ad_packages', 'bot_substage_note', "TEXT NOT NULL DEFAULT ''");
+
+  // Backfill confirmed_creative_ids_json for pre-existing flow rows
+  d.exec(`
+    UPDATE ad_flow_products
+    SET confirmed_creative_ids_json = source_creative_ids_json,
+        creatives_confirmed = CASE WHEN latest_package_id != '' OR delivery_format != '' THEN 1 ELSE creatives_confirmed END
+    WHERE (confirmed_creative_ids_json = '[]' OR confirmed_creative_ids_json = '')
+      AND source_creative_ids_json != '[]' AND source_creative_ids_json != ''
+  `);
 }
 
 /* ============================================================================
@@ -582,21 +596,8 @@ function evaluateSevenFieldReadiness(archive, liveMetrics) {
   const hasSimpPoints = sellingPoints.some((s) => adCompositor.hasSimplifiedChars(s));
   const landingUrl = String(archive.landingPageUrl || '').trim();
   const validLanding = /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(landingUrl);
-  const extractedCreatives = Array.isArray(archive.extractedCreatives) ? archive.extractedCreatives : [];
-  const crCodes = extractedCreatives.map((c) => c && c.code).filter(Boolean);
 
   const checks = [
-    {
-      key: 'extracted_creatives',
-      label: '测试创意',
-      passed: extractedCreatives.length >= 1,
-      value: extractedCreatives.length
-        ? `${extractedCreatives.length} 条 (${crCodes.slice(0, 3).join(', ')}${crCodes.length > 3 ? '…' : ''})`
-        : '未提取',
-      reason: extractedCreatives.length
-        ? `已从「商品测试」提取 ${extractedCreatives.length} 条有效测试创意`
-        : '请先从「商品测试」提取至少 1 条测试创意'
-    },
     {
       key: 'product_id',
       label: '产品 ID',
@@ -756,25 +757,68 @@ function deriveSellingPointsFromCreativesAndProduct(extractedCreatives, product,
   return pts.slice(0, 4);
 }
 
+function parseCreativeCodeNum(code) {
+  const m = String(code || '').match(/(\d+)/);
+  return m ? Number(m[1]) : 999999;
+}
+
+function compareCreativeCodeAsc(a, b) {
+  const na = parseCreativeCodeNum(a && a.code);
+  const nb = parseCreativeCodeNum(b && b.code);
+  if (na !== nb) return na - nb;
+  return String((a && a.code) || '').localeCompare(String((b && b.code) || ''));
+}
+
+function isConfirmedTestCreativeStatus(st) {
+  return st === 'approved' || st === 'winner' || st === 'testing';
+}
+
 function listExtractableTestSources(d, dbMod, filter = {}) {
   const hasSetsTable = Boolean(d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='product_test_sets'").get());
   if (!hasSetsTable) {
-    return { sets: [], candidates: [], totalCreativesCount: 0 };
+    return {
+      sets: [],
+      candidates: [],
+      totalCreativesCount: 0,
+      confirmedCreativesCount: 0,
+      unextractedConfirmedCount: 0,
+      withCreativesProductCount: 0,
+      emptyProductCount: 0
+    };
   }
 
   const setRows = d.prepare('SELECT * FROM product_test_sets ORDER BY updated_at DESC').all();
   const itemRows = d.prepare('SELECT * FROM product_test_items ORDER BY updated_at DESC, priority_score DESC').all();
-  const crRows = d.prepare("SELECT * FROM product_test_creatives WHERE status != 'rejected' ORDER BY CASE status WHEN 'winner' THEN 4 WHEN 'approved' THEN 3 WHEN 'testing' THEN 2 ELSE 1 END DESC, score DESC, created_at DESC").all();
-  const flowRows = d.prepare('SELECT product_id, source_creative_ids_json, extracted_creatives_json, delivery_format, latest_package_id FROM ad_flow_products').all();
+  const crRows = d.prepare("SELECT * FROM product_test_creatives WHERE status != 'rejected'").all();
+  const flowRows = d.prepare('SELECT product_id, source_creative_ids_json, confirmed_creative_ids_json, extracted_creatives_json, delivery_format, latest_package_id FROM ad_flow_products').all();
+  const pkgRows = d.prepare('SELECT id, package_code, product_id, status, source_creative_codes_json FROM ad_packages ORDER BY updated_at DESC, created_at DESC').all();
 
   const setById = new Map(setRows.map((s) => [String(s.id), s]));
   const flowByPid = new Map(flowRows.map((f) => [Number(f.product_id), f]));
+
+  const pkgById = new Map();
+  const latestPkgByPid = new Map();
+  const pkgByCreativeCode = new Map();
+  for (const pr of pkgRows) {
+    pkgById.set(String(pr.id), pr);
+    const pid = Number(pr.product_id);
+    if (!latestPkgByPid.has(pid)) latestPkgByPid.set(pid, pr);
+    for (const rawCode of safeJsonParse(pr.source_creative_codes_json, [])) {
+      const baseCode = String(rawCode || '').split('·')[0].trim();
+      if (baseCode && !pkgByCreativeCode.has(baseCode)) {
+        pkgByCreativeCode.set(baseCode, pr);
+      }
+    }
+  }
 
   const crByPid = new Map();
   for (const cr of crRows) {
     const pid = Number(cr.product_id);
     if (!crByPid.has(pid)) crByPid.set(pid, []);
     crByPid.get(pid).push(cr);
+  }
+  for (const list of crByPid.values()) {
+    list.sort(compareCreativeCodeAsc);
   }
 
   const itemByPid = new Map();
@@ -800,7 +844,7 @@ function listExtractableTestSources(d, dbMod, filter = {}) {
       const crs = crByPid.get(Number(it.product_id)) || [];
       if (crs.length) withCr++;
       crCnt += crs.length;
-      approvedCnt += crs.filter((c) => c.status === 'approved' || c.status === 'winner' || c.status === 'testing').length;
+      approvedCnt += crs.filter((c) => isConfirmedTestCreativeStatus(c.status)).length;
     }
     return {
       id: s.id,
@@ -819,9 +863,13 @@ function listExtractableTestSources(d, dbMod, filter = {}) {
   const filterSetId = String(filter.setId || '').trim();
   const kw = String(filter.kw || '').trim().toLowerCase();
 
+  let totalConfirmedCnt = 0;
+  let totalUnextractedConfirmedCnt = 0;
+
   let candidates = allPids.map((pid) => {
     const p = prodById.get(pid) || null;
     const m = p ? resolveProductMetrics(p) : null;
+    const mainImg = (m && m.mainImage) || (p && p.productImageUrl) || '';
     const it = itemByPid.get(pid) || null;
     const setObj = it ? (setById.get(String(it.set_id)) || null) : null;
     const crs = crByPid.get(pid) || [];
@@ -829,13 +877,63 @@ function listExtractableTestSources(d, dbMod, filter = {}) {
     const smart = it ? safeJsonParse(it.smart_defaults_json, {}) : {};
     const dailyBudget = Math.round(Number(it && it.daily_budget) || Number(smart.dailyBudget) || 0);
     const testBudget = Math.round(Number(it && it.test_budget) || Number(smart.testBudget) || 0);
+
+    const extractedIdsSet = new Set(flow ? safeJsonParse(flow.source_creative_ids_json, []).map(String) : []);
     const extractedList = flow ? safeJsonParse(flow.extracted_creatives_json, []) : [];
+    const extractedCodesSet = new Set(extractedList.map((c) => c && String(c.code || '')).filter(Boolean));
+    const latestPkg = (flow && flow.latest_package_id && pkgById.get(String(flow.latest_package_id))) || latestPkgByPid.get(pid) || null;
+
+    const mappedCreatives = crs.map((c) => {
+      const codeStr = String(c.code || '');
+      const crPkg = pkgByCreativeCode.get(codeStr) || ((extractedIdsSet.has(String(c.id)) || extractedCodesSet.has(codeStr)) ? latestPkg : null);
+      const alreadyExtracted = Boolean(
+        extractedIdsSet.has(String(c.id)) ||
+        extractedCodesSet.has(codeStr) ||
+        pkgByCreativeCode.has(codeStr)
+      );
+      const isConfirmed = isConfirmedTestCreativeStatus(c.status);
+      if (isConfirmed) {
+        totalConfirmedCnt++;
+        if (!alreadyExtracted) totalUnextractedConfirmedCnt++;
+      }
+      const dedicatedImg = String(c.image_url || '').trim();
+      const pkgSt = crPkg ? String(crPkg.status || '') : '';
+      return {
+        id: c.id,
+        code: codeStr,
+        title: c.title,
+        creativeType: c.creative_type,
+        creativeTypeLabel: CREATIVE_TYPES[c.creative_type] || '图文单图',
+        targetChannel: c.target_channel || 'meta_fb',
+        status: c.status,
+        isConfirmedInTest: isConfirmed,
+        alreadyExtracted,
+        adPackageCode: crPkg ? String(crPkg.package_code || '') : '',
+        adPackageStatus: pkgSt,
+        adPackageStatusLabel: pkgSt ? ((PACKAGE_STATUS_META[pkgSt] && PACKAGE_STATUS_META[pkgSt].label) || pkgSt) : (alreadyExtracted ? '已送入流转' : ''),
+        score: Number(c.score) || 80,
+        angle: c.angle || '',
+        hook: c.hook || '',
+        primaryCopy: c.primary_copy || '',
+        headline: c.headline || '',
+        cta: c.cta || '立即選購',
+        imageUrl: dedicatedImg,
+        effectiveImageUrl: dedicatedImg || mainImg,
+        hasDedicatedImage: Boolean(dedicatedImg),
+        updatedAt: c.updated_at
+      };
+    });
+
+    const confirmedCount = mappedCreatives.filter((c) => c.isConfirmedInTest).length;
+    const unextractedConfirmedCount = mappedCreatives.filter((c) => c.isConfirmedInTest && !c.alreadyExtracted).length;
+    const extractedCount = mappedCreatives.filter((c) => c.alreadyExtracted).length;
 
     return {
       productId: pid,
       title: (p && p.title) || `商品 #${pid}`,
-      mainImage: (m && m.mainImage) || (p && p.productImageUrl) || '',
+      mainImage: mainImg,
       sellPrice: m ? m.sellPrice : 0,
+      grossMarginPct: m ? m.grossMarginPct : 0,
       totalStock: m ? m.totalStock : 0,
       catText: (m && m.catText) || '',
       setId: setObj ? setObj.id : '',
@@ -846,29 +944,19 @@ function listExtractableTestSources(d, dbMod, filter = {}) {
       dailyBudget,
       testBudget,
       channels: it ? safeJsonParse(it.channels_json, [it.channel || 'meta_fb']) : ['meta_fb'],
-      creativeCount: crs.length,
-      approvedCount: crs.filter((c) => c.status === 'approved' || c.status === 'winner' || c.status === 'testing').length,
-      recommendedDeliveryFormat: recommendFormatFromCreatives(crs),
-      alreadyInAdFlow: Boolean(flow),
-      extractedCreativeIds: flow ? safeJsonParse(flow.source_creative_ids_json, []) : [],
-      extractedCreativeCodes: extractedList.map((c) => c.code).filter(Boolean),
-      creatives: crs.map((c) => ({
-        id: c.id,
-        code: c.code,
-        title: c.title,
-        creativeType: c.creative_type,
-        creativeTypeLabel: CREATIVE_TYPES[c.creative_type] || '图文单图',
-        targetChannel: c.target_channel || 'meta_fb',
-        status: c.status,
-        score: Number(c.score) || 80,
-        angle: c.angle || '',
-        hook: c.hook || '',
-        primaryCopy: c.primary_copy || '',
-        headline: c.headline || '',
-        cta: c.cta || '立即選購',
-        imageUrl: c.image_url || '',
-        updatedAt: c.updated_at
-      }))
+      creativeCount: mappedCreatives.length,
+      confirmedCount,
+      approvedCount: confirmedCount,
+      unextractedConfirmedCount,
+      extractedCount,
+      recommendedDeliveryFormat: recommendFormatFromCreatives(mappedCreatives),
+      alreadyInAdFlow: Boolean(flow) || extractedCount > 0,
+      adPackageCode: latestPkg ? String(latestPkg.package_code || '') : '',
+      adPackageStatus: latestPkg ? String(latestPkg.status || '') : '',
+      adPackageStatusLabel: latestPkg ? ((PACKAGE_STATUS_META[latestPkg.status] && PACKAGE_STATUS_META[latestPkg.status].label) || latestPkg.status) : (flow ? '已送入流转' : ''),
+      extractedCreativeIds: [...extractedIdsSet],
+      extractedCreativeCodes: mappedCreatives.filter((c) => c.alreadyExtracted).map((c) => c.code),
+      creatives: mappedCreatives
     };
   });
 
@@ -882,22 +970,47 @@ function listExtractableTestSources(d, dbMod, filter = {}) {
       || c.title.toLowerCase().includes(kw)
       || c.setCode.toLowerCase().includes(kw)
       || c.setName.toLowerCase().includes(kw)
-      || c.creatives.some((cr) => cr.code.toLowerCase().includes(kw) || cr.title.toLowerCase().includes(kw) || cr.hook.toLowerCase().includes(kw))
+      || c.creatives.some((cr) =>
+        cr.code.toLowerCase().includes(kw)
+        || cr.title.toLowerCase().includes(kw)
+        || cr.hook.toLowerCase().includes(kw)
+        || cr.primaryCopy.toLowerCase().includes(kw)
+      )
     );
   }
 
-  candidates.sort((a, b) => (b.creativeCount - a.creativeCount) || (b.approvedCount - a.approvedCount) || (b.productId - a.productId));
+  // Products with creatives first (prioritizing unextracted confirmed creatives), 0-creative products grouped at end
+  candidates.sort((a, b) => {
+    const aHas = a.creativeCount > 0 ? 1 : 0;
+    const bHas = b.creativeCount > 0 ? 1 : 0;
+    if (aHas !== bHas) return bHas - aHas;
+    if (b.unextractedConfirmedCount !== a.unextractedConfirmedCount) {
+      return b.unextractedConfirmedCount - a.unextractedConfirmedCount;
+    }
+    if (b.confirmedCount !== a.confirmedCount) return b.confirmedCount - a.confirmedCount;
+    if (b.creativeCount !== a.creativeCount) return b.creativeCount - a.creativeCount;
+    return a.productId - b.productId;
+  });
+
+  const withCreativesProductCount = candidates.filter((c) => c.creativeCount > 0).length;
+  const emptyProductCount = candidates.length - withCreativesProductCount;
 
   return {
     sets,
     candidates,
-    totalCreativesCount: crRows.length
+    totalCreativesCount: crRows.length,
+    confirmedCreativesCount: totalConfirmedCnt,
+    unextractedConfirmedCount: totalUnextractedConfirmedCnt,
+    withCreativesProductCount,
+    emptyProductCount
   };
 }
 
 async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, actor = '') {
   const settings = getAdAutomationSettings(d);
-  const onlyApproved = Boolean(payload.onlyApproved);
+  // Default strictly to confirmed creatives (approved / testing / winner) so unconfirmed drafts are never pulled in by accident
+  const onlyApproved = payload.onlyApproved !== undefined ? Boolean(payload.onlyApproved) : true;
+  const replaceCreatives = Boolean(payload.replaceCreatives);
 
   const explicitCreativeIds = Array.isArray(payload.creativeIds)
     ? payload.creativeIds.map((x) => String(x || '').trim()).filter(Boolean)
@@ -920,7 +1033,8 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
 
   if (explicitCreativeIds.length) {
     const ph = explicitCreativeIds.map(() => '?').join(',');
-    const rows = d.prepare(`SELECT * FROM product_test_creatives WHERE id IN (${ph}) ORDER BY score DESC, created_at DESC`).all(...explicitCreativeIds);
+    const rows = d.prepare(`SELECT * FROM product_test_creatives WHERE id IN (${ph}) AND status != 'rejected'`).all(...explicitCreativeIds);
+    rows.sort(compareCreativeCodeAsc);
     for (const r of rows) {
       const pid = Number(r.product_id);
       if (!chosenCreativesByPid.has(pid)) chosenCreativesByPid.set(pid, []);
@@ -942,7 +1056,7 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
     targetPids = [...new Set(targetPids)];
 
     if (!targetPids.length) {
-      const err = new Error('请在「商品测试」测试集或创意列表中选择至少 1 款已生成创意的测款商品');
+      const err = new Error('请先在「商品测试」选择已确认可用素材的商品');
       err.status = 400;
       throw err;
     }
@@ -950,12 +1064,11 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
     const getCrsStmt = d.prepare(`
       SELECT * FROM product_test_creatives
       WHERE product_id = ? AND status != 'rejected'
-      ORDER BY CASE status WHEN 'winner' THEN 4 WHEN 'approved' THEN 3 WHEN 'testing' THEN 2 ELSE 1 END DESC, score DESC, created_at DESC
     `);
     for (const pid of targetPids) {
-      let crs = getCrsStmt.all(pid);
+      let crs = getCrsStmt.all(pid).sort(compareCreativeCodeAsc);
       if (onlyApproved) {
-        crs = crs.filter((c) => c.status === 'approved' || c.status === 'winner' || c.status === 'testing');
+        crs = crs.filter((c) => isConfirmedTestCreativeStatus(c.status));
       }
       if (!crs.length) {
         skippedNoCreativePids.push(pid);
@@ -968,8 +1081,8 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
   const finalPids = [...chosenCreativesByPid.keys()];
   if (!finalPids.length) {
     const msg = onlyApproved
-      ? '所选测试商品暂无「已采纳 / 投放中 / 跑量爆款」状态的创意，请在「商品测试 → 创意库」采纳创意，或切换为「提取全部非淘汰创意」'
-      : `所选商品 (${skippedNoCreativePids.map((id) => '#' + id).join(', ') || '无'}) 在「商品测试」尚未生成任何测试创意，请先前往「商品测试」生成创意后再提取`;
+      ? '该商品在「商品测试」尚无「已确认」状态的素材，请先在创意库确认可用素材后再送入广告流转'
+      : `所选商品 (${skippedNoCreativePids.map((id) => '#' + id).join(', ') || '无'}) 在「商品测试」尚未生成任何测试素材，请先前往「商品测试」生成并确认素材`;
     const err = new Error(msg);
     err.status = 400;
     throw err;
@@ -1026,8 +1139,32 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
       const m = resolveProductMetrics(p);
       const existing = d.prepare('SELECT * FROM ad_flow_products WHERE product_id = ?').get(pid);
       const rawCrs = chosenCreativesByPid.get(pid) || [];
-      const normCreatives = rawCrs.map((cr) => normalizeExtractedCreative(cr, m.sellPrice, m.listPrice, settings));
-      extractedCreativeCount += normCreatives.length;
+      const incomingNorm = rawCrs.map((cr) => normalizeExtractedCreative(cr, m.sellPrice, m.listPrice, settings));
+      extractedCreativeCount += incomingNorm.length;
+
+      // Merge with existing creatives unless replaceCreatives=true
+      let mergedMap = new Map();
+      if (existing && !replaceCreatives) {
+        for (const oldCr of safeJsonParse(existing.extracted_creatives_json, [])) {
+          if (oldCr && oldCr.id) mergedMap.set(String(oldCr.id), oldCr);
+        }
+      }
+      for (const newCr of incomingNorm) {
+        mergedMap.set(String(newCr.id), newCr);
+      }
+      const normCreatives = [...mergedMap.values()].sort(compareCreativeCodeAsc);
+      const crIds = normCreatives.map((c) => String(c.id));
+
+      let prevConfirmed = (existing && !replaceCreatives)
+        ? safeJsonParse(existing.confirmed_creative_ids_json, []).map(String)
+        : [];
+      const incomingIds = incomingNorm.map((c) => String(c.id));
+      const confirmedIdSet = new Set([...prevConfirmed, ...incomingIds].filter((id) => crIds.includes(id)));
+      const confirmedCreativeIds = crIds.filter((id) => confirmedIdSet.has(id));
+      const finalConfirmedIds = confirmedCreativeIds.length ? confirmedCreativeIds : crIds.slice();
+      const autoConfirm = Boolean(payload.autoConfirmCreatives);
+      // When new creatives arrive, require operator confirmation in Step 1.1 unless autoConfirmCreatives is requested
+      const creativesConfirmedFlag = autoConfirm ? 1 : 0;
 
       const itemRow = findItemStmt.get(pid, setId || '');
       const smart = itemRow ? safeJsonParse(itemRow.smart_defaults_json, {}) : {};
@@ -1051,20 +1188,18 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
         totalStock: m.totalStock,
         originImageUrl,
         sellingPoints,
-        landingPageUrl,
-        extractedCreatives: normCreatives
+        landingPageUrl
       }, m);
 
       const recFormat = recommendFormatFromCreatives(normCreatives);
       const nextFormat = (existing && existing.delivery_format && DELIVERY_FORMATS[existing.delivery_format])
         ? existing.delivery_format
-        : (payload.autoSelectFormat !== false && evalRes.passed ? recFormat : '');
+        : (payload.autoSelectFormat === true && evalRes.passed ? recFormat : '');
 
       const sourceSetId = (itemRow && itemRow.set_id) || (existing && existing.source_set_id) || '';
       const sourceSetCode = (itemRow && itemRow.set_code) || (existing && existing.source_set_code) || '';
       const sourceSetName = (itemRow && itemRow.set_name) || (existing && existing.source_set_name) || '';
       const sourceItemId = (itemRow && itemRow.id) || (rawCrs[0] && rawCrs[0].test_item_id) || (existing && existing.source_test_item_id) || '';
-      const crIds = normCreatives.map((c) => c.id);
 
       if (existing) {
         d.prepare(`
@@ -1072,7 +1207,8 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
             title_zh_tw = ?, sell_price = ?, list_price = ?, est_cost_twd = ?, total_stock = ?,
             origin_image_url = ?, extra_images_json = ?, selling_points_json = ?, landing_page_url = ?,
             brand_logo_key = ?, delivery_format = ?, source_set_id = ?, source_set_code = ?, source_set_name = ?,
-            source_test_item_id = ?, source_creative_ids_json = ?, extracted_creatives_json = ?,
+            source_test_item_id = ?, source_creative_ids_json = ?, confirmed_creative_ids_json = ?,
+            creatives_confirmed = ?, extracted_creatives_json = ?,
             suggested_daily_budget = ?, suggested_total_budget = ?,
             readiness_passed = ?, readiness_checks_json = ?, updated_at = ?
           WHERE product_id = ?
@@ -1080,7 +1216,8 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
           titleZhTw, m.sellPrice, m.listPrice, m.estCost, m.totalStock,
           originImageUrl, JSON.stringify(m.extraImages), JSON.stringify(sellingPoints), landingPageUrl,
           brandLogoKey, nextFormat, sourceSetId, sourceSetCode, sourceSetName,
-          sourceItemId, JSON.stringify(crIds), JSON.stringify(normCreatives),
+          sourceItemId, JSON.stringify(crIds), JSON.stringify(finalConfirmedIds),
+          creativesConfirmedFlag, JSON.stringify(normCreatives),
           sugDaily, sugTotal,
           evalRes.passed ? 1 : 0, JSON.stringify(evalRes.checks), ts, pid
         );
@@ -1090,15 +1227,17 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
             product_id, title_zh_tw, sell_price, list_price, est_cost_twd, total_stock,
             origin_image_url, extra_images_json, selling_points_json, landing_page_url,
             brand_logo_key, delivery_format, source_set_id, source_set_code, source_set_name,
-            source_test_item_id, source_creative_ids_json, extracted_creatives_json,
+            source_test_item_id, source_creative_ids_json, confirmed_creative_ids_json,
+            creatives_confirmed, extracted_creatives_json,
             suggested_daily_budget, suggested_total_budget,
             readiness_passed, readiness_checks_json, latest_package_id, note, enrolled_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
         `).run(
           pid, titleZhTw, m.sellPrice, m.listPrice, m.estCost, m.totalStock,
           originImageUrl, JSON.stringify(m.extraImages), JSON.stringify(sellingPoints), landingPageUrl,
           brandLogoKey, nextFormat, sourceSetId, sourceSetCode, sourceSetName,
-          sourceItemId, JSON.stringify(crIds), JSON.stringify(normCreatives),
+          sourceItemId, JSON.stringify(crIds), JSON.stringify(finalConfirmedIds),
+          creativesConfirmedFlag, JSON.stringify(normCreatives),
           sugDaily, sugTotal,
           evalRes.passed ? 1 : 0, JSON.stringify(evalRes.checks),
           actor || 'admin', ts, ts
@@ -1128,14 +1267,14 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
   }
 
   const skipMsg = skippedNoCreativePids.length
-    ? `跳过 ${skippedNoCreativePids.length} 款尚无测试创意的商品 (${skippedNoCreativePids.map((id) => '#' + id).join(', ')})`
+    ? `跳过 ${skippedNoCreativePids.length} 款尚无已确认测试素材的商品 (${skippedNoCreativePids.map((id) => '#' + id).join(', ')})`
     : '';
   const combinedNotice = [skipMsg, wnSyncNotice].filter(Boolean).join('；');
 
   dbMod.addSyncLog(
-    '从商品测试提取创意入广告流转',
+    '从商品测试送入已确认素材',
     'product_test',
-    `${enrolledIds.length} 款商品 · ${extractedCreativeCount} 条创意`,
+    `${enrolledIds.length} 款商品 · ${extractedCreativeCount} 条素材`,
     extractedCreativeCount,
     'ok',
     `产品 ID: ${enrolledIds.join(', ')}${combinedNotice ? `（${combinedNotice}）` : ''}`
@@ -1160,7 +1299,8 @@ async function syncProductCreativesFromTests(d, dbMod, woniugouMod, productId, p
   return extractCreativesIntoAdFlow(d, dbMod, woniugouMod, {
     productIds: [pid],
     creativeIds: Array.isArray(payload.creativeIds) ? payload.creativeIds : undefined,
-    onlyApproved: Boolean(payload.onlyApproved),
+    onlyApproved: payload.onlyApproved !== undefined ? Boolean(payload.onlyApproved) : true,
+    replaceCreatives: Boolean(payload.replaceCreatives),
     autoSelectFormat: false,
     syncFromWoniugou: false
   }, actor);
@@ -1170,13 +1310,49 @@ function updateFlowProductArchive(d, dbMod, productId, payload = {}) {
   const pid = Number(productId);
   const row = d.prepare('SELECT * FROM ad_flow_products WHERE product_id = ?').get(pid);
   if (!row) {
-    const err = new Error(`产品 #${pid} 尚未提取进入广告流转列表`);
+    const err = new Error(`产品 #${pid} 尚未进入广告流转列表`);
     err.status = 404;
     throw err;
   }
   const p = dbMod.getProductById(pid);
   const m = p ? resolveProductMetrics(p) : null;
-  const extractedCreatives = safeJsonParse(row.extracted_creatives_json, []);
+  let extractedCreatives = safeJsonParse(row.extracted_creatives_json, []).sort(compareCreativeCodeAsc);
+  let sourceCreativeIds = safeJsonParse(row.source_creative_ids_json, []).map(String);
+  let confirmedCreativeIds = safeJsonParse(row.confirmed_creative_ids_json, []).map(String);
+  if (!confirmedCreativeIds.length && sourceCreativeIds.length) {
+    confirmedCreativeIds = sourceCreativeIds.slice();
+  }
+  let creativesConfirmed = Boolean(row.creatives_confirmed);
+
+  if (payload.removeCreativeId) {
+    const rmId = String(payload.removeCreativeId).trim();
+    if (extractedCreatives.length <= 1 && extractedCreatives.some((c) => String(c.id) === rmId)) {
+      const err = new Error('至少需保留 1 条测试素材；如需整款移除请点击移除产品');
+      err.status = 400;
+      throw err;
+    }
+    extractedCreatives = extractedCreatives.filter((c) => String(c.id) !== rmId);
+    sourceCreativeIds = extractedCreatives.map((c) => String(c.id));
+    confirmedCreativeIds = confirmedCreativeIds.filter((id) => id !== rmId);
+    if (!confirmedCreativeIds.length && sourceCreativeIds.length) {
+      confirmedCreativeIds = [sourceCreativeIds[0]];
+      creativesConfirmed = false;
+    }
+  }
+
+  if (Array.isArray(payload.confirmedCreativeIds)) {
+    const validSet = new Set(extractedCreatives.map((c) => String(c.id)));
+    confirmedCreativeIds = payload.confirmedCreativeIds.map((x) => String(x || '').trim()).filter((id) => validSet.has(id));
+  }
+
+  if (payload.creativesConfirmed !== undefined) {
+    creativesConfirmed = Boolean(payload.creativesConfirmed);
+    if (creativesConfirmed && !confirmedCreativeIds.length) {
+      const err = new Error('请至少勾选保留 1 条可用素材后再确认');
+      err.status = 400;
+      throw err;
+    }
+  }
 
   let titleZhTw = payload.titleZhTw !== undefined ? String(payload.titleZhTw || '').trim() : row.title_zh_tw;
   let sellingPoints = payload.sellingPoints !== undefined
@@ -1211,21 +1387,30 @@ function updateFlowProductArchive(d, dbMod, productId, payload = {}) {
     totalStock,
     originImageUrl,
     sellingPoints,
-    landingPageUrl,
-    extractedCreatives
+    landingPageUrl
   }, m);
 
   let nextFormat = row.delivery_format || '';
+  if (payload.creativesConfirmed === false && payload.deliveryFormat === undefined) {
+    // Re-opening step 1 resets step 2 format lock if user wants to re-decide
+    nextFormat = row.delivery_format || '';
+  }
   if (payload.deliveryFormat !== undefined) {
     if (payload.deliveryFormat === '') {
       nextFormat = '';
     } else if (DELIVERY_FORMATS[payload.deliveryFormat]) {
-      if (!evalRes.passed) {
-        const missing = evalRes.checks.filter((c) => !c.passed).map((c) => c.label).join('、');
-        const err = new Error(`建档与测试创意校验尚未齐全（未通过项：${missing}），不可进入投放形式选择`);
+      if (!confirmedCreativeIds.length) {
+        const err = new Error('请先在第一步勾选并确认至少 1 条留用素材');
         err.status = 400;
         throw err;
       }
+      if (!evalRes.passed) {
+        const missing = evalRes.checks.filter((c) => !c.passed).map((c) => c.label).join('、');
+        const err = new Error(`7 项产品建档尚未齐全（未通过项：${missing}），请先补全建档再选投放形式`);
+        err.status = 400;
+        throw err;
+      }
+      creativesConfirmed = true;
       nextFormat = payload.deliveryFormat;
     }
   }
@@ -1235,11 +1420,13 @@ function updateFlowProductArchive(d, dbMod, productId, payload = {}) {
     UPDATE ad_flow_products SET
       title_zh_tw = ?, sell_price = ?, list_price = ?, est_cost_twd = ?, total_stock = ?,
       origin_image_url = ?, selling_points_json = ?, landing_page_url = ?, brand_logo_key = ?,
+      source_creative_ids_json = ?, confirmed_creative_ids_json = ?, creatives_confirmed = ?, extracted_creatives_json = ?,
       delivery_format = ?, readiness_passed = ?, readiness_checks_json = ?, note = ?, updated_at = ?
     WHERE product_id = ?
   `).run(
     titleZhTw, sellPrice, listPrice, estCost, totalStock,
     originImageUrl, JSON.stringify(sellingPoints), landingPageUrl, brandLogoKey,
+    JSON.stringify(sourceCreativeIds), JSON.stringify(confirmedCreativeIds), creativesConfirmed ? 1 : 0, JSON.stringify(extractedCreatives),
     nextFormat, evalRes.passed ? 1 : 0, JSON.stringify(evalRes.checks), note, ts, pid
   );
 
@@ -1261,6 +1448,8 @@ function updateFlowProductArchive(d, dbMod, productId, payload = {}) {
     ok: true,
     productId: pid,
     readiness: evalRes,
+    confirmedCreativeIds,
+    creativesConfirmed,
     deliveryFormat: nextFormat
   };
 }
@@ -1418,12 +1607,13 @@ async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig
   const liveMetrics = liveProd ? resolveProductMetrics(liveProd) : null;
 
   // Refresh extracted creatives from product_test_creatives if source_creative_ids_json exists so latest edits/images in 商品测试 take effect
-  let extractedCreatives = safeJsonParse(flowRow.extracted_creatives_json, []);
-  const savedCrIds = safeJsonParse(flowRow.source_creative_ids_json, []);
+  let extractedCreatives = safeJsonParse(flowRow.extracted_creatives_json, []).sort(compareCreativeCodeAsc);
+  const savedCrIds = safeJsonParse(flowRow.source_creative_ids_json, []).map(String);
   if (savedCrIds.length) {
     const ph = savedCrIds.map(() => '?').join(',');
-    const freshRows = d.prepare(`SELECT * FROM product_test_creatives WHERE id IN (${ph}) ORDER BY score DESC, created_at DESC`).all(...savedCrIds);
+    const freshRows = d.prepare(`SELECT * FROM product_test_creatives WHERE id IN (${ph})`).all(...savedCrIds);
     if (freshRows.length) {
+      freshRows.sort(compareCreativeCodeAsc);
       const sp = liveMetrics ? liveMetrics.sellPrice : flowRow.sell_price;
       const lp = liveMetrics ? liveMetrics.listPrice : flowRow.list_price;
       extractedCreatives = freshRows.map((cr) => normalizeExtractedCreative(cr, sp, lp, settings));
@@ -1431,6 +1621,23 @@ async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig
         .run(JSON.stringify(extractedCreatives), pid);
     }
   }
+
+  let confirmedIds = safeJsonParse(flowRow.confirmed_creative_ids_json, []).map(String);
+  if (Array.isArray(opts.confirmedCreativeIds) && opts.confirmedCreativeIds.length) {
+    confirmedIds = opts.confirmedCreativeIds.map(String);
+  }
+  const confirmedSet = new Set(confirmedIds);
+  const activeCreatives = confirmedSet.size
+    ? extractedCreatives.filter((c) => confirmedSet.has(String(c.id)))
+    : extractedCreatives;
+
+  if (!activeCreatives.length) {
+    const err = new Error('请先在步骤 1 勾选并确认至少 1 条留用素材后再生成成品包');
+    err.status = 400;
+    throw err;
+  }
+  // Use strictly the confirmed retained creatives for package assembly
+  extractedCreatives = activeCreatives;
 
   const sellingPoints = safeJsonParse(flowRow.selling_points_json, []);
   const readiness = evaluateSevenFieldReadiness({
@@ -1440,13 +1647,12 @@ async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig
     totalStock: liveMetrics ? liveMetrics.totalStock : flowRow.total_stock,
     originImageUrl: flowRow.origin_image_url,
     sellingPoints,
-    landingPageUrl: flowRow.landing_page_url,
-    extractedCreatives
+    landingPageUrl: flowRow.landing_page_url
   }, liveMetrics);
 
   if (!readiness.passed) {
     const failedNames = readiness.checks.filter((c) => !c.passed).map((c) => `${c.label}(${c.reason})`).join('；');
-    const err = new Error(`STEP 1 创意提取或建档数据未齐套，禁止生成：${failedNames}`);
+    const err = new Error(`7 项产品建档未齐套，禁止生成：${failedNames}`);
     err.status = 400;
     throw err;
   }
@@ -1455,14 +1661,15 @@ async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig
     ? opts.deliveryFormat
     : flowRow.delivery_format;
   if (!DELIVERY_FORMATS[deliveryFormat]) {
-    const err = new Error('请先执行「投放形式选择（投图 / 投视频 / 图和视频都投）」再触发按需生成');
+    const err = new Error('请先确认留用素材并选定投放形式（投图 / 投视频 / 图和视频都投），再生成成品包');
     err.status = 400;
     throw err;
   }
-  if (deliveryFormat !== flowRow.delivery_format) {
-    d.prepare('UPDATE ad_flow_products SET delivery_format = ?, updated_at = ? WHERE product_id = ?')
-      .run(deliveryFormat, nowIso(), pid);
-  }
+  d.prepare(`
+    UPDATE ad_flow_products
+    SET delivery_format = ?, confirmed_creative_ids_json = ?, creatives_confirmed = 1, updated_at = ?
+    WHERE product_id = ?
+  `).run(deliveryFormat, JSON.stringify(extractedCreatives.map((c) => String(c.id))), nowIso(), pid);
 
   const fmtDef = DELIVERY_FORMATS[deliveryFormat];
   const pkgId = genId('pkg');
@@ -2122,6 +2329,7 @@ function reviewSamplingBatch(d, dbMod, batchId, payload = {}, actor = '') {
         d.prepare(`
           UPDATE ad_packages SET
             status = 'ready', pipeline_stage = 'unlocked',
+            bot_substage = 'unclaimed', bot_substage_note = '待 Grok Bot 领取',
             sampling_status = ?, sampled_by = ?, sampled_at = ?, updated_at = ?
           WHERE id = ?
         `).run(sStatus, actor || 'admin', ts, ts, pid);
@@ -2266,16 +2474,69 @@ function claimReadyPackageForGrok(d, packageIdOrCode, payload = {}) {
     ? pkg.claim_token
     : `clm_${crypto.randomBytes(8).toString('hex')}`;
 
+  const substage = ['claimed', 'building', 'pending_callback'].includes(payload.substage)
+    ? payload.substage
+    : 'building';
+  const substageNote = String(payload.note || `已由 ${agentId} 领取，正在 Meta 创建暂停广告`).trim().slice(0, 200);
+
   d.prepare(`
-    UPDATE ad_packages SET claim_token = ?, claimed_by = ?, claim_expires_at = ?, updated_at = ? WHERE id = ?
-  `).run(token, agentId, expStr, nowStr, pkg.id);
+    UPDATE ad_packages SET
+      claim_token = ?, claimed_by = ?, claimed_at = ?, claim_expires_at = ?,
+      pipeline_stage = 'bot_claimed', bot_substage = ?, bot_substage_note = ?, updated_at = ?
+    WHERE id = ?
+  `).run(token, agentId, nowStr, expStr, substage, substageNote, nowStr, pkg.id);
 
   return {
     packageId: pkg.id,
     packageCode: pkg.package_code,
     productId: Number(pkg.product_id),
     claimToken: token,
+    claimedAt: nowStr,
+    substage,
     expiresAt: expStr
+  };
+}
+
+function reportBotBuildProgressForGrok(d, packageIdOrCode, payload = {}) {
+  const key = String(packageIdOrCode || '').trim();
+  const pkg = d.prepare('SELECT * FROM ad_packages WHERE id = ? OR package_code = ?').get(key, key);
+  if (!pkg) {
+    const err = new Error('PACKAGE_NOT_FOUND');
+    err.status = 404;
+    err.errCode = 'PACKAGE_NOT_FOUND';
+    throw err;
+  }
+  if (pkg.status !== 'ready') {
+    const err = new Error(`INVALID_STATE: 当前状态为 ${pkg.status}，仅 ready 状态可更新建广告子进度`);
+    err.status = 409;
+    err.errCode = 'INVALID_STATE';
+    throw err;
+  }
+  if (pkg.claim_token && payload.claimToken && payload.claimToken !== pkg.claim_token) {
+    const err = new Error('CLAIM_TOKEN_MISMATCH');
+    err.status = 409;
+    err.errCode = 'CLAIM_TOKEN_MISMATCH';
+    throw err;
+  }
+  const substage = ['claimed', 'building', 'pending_callback'].includes(payload.substage)
+    ? payload.substage
+    : 'building';
+  const defaultNotes = {
+    claimed: 'Bot 已领取交付包，准备提交 Meta 建广告请求',
+    building: 'Bot 正在 Meta 创建 Campaign / AdSet / Ads（初始暂停态）',
+    pending_callback: 'Meta 广告已创建，正在校验状态并准备回填 ID'
+  };
+  const note = String(payload.note || defaultNotes[substage] || '').trim().slice(0, 200);
+  const ts = nowIso();
+  d.prepare(`
+    UPDATE ad_packages SET bot_substage = ?, bot_substage_note = ?, updated_at = ? WHERE id = ?
+  `).run(substage, note, ts, pkg.id);
+  return {
+    packageId: pkg.id,
+    packageCode: pkg.package_code,
+    substage,
+    note,
+    updatedAt: ts
   };
 }
 
@@ -2348,6 +2609,8 @@ function reportMetaAdCreatedByGrok(d, dbMod, packageIdOrCode, payload = {}) {
     UPDATE ad_packages SET
       status = 'ad_created',
       pipeline_stage = 'awaiting_boss',
+      bot_substage = 'completed',
+      bot_substage_note = '已回填 Meta 暂停广告 ID，等待拍板预算',
       meta_campaign_id = ?,
       meta_adset_id = ?,
       meta_ad_ids_json = ?,
@@ -2967,6 +3230,167 @@ function getAdAutomationSummary(d) {
   };
 }
 
+function computeBotProgress(row) {
+  const nowStr = nowIso();
+  const status = row.status;
+  const claimedBy = String(row.claimed_by || '').trim();
+  const claimedAt = String(row.claimed_at || '').trim();
+  const claimExpiresAt = String(row.claim_expires_at || '').trim();
+  const hasClaim = Boolean(claimedBy && row.claim_token);
+  const claimExpired = Boolean(hasClaim && claimExpiresAt && claimExpiresAt <= nowStr);
+  const substage = String(row.bot_substage || '').trim();
+  const note = String(row.bot_substage_note || '').trim();
+
+  if (status === 'pending_review') {
+    return {
+      stageKey: 'locked',
+      stopLabel: '未解锁（待预检与抽检）',
+      detail: Number(row.precheck_passed) === 1 ? '规则预检已通过，待批次抽检放行' : '规则预检未通过，已拦截',
+      claimedBy: '',
+      claimedAt: '',
+      claimExpiresAt: '',
+      claimExpired: false,
+      nodes: [
+        { key: 'claim', label: '领取', state: 'todo' },
+        { key: 'build', label: '建广告', state: 'todo' },
+        { key: 'callback', label: '回填', state: 'todo' }
+      ]
+    };
+  }
+
+  if (status === 'ready') {
+    if (!hasClaim) {
+      return {
+        stageKey: 'wait_claim',
+        stopLabel: '停在：待领取',
+        detail: '已解锁可投放，等待 Bot 拉取领包',
+        claimedBy: '',
+        claimedAt: '',
+        claimExpiresAt: '',
+        claimExpired: false,
+        nodes: [
+          { key: 'claim', label: '领取', state: 'active' },
+          { key: 'build', label: '建广告', state: 'todo' },
+          { key: 'callback', label: '回填', state: 'todo' }
+        ]
+      };
+    }
+    if (claimExpired) {
+      return {
+        stageKey: 'callback_timeout',
+        stopLabel: '停在：回填超时（待重领）',
+        detail: `上次由 ${claimedBy} 领取，锁已到期未收到回填，可重新领包`,
+        claimedBy,
+        claimedAt,
+        claimExpiresAt,
+        claimExpired: true,
+        nodes: [
+          { key: 'claim', label: '领取', state: 'done' },
+          { key: 'build', label: '建广告', state: 'warn' },
+          { key: 'callback', label: '回填', state: 'warn' }
+        ]
+      };
+    }
+    if (substage === 'pending_callback') {
+      return {
+        stageKey: 'pending_callback',
+        stopLabel: '停在：已建待回填',
+        detail: note || `Meta 暂停广告已创建，等待 ${claimedBy} 回填 Campaign/Ad ID`,
+        claimedBy,
+        claimedAt,
+        claimExpiresAt,
+        claimExpired: false,
+        nodes: [
+          { key: 'claim', label: '领取', state: 'done' },
+          { key: 'build', label: '建广告', state: 'done' },
+          { key: 'callback', label: '回填', state: 'active' }
+        ]
+      };
+    }
+    if (substage === 'claimed') {
+      return {
+        stageKey: 'claimed',
+        stopLabel: '停在：已领取 · 待建广告',
+        detail: note || `已由 ${claimedBy} 领取加锁，准备提交 Meta 建广告`,
+        claimedBy,
+        claimedAt,
+        claimExpiresAt,
+        claimExpired: false,
+        nodes: [
+          { key: 'claim', label: '领取', state: 'done' },
+          { key: 'build', label: '建广告', state: 'active' },
+          { key: 'callback', label: '回填', state: 'todo' }
+        ]
+      };
+    }
+    return {
+      stageKey: 'building',
+      stopLabel: '停在：建广告中',
+      detail: note || `${claimedBy} 正在 Meta 创建 PAUSED 暂停广告`,
+      claimedBy,
+      claimedAt,
+      claimExpiresAt,
+      claimExpired: false,
+      nodes: [
+        { key: 'claim', label: '领取', state: 'done' },
+        { key: 'build', label: '建广告', state: 'active' },
+        { key: 'callback', label: '回填', state: 'todo' }
+      ]
+    };
+  }
+
+  if (status === 'ad_created') {
+    const isQueued = row.pipeline_stage === 'cmd_activate_queued';
+    return {
+      stageKey: 'completed',
+      stopLabel: isQueued ? '已拍板 · 待 Bot 开启投放' : '已回填 (PAUSED) · 待拍板',
+      detail: `Camp #${row.meta_campaign_id || '-'} · 初始暂停态`,
+      claimedBy,
+      claimedAt,
+      claimExpiresAt,
+      claimExpired: false,
+      nodes: [
+        { key: 'claim', label: '领取', state: 'done' },
+        { key: 'build', label: '建广告', state: 'done' },
+        { key: 'callback', label: '回填', state: 'done' }
+      ]
+    };
+  }
+
+  if (status === 'delivering') {
+    return {
+      stageKey: 'live',
+      stopLabel: '投放中 (ACTIVE)',
+      detail: `Camp #${row.meta_campaign_id || '-'}${row.approved_daily_budget ? ` · NT$${Math.round(Number(row.approved_daily_budget))}/日` : ''}`,
+      claimedBy,
+      claimedAt,
+      claimExpiresAt,
+      claimExpired: false,
+      nodes: [
+        { key: 'claim', label: '领取', state: 'done' },
+        { key: 'build', label: '建广告', state: 'done' },
+        { key: 'callback', label: '回填', state: 'done' }
+      ]
+    };
+  }
+
+  const hadMeta = Boolean(row.meta_campaign_id);
+  return {
+    stageKey: 'paused_void',
+    stopLabel: '已暂停 / 作废',
+    detail: row.pause_reason || (hadMeta ? `Camp #${row.meta_campaign_id}` : '包已作废'),
+    claimedBy,
+    claimedAt,
+    claimExpiresAt,
+    claimExpired: false,
+    nodes: [
+      { key: 'claim', label: '领取', state: hadMeta ? 'done' : 'todo' },
+      { key: 'build', label: '建广告', state: hadMeta ? 'done' : 'todo' },
+      { key: 'callback', label: '回填', state: hadMeta ? 'done' : 'todo' }
+    ]
+  };
+}
+
 function hydrateAdPackage(row, assetsByPkg, metricsByPkg, flowByPid) {
   const pid = Number(row.product_id);
   const flow = flowByPid.get(pid) || null;
@@ -2992,6 +3416,7 @@ function hydrateAdPackage(row, assetsByPkg, metricsByPkg, flowByPid) {
   const fmtDef = DELIVERY_FORMATS[row.delivery_format] || DELIVERY_FORMATS.image;
   const rowCrCodes = safeJsonParse(row.source_creative_codes_json, []);
   const flowCrs = flow ? safeJsonParse(flow.extracted_creatives_json, []) : [];
+  const botProgress = computeBotProgress(row);
   return {
     id: row.id,
     packageCode: row.package_code,
@@ -3029,7 +3454,11 @@ function hydrateAdPackage(row, assetsByPkg, metricsByPkg, flowByPid) {
     sampledBy: row.sampled_by || '',
     sampledAt: row.sampled_at || '',
     claimedBy: row.claimed_by || '',
+    claimedAt: row.claimed_at || '',
     claimExpiresAt: row.claim_expires_at || '',
+    botSubstage: row.bot_substage || '',
+    botSubstageNote: row.bot_substage_note || '',
+    botProgress,
     metaCampaignId: row.meta_campaign_id || '',
     metaAdsetId: row.meta_adset_id || '',
     metaAdIds: safeJsonParse(row.meta_ad_ids_json, []),
@@ -3211,16 +3640,34 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
     const liveP = liveProdById.get(pid) || null;
     const liveM = liveP ? resolveProductMetrics(liveP) : null;
     const sellingPoints = safeJsonParse(r.selling_points_json, []);
-    const extractedCreatives = safeJsonParse(r.extracted_creatives_json, []);
+    const mainImg = r.origin_image_url || (liveM && liveM.mainImage) || '';
+    const extractedCreatives = safeJsonParse(r.extracted_creatives_json, [])
+      .sort(compareCreativeCodeAsc)
+      .map((c) => ({
+        ...c,
+        effectiveImageUrl: (c && c.imageUrl) || mainImg,
+        hasDedicatedImage: Boolean(c && c.imageUrl)
+      }));
+    const sourceCreativeIds = safeJsonParse(r.source_creative_ids_json, []).map(String);
+    let confirmedCreativeIds = safeJsonParse(r.confirmed_creative_ids_json, []).map(String);
+    const validIdSet = new Set(extractedCreatives.map((c) => String(c.id)));
+    confirmedCreativeIds = confirmedCreativeIds.filter((id) => validIdSet.has(id));
+    if (!confirmedCreativeIds.length && extractedCreatives.length) {
+      confirmedCreativeIds = extractedCreatives.map((c) => String(c.id));
+    }
+    const confirmedSet = new Set(confirmedCreativeIds);
+    const activeCreatives = extractedCreatives.filter((c) => confirmedSet.has(String(c.id)));
+    const recommendedDeliveryFormat = recommendFormatFromCreatives(activeCreatives.length ? activeCreatives : extractedCreatives);
+    const creativesConfirmed = Boolean(r.creatives_confirmed && confirmedCreativeIds.length > 0);
+
     const evalRes = evaluateSevenFieldReadiness({
       productId: pid,
       titleZhTw: r.title_zh_tw,
       sellPrice: liveM ? liveM.sellPrice : r.sell_price,
       totalStock: liveM ? liveM.totalStock : r.total_stock,
-      originImageUrl: r.origin_image_url,
+      originImageUrl: mainImg,
       sellingPoints,
-      landingPageUrl: r.landing_page_url,
-      extractedCreatives
+      landingPageUrl: r.landing_page_url
     }, liveM);
     const prodMetrics = metricsByPid.get(pid) || { spend: 0, impressions: 0, clicks: 0, ordersCount: 0, purchaseValue: 0, roas7d: 0 };
     const estCost = liveM ? liveM.estCost : (Number(r.est_cost_twd) || 0);
@@ -3241,18 +3688,22 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
       grossMarginPct: Math.round(marginRate * 100),
       totalStock: liveM ? liveM.totalStock : (Number(r.total_stock) || 0),
       isOffShelf: Boolean(liveM && liveM.isOffShelf),
-      originImageUrl: r.origin_image_url || (liveM && liveM.mainImage) || '',
+      originImageUrl: mainImg,
       extraImages: safeJsonParse(r.extra_images_json, []),
       sellingPoints,
       landingPageUrl: r.landing_page_url,
       brandLogoKey: r.brand_logo_key || 'default',
       deliveryFormat: r.delivery_format || '',
       deliveryFormatLabel: DELIVERY_FORMATS[r.delivery_format] ? DELIVERY_FORMATS[r.delivery_format].label : '待选形式',
+      recommendedDeliveryFormat,
+      recommendedDeliveryFormatLabel: DELIVERY_FORMATS[recommendedDeliveryFormat] ? DELIVERY_FORMATS[recommendedDeliveryFormat].label : '投图',
       sourceSetId: r.source_set_id || '',
       sourceSetCode: r.source_set_code || '',
       sourceSetName: r.source_set_name || '',
       sourceTestItemId: r.source_test_item_id || '',
-      sourceCreativeIds: safeJsonParse(r.source_creative_ids_json, []),
+      sourceCreativeIds,
+      confirmedCreativeIds,
+      creativesConfirmed,
       extractedCreatives,
       suggestedDailyBudget: Math.round(Number(r.suggested_daily_budget) || 0),
       suggestedTotalBudget: Math.round(Number(r.suggested_total_budget) || 0),
@@ -3266,7 +3717,8 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
             pipelineStage: latestPkg.pipelineStage,
             packageTypeLabel: latestPkg.packageTypeLabel,
             precheckPassed: latestPkg.precheckPassed,
-            issueCount: latestPkg.precheckIssues.length
+            issueCount: latestPkg.precheckIssues.length,
+            botProgress: latestPkg.botProgress
           }
         : null,
       metrics: {
@@ -3439,6 +3891,7 @@ module.exports = {
   reviewSamplingBatch,
   listReadyPackagesForGrok,
   claimReadyPackageForGrok,
+  reportBotBuildProgressForGrok,
   reportMetaAdCreatedByGrok,
   bossApproveAndEnqueueActivation,
   pauseOrVoidPackage,
