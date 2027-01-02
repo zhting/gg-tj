@@ -751,9 +751,10 @@
   var GGHT = window.GG_GGHT_RECO || null;
   var NB = window.GG_NANOBOT || null;
   var PTEST = window.GG_PRODUCT_TEST || null;
+  var ADAUTO = window.GG_AD_AUTOMATION || null;
   var meta = loadMeta();
   var ST = {
-    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'raw' | 'gght-reco' | 'product-test' | 'nanobot' | 'system'
+    nav: 'bundles', // 'bundles' | 'todo' | 'products' | 'models' | 'orders' | 'raw' | 'gght-reco' | 'product-test' | 'ad-automation' | 'nanobot' | 'system'
     auditTab: 'approved', // 'approved' | 'pending'
     listViewMode: 'grid', // 'grid' | 'table'
     todoTab: 'main', // 'main' | 'extended'
@@ -972,6 +973,7 @@
     if (boot.gghtRecoSummary && GGHT) GGHT.setInitialSummary(boot.gghtRecoSummary);
     if (boot.nanobotSummary && NB) NB.setInitialSummary(boot.nanobotSummary);
     if (boot.productTestSummary && PTEST) PTEST.setInitialSummary(boot.productTestSummary);
+    if (boot.adAutomationSummary && ADAUTO) ADAUTO.setInitialSummary(boot.adAutomationSummary);
     if (boot.settings) ST.settings = boot.settings;
     if (boot.aiConfig) {
       var prevScenes = ST.aiConfig && ST.aiConfig.scenes ? ST.aiConfig.scenes : {};
@@ -1951,6 +1953,48 @@
           }
           return p;
         });
+      },
+      renderSearchBox: renderSearchBox,
+      renderTableSkeleton: renderTableSkeleton
+    });
+  }
+  if (ADAUTO) {
+    ADAUTO.init({
+      api: API,
+      hasApi: function () { return HAS_API; },
+      isAdAutomationNav: function () { return ST.nav === 'ad-automation'; },
+      isViewer: function () { return !!(ST.currentUser && ST.currentUser.role === 'viewer'); },
+      esc: esc,
+      ico: ico,
+      render: render,
+      toast: toast,
+      copyText: copyText,
+      openModal: openModal,
+      openDrawer: openDrawer,
+      closeModal: closeModal,
+      openConfirm: function (opts) {
+        var o = opts || {};
+        openConfirmModal({
+          title: o.title || '确认操作',
+          message: o.message || o.title || '确定执行该操作吗？',
+          detail: o.desc || o.detail || '',
+          danger: o.danger !== false,
+          confirmText: o.confirmText || '确认',
+          onConfirm: o.onConfirm
+        });
+      },
+      jumpToProductTest: function () {
+        ST.nav = 'product-test';
+        ST.snailProMenuOpen = true;
+        render();
+        if (PTEST) PTEST.fetchSets({ silentRender: false });
+        window.scrollTo(0, 0);
+      },
+      jumpToAdAutomation: function () {
+        ST.nav = 'ad-automation';
+        ST.snailProMenuOpen = true;
+        render();
+        window.scrollTo(0, 0);
       },
       renderSearchBox: renderSearchBox,
       renderTableSkeleton: renderTableSkeleton
@@ -5856,7 +5900,8 @@
     var isGghtReco = ST.nav === 'gght-reco';
     var isNanobot = ST.nav === 'nanobot';
     var isProductTest = ST.nav === 'product-test';
-    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders && !isRaw && !isGghtReco && !isNanobot && !isProductTest;
+    var isAdAutomation = ST.nav === 'ad-automation';
+    var isBundles = !isTodo && !isProducts && !isModels && !isSystem && !isOrders && !isRaw && !isGghtReco && !isNanobot && !isProductTest && !isAdAutomation;
     var isCreate = isBundles && ST.view === 'create';
     var isPickMain = isBundles && ST.view === 'pick-main';
     var combo = isCreate ? computePreviewCombo() : null;
@@ -5879,6 +5924,10 @@
       topLeft = NB.renderTopLeft();
       topRight = NB.renderTopRight();
       bodyHtml = NB.renderView();
+    } else if (isAdAutomation && ADAUTO) {
+      topLeft = ADAUTO.renderTopLeft();
+      topRight = ADAUTO.renderTopRight();
+      bodyHtml = ADAUTO.renderView();
     } else if (isProductTest && PTEST) {
       topLeft = PTEST.renderTopLeft();
       topRight = PTEST.renderTopRight();
@@ -6027,7 +6076,7 @@
     var curDisplayName = curUserObj.displayName || curUsername;
     var curRoleLabel = curUserObj.role === 'operator' ? '运营账号' : (curUserObj.role === 'viewer' ? '只读账号' : '超级管理员');
     var userInitial = curUsername.slice(0, 1).toUpperCase();
-    var adAlertCnt = (PTEST && typeof PTEST.getOpenAlertCount === 'function') ? PTEST.getOpenAlertCount() : 0;
+    var adAlertCnt = (ADAUTO && typeof ADAUTO.getOpenAlertCount === 'function') ? ADAUTO.getOpenAlertCount() : 0;
     ST.topMenuOpen = false;
     var topUtils = '<div class="adm-top-utils">' +
       (adAlertCnt > 0
@@ -6153,9 +6202,9 @@
                 '<span class="ico">' + ico('box') + '</span>' +
                 '<span class="adm-nav-lbl">商品管理</span>' +
               '</button>') +
-          (GGHT || PTEST
+          (GGHT || PTEST || ADAUTO
             ? '<div class="adm-nav-group' + (snailProOpen ? ' is-open' : '') + '">' +
-                '<button class="adm-nav-item' + ((isGghtReco || isProductTest) && !snailProOpen ? ' on' : '') + '" data-act="toggle-snailpro-menu" title="蜗牛pro (7)">' +
+                '<button class="adm-nav-item' + ((isGghtReco || isProductTest || isAdAutomation) && !snailProOpen ? ' on' : '') + '" data-act="toggle-snailpro-menu" title="蜗牛pro (7)">' +
                   '<span class="ico">' + ico('zap') + (adAlertCnt > 0 ? '<i class="adm-ico-dot"></i>' : '') + '</span>' +
                   '<span class="adm-nav-lbl">蜗牛pro</span>' +
                   '<span class="adm-nav-caret">' + ico('chevronRight', 'sm') + '</span>' +
@@ -6170,12 +6219,19 @@
                           '</button>'
                         : '') +
                       (PTEST
-                        ? '<button class="adm-nav-sub-item' + (isProductTest ? ' on' : '') + '" data-act="nav-product-test" title="线下产品广告自动化流转">' +
-                            '<span class="ico">' + ico('flask', 'sm') + (adAlertCnt > 0 ? '<i class="adm-ico-dot"></i>' : '') + '</span>' +
+                        ? '<button class="adm-nav-sub-item' + (isProductTest ? ' on' : '') + '" data-act="nav-product-test" title="商品测试">' +
+                            '<span class="ico">' + ico('flask', 'sm') + '</span>' +
+                            '<span class="adm-nav-lbl">商品测试</span>' +
+                            (PTEST.getBadgeCount() ? '<span class="adm-nav-badge tnum">' + money(PTEST.getBadgeCount()) + '</span>' : '') +
+                          '</button>'
+                        : '') +
+                      (ADAUTO
+                        ? '<button class="adm-nav-sub-item' + (isAdAutomation ? ' on' : '') + '" data-act="nav-ad-automation" title="广告自动化流转（从商品测试提取创意）">' +
+                            '<span class="ico">' + ico('sparkles', 'sm') + (adAlertCnt > 0 ? '<i class="adm-ico-dot"></i>' : '') + '</span>' +
                             '<span class="adm-nav-lbl">广告自动化流转</span>' +
                             (adAlertCnt > 0
                               ? '<span class="adm-nav-badge is-warn tnum" style="background:#dc2626;color:#fff">' + adAlertCnt + '</span>'
-                              : (PTEST.getBadgeCount() ? '<span class="adm-nav-badge tnum">' + money(PTEST.getBadgeCount()) + '</span>' : '')) +
+                              : (ADAUTO.getBadgeCount() ? '<span class="adm-nav-badge tnum">' + money(ADAUTO.getBadgeCount()) + '</span>' : '')) +
                           '</button>'
                         : '') +
                     '</div>'
@@ -6857,6 +6913,14 @@
       });
       push('快捷操作', '商品测试 · 手动选品建测试集', '从商品库手动挑选商品加入测试集并自动填充智能默认参数', 'plus', '', function () {
         ST.nav = 'product-test'; ST.snailProMenuOpen = true; render(); PTEST.openManualPickerModal('new', '');
+      });
+    }
+    if (ADAUTO) {
+      push('页面导航', '蜗牛pro · 广告自动化流转', '从「商品测试」提取测试创意，按需合成多比例图/9:16视频并直投流转', 'sparkles', '', function () {
+        ST.nav = 'ad-automation'; ST.snailProMenuOpen = true; render(); ADAUTO.fetchBootstrap({ silentRender: false });
+      });
+      push('快捷操作', '广告自动化流转 · 从商品测试提取创意', '浏览商品测试集与创意库，勾选提取创意进入自动化流转台', 'plus', '', function () {
+        ST.nav = 'ad-automation'; ST.snailProMenuOpen = true; render(); ADAUTO.openExtractModal();
       });
     }
     push('页面导航', '系统管理 · 用户管理', '管理后台登录账号、角色权限与密码', 'userCheck', '', function () {
@@ -8947,12 +9011,13 @@
         break;
       }
       case 'toggle-snailpro-menu':
-        if (ST.sidebarCollapsed || (ST.nav !== 'gght-reco' && ST.nav !== 'product-test')) {
-          ST.nav = GGHT ? 'gght-reco' : 'product-test';
+        if (ST.sidebarCollapsed || (ST.nav !== 'gght-reco' && ST.nav !== 'product-test' && ST.nav !== 'ad-automation')) {
+          ST.nav = GGHT ? 'gght-reco' : (PTEST ? 'product-test' : 'ad-automation');
           ST.snailProMenuOpen = true;
           render();
           if (ST.nav === 'gght-reco' && GGHT) GGHT.fetchList({ silentRender: false });
           else if (ST.nav === 'product-test' && PTEST) PTEST.fetchSets({ silentRender: false });
+          else if (ST.nav === 'ad-automation' && ADAUTO) ADAUTO.fetchBootstrap({ silentRender: false });
           window.scrollTo(0, 0);
         } else {
           ST.snailProMenuOpen = !ST.snailProMenuOpen;
@@ -8979,11 +9044,18 @@
         if (PTEST) PTEST.fetchSets({ silentRender: false });
         window.scrollTo(0, 0);
         break;
-      case 'nav-ad-alerts':
-        ST.nav = 'product-test';
+      case 'nav-ad-automation':
+        ST.nav = 'ad-automation';
         ST.snailProMenuOpen = true;
-        if (PTEST && typeof PTEST.openGlobalAlertsModal === 'function') {
-          PTEST.openGlobalAlertsModal();
+        render();
+        if (ADAUTO) ADAUTO.fetchBootstrap({ silentRender: false });
+        window.scrollTo(0, 0);
+        break;
+      case 'nav-ad-alerts':
+        ST.nav = 'ad-automation';
+        ST.snailProMenuOpen = true;
+        if (ADAUTO && typeof ADAUTO.openGlobalAlertsModal === 'function') {
+          ADAUTO.openGlobalAlertsModal();
         } else {
           render();
         }
@@ -10446,6 +10518,7 @@
         else if (clearTarget === 'raw_kw' && RAW) { RAW.handleClearSearch('raw_kw'); break; }
         else if (clearTarget === 'gght_reco_kw' && GGHT) { GGHT.handleClearSearch('gght_reco_kw'); break; }
         else if ((clearTarget === 'pt_kw' || clearTarget === 'pt_set_kw') && PTEST) { PTEST.handleClearSearch(clearTarget); break; }
+        else if ((clearTarget === 'adf_kw' || clearTarget === 'adf_pkg_kw') && ADAUTO) { ADAUTO.handleClearSearch(clearTarget); break; }
         render();
         var clearedInp = clearTarget ? document.getElementById(clearTarget) : null;
         if (clearedInp) clearedInp.focus();
@@ -10850,6 +10923,7 @@
         if (GGHT && GGHT.handleClick(act, el, e)) break;
         if (NB && NB.handleClick(act, el, e)) break;
         if (PTEST && PTEST.handleClick(act, el, e)) break;
+        if (ADAUTO && ADAUTO.handleClick(act, el, e)) break;
         break;
     }
   });
@@ -11000,6 +11074,10 @@
       case 'pt_set_kw':
       case 'pt_pick_kw':
         return !!(PTEST && PTEST.handleSearchInput(t, immediate));
+      case 'adf_kw':
+      case 'adf_pkg_kw':
+      case 'adf_pick_kw':
+        return !!(ADAUTO && ADAUTO.handleSearchInput(t, immediate));
       case 'pm_kw':
         if (ST.pairModal) {
           scheduleSearchRender(t, function (v) { if (ST.pairModal) ST.pairModal.kw = v; }, function () { if (ST.pairModal) openPairLibraryModal(); }, immediate);
@@ -11050,6 +11128,7 @@
   document.addEventListener('input', function (e) {
     var t = e.target;
     if (PTEST && PTEST.handleInput && PTEST.handleInput(t)) return;
+    if (ADAUTO && ADAUTO.handleInput && ADAUTO.handleInput(t)) return;
     var bind = t.getAttribute('data-bind');
     if (t.id === 'qe_rate') {
       updateQuickEditDom('range');
@@ -11097,6 +11176,7 @@
     if (RAW && RAW.handleChange(t)) return;
     if (GGHT && GGHT.handleChange(t)) return;
     if (PTEST && PTEST.handleChange(t)) return;
+    if (ADAUTO && ADAUTO.handleChange(t)) return;
     var bind = t.getAttribute('data-bind');
     if (t.id === 'dm_rate_zhe') {
       if (ST.discountModal) {
@@ -11468,10 +11548,15 @@
       }
     }
 
-    // 商品测试手动选品弹窗搜索回车
+    // 商品测试手动选品弹窗与广告流转提取创意弹窗搜索回车
     if (!lightboxModalEl && !topModalEl && !previewModalEl && modalEl && key === 'Enter' && active && active.id === 'pt_pick_kw' && PTEST) {
       e.preventDefault();
       PTEST.handleSearchInput(active, true);
+      return;
+    }
+    if (!lightboxModalEl && !topModalEl && !previewModalEl && modalEl && key === 'Enter' && active && active.id === 'adf_pick_kw' && ADAUTO) {
+      e.preventDefault();
+      ADAUTO.handleSearchInput(active, true);
       return;
     }
 
