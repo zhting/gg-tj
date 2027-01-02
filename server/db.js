@@ -11,6 +11,7 @@ const ai = require('./ai');
 const outfitEngine = require('./outfit-engine');
 const rawData = require('./raw-data');
 const productTest = require('./product-test');
+const adAutomation = require('./ad-automation');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DEFAULT_DB_PATH = path.resolve(ROOT_DIR, process.env.DB_PATH || 'data/ggtj.db');
@@ -989,6 +990,7 @@ function initSchema(d) {
   `);
   rawData.initRawDataSchema(d);
   productTest.initProductTestSchema(d);
+  adAutomation.initAdAutomationSchema(d);
 }
 
 function setSetting(d, key, val) {
@@ -1220,9 +1222,9 @@ function upsertProductsBatch(products, opts = {}) {
     try { d.exec('ROLLBACK'); } catch (e) {}
     throw err;
   }
-  if (savedIds.length && productTest && typeof productTest.scanSyncedProductsForAdAlerts === 'function') {
+  if (savedIds.length && adAutomation && typeof adAutomation.scanSyncedProductsForAdAlerts === 'function') {
     try {
-      productTest.scanSyncedProductsForAdAlerts(d, savedIds);
+      adAutomation.scanSyncedProductsForAdAlerts(d, savedIds);
     } catch (scanErr) {
       console.warn('[AD ALERT SCAN] skipped:', scanErr && scanErr.message ? scanErr.message : scanErr);
     }
@@ -4074,5 +4076,6 @@ module.exports = {
   resetRawDataToSeed: (categoryKey) => rawData.resetRawDataToSeed(getDb(), categoryKey),
   getAppSetting: (key, fallback = '') => getSetting(getDb(), key, fallback),
   setAppSetting: (key, val) => setSetting(getDb(), key, val),
-  getProductTestSummary: () => productTest.getProductTestSummary(getDb())
+  getProductTestSummary: () => productTest.getProductTestSummary(getDb()),
+  getAdAutomationSummary: () => adAutomation.getAdAutomationSummary(getDb())
 };

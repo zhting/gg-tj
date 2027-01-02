@@ -530,14 +530,19 @@
     generateProductCreativeImage: function (creativeId, payload) {
       return req('POST', '/api/product-tests/creatives/' + encodeURIComponent(creativeId) + '/generate-image', payload || {});
     },
-    // Offline Product Ad Automation (蜗牛pro · 线下产品广告自动化流转)
+    // Offline Product Ad Automation (蜗牛pro · 广告自动化流转 · 从商品测试提取创意)
     getAdAutomationBootstrap: function (query) { return req('GET', '/api/ad-automation/bootstrap', undefined, query); },
+    getAdTestSources: function (query) { return req('GET', '/api/ad-automation/test-sources', undefined, query); },
+    extractAdCreativesFromTests: function (payload) { return req('POST', '/api/ad-automation/extract-from-tests', payload || {}); },
+    syncAdProductCreatives: function (pid, payload) {
+      return req('POST', '/api/ad-automation/products/' + encodeURIComponent(pid) + '/sync-creatives', payload || {});
+    },
     getOpenAdAlerts: function (limit) { return req('GET', '/api/ad-automation/alerts/open', undefined, { limit: limit || 25 }); },
     resolveAdAlert: function (alertId, payload) {
       return req('POST', '/api/ad-automation/alerts/' + encodeURIComponent(alertId) + '/resolve', payload || {});
     },
     saveAdAutomationSettings: function (payload) { return req('PUT', '/api/ad-automation/settings', payload || {}); },
-    enrollAdFlowProducts: function (payload) { return req('POST', '/api/ad-automation/products/enroll', payload || {}); },
+    enrollAdFlowProducts: function (payload) { return req('POST', '/api/ad-automation/extract-from-tests', payload || {}); },
     updateAdFlowProduct: function (pid, payload) {
       return req('PUT', '/api/ad-automation/products/' + encodeURIComponent(pid), payload || {});
     },
