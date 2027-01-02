@@ -167,10 +167,10 @@
     ugc_review: 'UGC 种草'
   };
   var CREATIVE_STATUS_META = {
-    draft: { label: '待审核', cls: 'tag-gray' },
-    approved: { label: '已采纳', cls: 'tag-ok' },
-    testing: { label: '投放中', cls: 'tag-blue' },
-    winner: { label: '跑量爆款', cls: 'tag-purple' },
+    draft: { label: '待确认', cls: 'tag-gray' },
+    approved: { label: '已确认', cls: 'tag-ok' },
+    testing: { label: '优选备投', cls: 'tag-blue' },
+    winner: { label: '主推优选', cls: 'tag-purple' },
     rejected: { label: '已淘汰', cls: 'tag-danger' }
   };
 
@@ -311,7 +311,7 @@
       scaleRule: '消耗满 NT$' + Math.round(budget * 0.6 / 50) * 50 + ' 且 ROAS ≥ ' + targetRoas + ' → 晋级放量；消耗达 NT$' + stopLoss + ' 零加购 → 止损淘汰',
       creativeCountPlan: sellPrice >= 1100 ? 4 : 3,
       priorityScore: 84,
-      selectionReason: '预估毛利率 ' + Math.round(margin * 100) + '% · 主力客单价带 · 现货充足',
+      selectionReason: '毛利空间稳健 · 主力客单价带 · 现货充足',
       rationale: '参考测算：按售价 NT$' + sellPrice + '（预估毛利 ' + Math.round(margin * 100) + '%）建议目标 CPA ≤ NT$' + targetCpa + '、ROAS ≥ ' + targetRoas + '，日预算 NT$' + daily + ' × ' + days + '天。'
     };
   }
@@ -691,7 +691,7 @@
       '<div class="kpi-cell">' +
         '<div class="k-lbl">商品创意库素材</div>' +
         '<div class="k-val tnum" style="color:var(--ok)">' + fmtInt(s.creativeCount) + '</div>' +
-        '<div class="k-sub tnum">已采纳/投放 ' + fmtInt(s.approvedCreativeCount) + ' · AI 生成 ' + fmtInt(s.aiCreativeCount) + '</div>' +
+        '<div class="k-sub tnum">已确认可用 ' + fmtInt(s.approvedCreativeCount) + ' · AI 生成 ' + fmtInt(s.aiCreativeCount) + '</div>' +
       '</div>' +
     '</div>';
   }
@@ -867,38 +867,37 @@
     return '<div class="pg-card pt-set-list-shell">' + toolbar + body + '</div>';
   }
 
-  /* ---------- 单品测试参数摘要片段（兼容全留空 / 部分填写） ---------- */
-  function renderItemParamBadges(it) {
-    var cur = it.budgetCurrency || 'TWD';
-    var lines = [];
-    var budgetParts = [];
-    if (hasOptNum(it.testBudget)) budgetParts.push('预算 <b>' + esc(fmtCurrency(it.testBudget, cur)) + '</b>');
-    if (hasOptNum(it.dailyBudget)) budgetParts.push('日均 <b>' + esc(fmtCurrency(it.dailyBudget, cur)) + '</b>');
-    if (hasOptNum(it.testDays)) budgetParts.push('<b>' + fmtInt(it.testDays) + '天</b>');
-    if (budgetParts.length) lines.push('<div class="pt-tile-param-row tnum">' + budgetParts.join(' · ') + '</div>');
+  /* ---------- 判断是否已填写可选测试参数 & 清洗选品理由避免与售价/毛利/库存重复 ---------- */
+  function hasConfiguredTestParams(it) {
+    if (!it) return false;
+    return Boolean(
+      hasOptNum(it.testBudget) ||
+      hasOptNum(it.dailyBudget) ||
+      hasOptNum(it.testDays) ||
+      (it.bidStrategy && BID_LABELS[it.bidStrategy]) ||
+      hasOptNum(it.targetCpa) ||
+      hasOptNum(it.targetRoas) ||
+      hasOptNum(it.targetCtr) ||
+      hasOptNum(it.stopLossSpend) ||
+      String(it.targetAudience || '').trim() ||
+      String(it.scaleRule || '').trim()
+    );
+  }
 
-    if (it.bidStrategy && BID_LABELS[it.bidStrategy]) {
-      lines.push('<div class="pt-tile-param-row"><span>出价：</span><b>' + esc(BID_LABELS[it.bidStrategy]) + '</b></div>');
-    }
-
-    var goalParts = [];
-    if (hasOptNum(it.targetCpa)) goalParts.push('CPA ≤ <b>' + esc(fmtCurrency(it.targetCpa, cur)) + '</b>');
-    if (hasOptNum(it.targetRoas)) goalParts.push('ROAS ≥ <b>' + Number(it.targetRoas).toFixed(1) + '</b>');
-    if (hasOptNum(it.targetCtr)) goalParts.push('CTR ≥ <b>' + Number(it.targetCtr).toFixed(1) + '%</b>');
-    if (hasOptNum(it.stopLossSpend)) goalParts.push('止损 <b class="is-warn">' + esc(fmtCurrency(it.stopLossSpend, cur)) + '</b>');
-    if (goalParts.length) lines.push('<div class="pt-tile-param-row tnum">' + goalParts.join(' · ') + '</div>');
-
-    if (it.targetAudience) {
-      lines.push('<div class="pt-tile-param-row pt-ellipsis" title="' + esc(it.targetAudience) + '"><span>受众：</span>' + esc(it.targetAudience) + '</div>');
-    }
-    if (it.scaleRule) {
-      lines.push('<div class="pt-tile-param-row pt-ellipsis" title="' + esc(it.scaleRule) + '"><span>放量：</span>' + esc(it.scaleRule) + '</div>');
-    }
-
-    if (!lines.length) {
-      return '<div class="pt-tile-param-empty">测试参数与出价：默认留空（选填，点击配置）</div>';
-    }
-    return lines.join('');
+  function cleanSelectionReasonText(raw) {
+    var s = String(raw || '').trim();
+    if (!s) return '';
+    var parts = s.split(/\s*[·|｜；;，,]+\s*/).map(function (seg) {
+      return seg.trim();
+    }).filter(function (seg) {
+      if (!seg) return false;
+      if (/^(预估)?毛利(率)?\s*\d+/i.test(seg)) return false;
+      if (/^(现货|在售)?库存\s*\d+/i.test(seg)) return false;
+      if (/^现货充足\s*[（(]?\d+\s*件[)）]?$/i.test(seg)) return false;
+      if (/^售价\s*NT\$/i.test(seg)) return false;
+      return true;
+    });
+    return parts.slice(0, 2).join(' · ');
   }
 
   /* ---------- 视图二主体：商品「产品图平铺」网格（默认） ---------- */
@@ -907,11 +906,31 @@
       items.map(function (it) {
         var p = it.product || {};
         var isSel = !!state.checked[it.id];
-        var cStat = it.creativeStats || { total: 0, approved: 0, winner: 0 };
+        var cStat = it.creativeStats || { total: 0, confirmed: 0, approved: 0, inAdFlow: false, sentToAdFlowCount: 0 };
+        var totalCr = Number(cStat.total) || 0;
+        var confirmedCr = Number(cStat.confirmed != null ? cStat.confirmed : cStat.approved) || 0;
+        var inAdFlow = Boolean(cStat.inAdFlow);
+        var sentCnt = Number(cStat.sentToAdFlowCount) || 0;
         var chs = itemChannels(it);
+        var hasParams = hasConfiguredTestParams(it);
+        var cleanReason = cleanSelectionReasonText(it.selectionReason);
         var srcTag = it.selectionSource === 'ai'
           ? '<span class="pt-tile-src is-ai tnum">AI ' + (it.priorityScore || 75) + '</span>'
           : '<span class="pt-tile-src">手动</span>';
+
+        var flowBadgeHtml = inAdFlow
+          ? '<span class="pt-flow-pill is-sent tnum" title="' + esc(cStat.adPackageCode ? ('关联成品包 ' + cStat.adPackageCode + ' · ' + cStat.adPackageStatusLabel) : '已送入广告自动化流转') + '">✓ 已送入流转' + (sentCnt > 0 ? (' ' + sentCnt + '条') : '') + (cStat.adPackageStatus === 'delivering' ? ' · 投放中' : '') + '</span>'
+          : '<span class="pt-flow-pill">未送入流转</span>';
+
+        var sendBtnLabel = inAdFlow
+          ? (confirmedCr > sentCnt ? ('补送新确认 (' + (confirmedCr - sentCnt) + ')') : '已送流转 · 查看')
+          : (confirmedCr > 0 ? ('送入广告流转 (' + confirmedCr + ')') : '送入广告流转');
+        var sendBtnCls = (!inAdFlow && confirmedCr > 0)
+          ? 'btn btn-primary btn-xs pt-send-flow-btn'
+          : (inAdFlow && confirmedCr > sentCnt
+            ? 'btn btn-primary btn-xs pt-send-flow-btn'
+            : 'btn btn-subtle btn-xs pt-send-flow-btn' + (inAdFlow ? ' is-sent' : ''));
+
         return '<div class="pt-tile-card' + (isSel ? ' is-selected' : '') + (it.status === 'eliminated' ? ' is-off' : '') + '">' +
           '<div class="pt-tile-media">' +
             '<div class="pt-tile-img-wrap pp-clickable" data-act="preview-product" data-pid="' + it.productId + '" title="点击查看商品详情">' +
@@ -921,11 +940,6 @@
             '<div class="pt-tile-media-tr">' +
               srcTag +
               '<button type="button" class="pt-tile-eye" data-act="preview-product" data-pid="' + it.productId + '" title="查看商品详情">' + ico('eye', 'sm') + '</button>' +
-            '</div>' +
-            '<div class="pt-tile-media-bl tnum">' +
-              (p.sellPrice ? '<b>NT$' + fmtInt(p.sellPrice) + '</b>' : '') +
-              (p.grossMarginPct ? '<span>毛利 ' + p.grossMarginPct + '%</span>' : '') +
-              '<span>库存 ' + fmtInt(p.totalStock || 0) + '</span>' +
             '</div>' +
           '</div>' +
           '<div class="pt-tile-body">' +
@@ -937,24 +951,45 @@
                 (state.viewTab === 'all' && it._setCode ? '<span class="tag tag-gray">' + esc(it._setCode) + '</span>' : '') +
               '</div>' +
             '</div>' +
+
+            '<div class="pt-tile-econ tnum">' +
+              (p.sellPrice ? '<b>NT$' + fmtInt(p.sellPrice) + '</b>' : '<span>未定价</span>') +
+              (p.grossMarginPct ? '<span>毛利 ' + p.grossMarginPct + '%</span>' : '') +
+              '<span>库存 ' + fmtInt(p.totalStock || 0) + '</span>' +
+            '</div>' +
+
             '<div class="pt-ch-tags">' +
               chs.map(function (c) {
                 return '<span class="tag ' + (c === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[c] || c) + '</span>';
               }).join('') +
-              (it.selectionReason ? '<span class="pt-tile-reason" title="' + esc(it.selectionReason) + '">' + esc(it.selectionReason) + '</span>' : '') +
+              (cleanReason ? '<span class="pt-tile-reason" title="' + esc(cleanReason) + '">' + esc(cleanReason) + '</span>' : '') +
             '</div>' +
-            '<div class="pt-tile-params pp-clickable" data-act="pt-open-config" data-id="' + esc(it.id) + '" title="点击配置渠道、出价与测试参数">' +
-              renderItemParamBadges(it) +
+
+            '<div class="pt-tile-cr-box">' +
+              '<div class="pt-tile-cr-counts tnum">' +
+                '<span>已生成 <b>' + totalCr + '</b></span>' +
+                '<span class="pt-cr-dot">·</span>' +
+                '<span class="' + (confirmedCr > 0 ? 'is-ok' : '') + '">已确认 <b>' + confirmedCr + '</b></span>' +
+              '</div>' +
+              flowBadgeHtml +
             '</div>' +
+
             '<div class="pt-tile-foot">' +
               '<div class="pt-tile-foot-top">' +
-                '<button type="button" class="btn btn-subtle btn-xs" style="flex:1" data-act="pt-open-config" data-id="' + esc(it.id) + '">' + ico('sliders', 'sm') + ' 测试参数</button>' +
-                '<button type="button" class="pt-cr-btn' + (cStat.total > 0 ? ' has-data' : '') + '" style="flex:1;justify-content:center" data-act="pt-open-creatives" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '">' +
+                '<button type="button" class="pt-cr-btn' + (totalCr > 0 ? ' has-data' : '') + '" style="flex:1;justify-content:center" data-act="pt-open-creatives" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '">' +
                   ico('sparkles', 'sm') +
-                  (cStat.total > 0 ? ('<span class="tnum"><b>' + cStat.total + '</b> 条创意</span>') : '<span>生成创意</span>') +
+                  '<span>' + (totalCr > 0 ? '查看/确认素材' : '生成素材') + '</span>' +
                 '</button>' +
+                (writable && window.GG_AD_AUTOMATION
+                  ? '<button type="button" class="' + sendBtnCls + '" style="flex:1;justify-content:center" data-act="pt-prod-send-adflow" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '" title="' + (confirmedCr > 0 ? '将已确认可用的测试素材送入广告自动化流转' : '请先生成并确认可用素材后再送入流转') + '">' +
+                      esc(sendBtnLabel) +
+                    '</button>'
+                  : '') +
               '</div>' +
               '<div class="pt-tile-foot-bot">' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-open-config" data-id="' + esc(it.id) + '" title="收纳查看或编辑预算、出价、CPA/ROAS、止损与受众参数">' +
+                  ico('sliders', 'sm') + ' 测试参数' + (hasParams ? ' <i class="pt-param-dot" title="已配置测试参数"></i>' : '') +
+                '</button>' +
                 (writable
                   ? '<select class="sel pt-row-status" style="flex:1" data-pt-item-status="' + esc(it.id) + '">' +
                       Object.keys(ITEM_STATUS_META).map(function (k) {
@@ -976,30 +1011,28 @@
     return '<div class="pg-tbl-wrap"><table class="pg-tbl pt-tbl">' +
       '<thead><tr>' +
         '<th style="width:30px"><input type="checkbox"' + (allChecked ? ' checked' : '') + ' data-pt-chk-all="1" aria-label="全选"></th>' +
-        '<th>待测商品与选品依据</th>' +
-        '<th>渠道 / 预算与周期</th>' +
-        '<th>出价 / 目标指标与止损</th>' +
-        '<th style="width:106px">测试创意库</th>' +
-        '<th style="width:98px">测试状态</th>' +
-        '<th style="width:128px">操作</th>' +
+        '<th>待测商品</th>' +
+        '<th>投放平台 & 测试参数</th>' +
+        '<th>素材生成与确认</th>' +
+        '<th>广告流转状态</th>' +
+        '<th style="width:100px">测试状态</th>' +
+        '<th style="width:200px;text-align:right">操作</th>' +
       '</tr></thead>' +
       '<tbody>' +
         items.map(function (it) {
           var p = it.product || {};
           var isSel = !!state.checked[it.id];
-          var cStat = it.creativeStats || { total: 0, approved: 0, winner: 0 };
-          var cur = it.budgetCurrency || 'TWD';
+          var cStat = it.creativeStats || { total: 0, confirmed: 0, approved: 0, inAdFlow: false, sentToAdFlowCount: 0 };
+          var totalCr = Number(cStat.total) || 0;
+          var confirmedCr = Number(cStat.confirmed != null ? cStat.confirmed : cStat.approved) || 0;
+          var inAdFlow = Boolean(cStat.inAdFlow);
+          var sentCnt = Number(cStat.sentToAdFlowCount) || 0;
           var chs = itemChannels(it);
+          var hasParams = hasConfiguredTestParams(it);
+          var cleanReason = cleanSelectionReasonText(it.selectionReason);
           var srcTag = it.selectionSource === 'ai'
             ? '<span class="tag tag-purple tnum">AI · ' + (it.priorityScore || 75) + '分</span>'
-            : '<span class="tag tag-gray">手动选入</span>';
-          var hasBudgetInfo = hasOptNum(it.testBudget) || hasOptNum(it.dailyBudget) || hasOptNum(it.testDays);
-          var metricParts = [];
-          if (hasOptNum(it.targetCpa)) metricParts.push('<span>CPA</span><b>≤ ' + esc(fmtCurrency(it.targetCpa, cur)) + '</b>');
-          if (hasOptNum(it.targetRoas)) metricParts.push('<span>ROAS</span><b>≥ ' + Number(it.targetRoas).toFixed(1) + '</b>');
-          var metricParts2 = [];
-          if (hasOptNum(it.targetCtr)) metricParts2.push('<span>CTR</span><b>≥ ' + Number(it.targetCtr).toFixed(1) + '%</b>');
-          if (hasOptNum(it.stopLossSpend)) metricParts2.push('<span>止损</span><b class="is-warn">' + esc(fmtCurrency(it.stopLossSpend, cur)) + '</b>');
+            : '<span class="tag tag-gray">手动</span>';
 
           return '<tr class="' + (isSel ? 'is-selected' : '') + (it.status === 'eliminated' ? ' is-off' : '') + '">' +
             '<td><input type="checkbox"' + (isSel ? ' checked' : '') + ' data-pt-chk="' + esc(it.id) + '"></td>' +
@@ -1013,48 +1046,31 @@
                   '<span>#' + it.productId + '</span>' +
                   (p.catText ? '<span>·</span><span>' + esc(p.catText) + '</span>' : '') +
                   (p.sellPrice ? '<span>·</span><b>NT$' + fmtInt(p.sellPrice) + '</b>' : '') +
-                  (p.grossMarginPct ? '<span>毛利' + p.grossMarginPct + '%</span>' : '') +
-                  '<span>库存' + fmtInt(p.totalStock) + '</span>' +
+                  (p.grossMarginPct ? '<span>毛利 ' + p.grossMarginPct + '%</span>' : '') +
+                  '<span>库存 ' + fmtInt(p.totalStock || 0) + '</span>' +
                 '</div>' +
                 '<div class="pt-prod-tags">' +
                   srcTag +
                   (state.viewTab === 'all' && it._setCode ? '<span class="tag tag-gray">' + esc(it._setCode) + '</span>' : '') +
-                  (it.selectionReason ? '<span class="pt-reason" title="' + esc(it.selectionReason) + '">' + esc(it.selectionReason) + '</span>' : '') +
+                  (cleanReason ? '<span class="pt-reason" title="' + esc(cleanReason) + '">' + esc(cleanReason) + '</span>' : '') +
                 '</div>' +
               '</div>' +
             '</div></td>' +
-            '<td class="tnum">' +
-              '<div class="pt-budget-cell pp-clickable" data-act="pt-open-config" data-id="' + esc(it.id) + '" title="点击配置渠道、预算、周期与出价">' +
-                '<div class="pt-ch-tags">' +
-                  chs.map(function (c) { return '<span class="tag ' + (c === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[c] || c) + '</span>'; }).join('') +
-                '</div>' +
-                (hasBudgetInfo
-                  ? '<div class="pt-budget-main">' +
-                      (hasOptNum(it.testBudget) ? '<b>' + esc(fmtCurrency(it.testBudget, cur)) + '</b>' : '') +
-                      (hasOptNum(it.testDays) ? '<span class="pt-days-chip">' + fmtInt(it.testDays) + '天</span>' : '') +
-                    '</div>' +
-                    (hasOptNum(it.dailyBudget) ? '<div class="pt-budget-sub">日均 ' + esc(fmtCurrency(it.dailyBudget, cur)) + '</div>' : '')
-                  : '<div class="pg-m">预算/周期：留空（选填）</div>') +
-              '</div>' +
-            '</td>' +
-            '<td class="tnum">' +
-              '<div class="pt-metrics-col">' +
-                (it.bidStrategy && BID_LABELS[it.bidStrategy] ? '<div class="pt-metric-line"><span>出价</span><b>' + esc(BID_LABELS[it.bidStrategy]) + '</b></div>' : '') +
-                (metricParts.length ? '<div class="pt-metric-line">' + metricParts.join('<span class="pt-sep">·</span>') + '</div>' : '') +
-                (metricParts2.length ? '<div class="pt-metric-line">' + metricParts2.join('<span class="pt-sep">·</span>') + '</div>' : '') +
-                (it.targetAudience ? '<div class="pt-aud-line" title="' + esc(it.targetAudience) + '">' + esc(it.targetAudience) + '</div>' : '') +
-                (!it.bidStrategy && !metricParts.length && !metricParts2.length && !it.targetAudience
-                  ? '<div class="pg-m">出价与目标：默认留空（选填）</div>'
-                  : '') +
-              '</div>' +
-            '</td>' +
             '<td>' +
-              '<button type="button" class="pt-cr-btn' + (cStat.total > 0 ? ' has-data' : '') + '" data-act="pt-open-creatives" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '" title="' + (cStat.total > 0 ? ('已生成 ' + cStat.total + ' 条创意，采纳 ' + (cStat.approved || 0) + ' 条，点击管理或继续 AI 生成') : '打开该商品测试创意库，手动触发 AI 生成创意') + '">' +
-                ico('sparkles', 'sm') +
-                (cStat.total > 0
-                  ? '<span class="tnum"><b>' + cStat.total + '</b> 条创意</span>'
-                  : '<span>0 条 · 去生成</span>') +
-              '</button>' +
+              '<div class="pt-ch-tags" style="margin-bottom:4px">' +
+                chs.map(function (c) { return '<span class="tag ' + (c === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[c] || c) + '</span>'; }).join('') +
+              '</div>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-open-config" data-id="' + esc(it.id) + '">' + ico('sliders', 'sm') + ' 测试参数' + (hasParams ? '（已设）' : '') + '</button>' +
+            '</td>' +
+            '<td class="tnum">' +
+              '<div style="font-size:12.5px">已生成 <b>' + totalCr + '</b> 条 · <span style="color:' + (confirmedCr > 0 ? 'var(--ok)' : 'var(--ink-3)') + '">已确认 <b>' + confirmedCr + '</b> 条</span></div>' +
+              '<button type="button" class="btn btn-ghost btn-xs" style="margin-top:4px" data-act="pt-open-creatives" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '">' + ico('sparkles', 'sm') + (totalCr > 0 ? ' 查看/确认素材' : ' 生成素材') + '</button>' +
+            '</td>' +
+            '<td class="tnum">' +
+              (inAdFlow
+                ? '<span class="tag tag-ok">✓ 已送入流转' + (sentCnt > 0 ? (' (' + sentCnt + '条)') : '') + '</span>' +
+                  (cStat.adPackageCode ? '<div class="pg-m" style="margin-top:3px">' + esc(cStat.adPackageCode + ' · ' + cStat.adPackageStatusLabel) + '</div>' : '')
+                : '<span class="tag tag-gray">未送入流转</span>') +
             '</td>' +
             '<td>' +
               (writable
@@ -1065,9 +1081,13 @@
                   '</select>'
                 : '<span class="tag ' + ((ITEM_STATUS_META[it.status] || ITEM_STATUS_META.pending).cls) + '">' + esc((ITEM_STATUS_META[it.status] || ITEM_STATUS_META.pending).label) + '</span>') +
             '</td>' +
-            '<td><div class="pg-ops">' +
+            '<td style="text-align:right"><div class="pg-ops" style="justify-content:flex-end">' +
+              (writable && window.GG_AD_AUTOMATION
+                ? '<button type="button" class="btn ' + ((!inAdFlow && confirmedCr > 0) ? 'btn-primary' : 'btn-subtle') + ' btn-xs" data-act="pt-prod-send-adflow" data-pid="' + it.productId + '" data-id="' + esc(it.id) + '">' +
+                    (inAdFlow ? (confirmedCr > sentCnt ? '补送新确认' : '已送流转 · 查看') : ('送入广告流转' + (confirmedCr > 0 ? (' (' + confirmedCr + ')') : ''))) +
+                  '</button>'
+                : '') +
               '<button type="button" class="btn btn-subtle btn-icon sm" data-act="preview-product" data-pid="' + it.productId + '" title="预览详情">' + ico('eye', 'sm') + '</button>' +
-              '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-open-config" data-id="' + esc(it.id) + '" title="编辑渠道、出价与测试参数">' + ico('sliders', 'sm') + ' 设置</button>' +
               (writable
                 ? '<button type="button" class="btn btn-subtle is-danger btn-icon sm" data-act="pt-del-item" data-id="' + esc(it.id) + '" title="从测试集移除">' + ico('trash', 'sm') + '</button>'
                 : '') +
@@ -1874,8 +1894,18 @@
     '</div>';
   }
 
+  function parseCrCodeNum(code) {
+    var m = String(code || '').match(/(\d+)/);
+    return m ? Number(m[1]) : 999999;
+  }
+
   function getFilteredCreatives(cd) {
-    var allCr = (cd && cd.creatives) || [];
+    var allCr = ((cd && cd.creatives) || []).slice().sort(function (a, b) {
+      var na = parseCrCodeNum(a && a.code);
+      var nb = parseCrCodeNum(b && b.code);
+      if (na !== nb) return na - nb;
+      return String((a && a.code) || '').localeCompare(String((b && b.code) || ''));
+    });
     var kw = String((cd && cd.kw) || '').trim().toLowerCase();
     var stFilter = (cd && cd.statusFilter) || 'all';
     var typeFilter = (cd && cd.typeFilter) || 'all';
@@ -1979,13 +2009,13 @@
         var quickStatusBtn = '';
         if (writable) {
           if (stKey === 'draft' || stKey === 'rejected') {
-            quickStatusBtn = '<button type="button" class="btn btn-primary btn-xs" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="approved">' + ico('check', 'sm') + ' 采纳素材</button>';
+            quickStatusBtn = '<button type="button" class="btn btn-primary btn-xs" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="approved">' + ico('check', 'sm') + ' 确认可用</button>';
           } else if (stKey === 'approved') {
-            quickStatusBtn = '<button type="button" class="btn btn-subtle btn-xs ptcr-act-blue" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="testing">设为投放中</button>';
+            quickStatusBtn = '<button type="button" class="btn btn-subtle btn-xs ptcr-act-blue" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="testing">设为优选备投</button>';
           } else if (stKey === 'testing') {
-            quickStatusBtn = '<button type="button" class="btn btn-subtle btn-xs ptcr-act-winner" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="winner">' + ico('sparkles', 'sm') + ' 标记跑量爆款</button>';
+            quickStatusBtn = '<button type="button" class="btn btn-subtle btn-xs ptcr-act-winner" data-act="pt-cr-quick-status" data-id="' + esc(c.id) + '" data-v="winner">' + ico('sparkles', 'sm') + ' 设为主推优选</button>';
           } else if (stKey === 'winner') {
-            quickStatusBtn = '<span class="ptcr-winner-pill">' + ico('sparkles', 'sm') + ' 跑量爆款</span>';
+            quickStatusBtn = '<span class="ptcr-winner-pill">' + ico('sparkles', 'sm') + ' 主推优选</span>';
           }
         }
 
@@ -1994,6 +2024,9 @@
           '<span class="ptcr-meta-chip">' + esc(CHANNEL_LABELS[chKey] || chKey) + '</span>'
         ];
         if (c.angle) metaParts.push('<span class="ptcr-meta-angle">角度：' + esc(c.angle) + '</span>');
+        if (c.inAdFlow) {
+          metaParts.push('<span class="tag tag-ok">✓ 已送入流转' + (c.adPackageCode ? (' · ' + esc(c.adPackageCode) + (c.adPackageStatusLabel ? (' ' + esc(c.adPackageStatusLabel)) : '')) : '') + '</span>');
+        }
         if (c.updatedAt) metaParts.push('<span class="ptcr-meta-time tnum">' + esc(fmtShortTime(c.updatedAt)) + '</span>');
 
         return '<article class="ptcr-card is-st-' + esc(stKey) + (stKey === 'rejected' ? ' is-off' : '') + '">' +
@@ -2002,6 +2035,7 @@
               '<span class="ptcr-code tnum">' + esc(c.code) + '</span>' +
               '<h4 class="ptcr-card-title">' + esc(c.title) + '</h4>' +
               '<span class="ptcr-src-pill ' + (c.source === 'ai' ? 'is-ai' : 'is-manual') + '">' + (c.source === 'ai' ? 'AI' : '手工') + '</span>' +
+              (c.inAdFlow ? '<span class="tag tag-ok">已送流转</span>' : '') +
             '</div>' +
             '<div class="ptcr-card-hr">' + statusControl + '</div>' +
           '</div>' +
@@ -2080,10 +2114,7 @@
                 ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-download-img" data-id="' + esc(c.id) + '">' + ico('download', 'sm') + ' 下载配图</button>'
                 : '') +
               (writable
-                ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-edit" data-id="' + esc(c.id) + '">' + ico('edit', 'sm') + ' 编辑</button>' +
-                  (c.status !== 'rejected' && window.GG_AD_AUTOMATION
-                    ? '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-send-adflow" data-id="' + esc(c.id) + '" title="将该测试创意提取至广告自动化流转">送入广告流转</button>'
-                    : '')
+                ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-edit" data-id="' + esc(c.id) + '">' + ico('edit', 'sm') + ' 编辑</button>'
                 : '') +
             '</div>' +
             (writable
@@ -2177,6 +2208,7 @@
         ? state.creativeDrawer.testContext.channels
         : ['meta_fb'];
       state.creativeDrawer.genOpts.channel = linkedChs.length > 1 ? 'linked' : linkedChs[0];
+      state.creativeDrawer.adFlowStatus = res.adFlowStatus || { inAdFlow: false, sentCount: 0 };
       state.creativeDrawer.creatives = Array.isArray(res.creatives) ? res.creatives : [];
       renderCreativeDrawer();
     }).catch(function (err) {
@@ -2390,19 +2422,20 @@
       '<div class="ptcr-ft-stats tnum">' +
         '<span>共 <b>' + allCr.length + '</b> 条素材</span>' +
         '<span class="ptcr-meta-dot">·</span>' +
-        '<span>待审核 <b>' + countByStatus.draft + '</b></span>' +
+        '<span>待确认 <b>' + countByStatus.draft + '</b></span>' +
         '<span class="ptcr-meta-dot">·</span>' +
-        '<span>已采纳 <b>' + countByStatus.approved + '</b></span>' +
-        '<span class="ptcr-meta-dot">·</span>' +
-        '<span>投放中 <b>' + countByStatus.testing + '</b></span>' +
-        '<span class="ptcr-meta-dot">·</span>' +
-        '<span>跑量爆款 <b>' + countByStatus.winner + '</b></span>' +
+        '<span style="color:var(--ok)">已确认可用 <b>' + readyCount + '</b></span>' +
+        (allCr.filter(function (x) { return x.inAdFlow; }).length > 0
+          ? '<span class="ptcr-meta-dot">·</span><span style="color:#0b6e6e">已送入流转 <b>' + allCr.filter(function (x) { return x.inAdFlow; }).length + '</b></span>'
+          : '') +
       '</div>' +
       '<div style="display:flex;gap:8px;align-items:center">' +
         (writable && allCr.length > 0 && window.GG_AD_AUTOMATION
-          ? '<button type="button" class="btn btn-subtle btn-sm" data-act="pt-prod-send-adflow" data-pid="' + cd.productId + '">提取创意至广告流转 →</button>'
+          ? '<button type="button" class="btn ' + (readyCount > 0 ? 'btn-primary' : 'btn-subtle') + ' btn-sm" data-act="pt-prod-send-adflow" data-pid="' + cd.productId + '"' + (readyCount === 0 ? ' disabled title="请先点击素材卡片上的「确认可用」，再送入广告流转"' : '') + '>' +
+              (readyCount > 0 ? ('送入广告流转（已确认 ' + readyCount + ' 条）→') : '请先确认可用素材') +
+            '</button>'
           : '') +
-        '<button type="button" class="btn btn-primary btn-sm" data-act="close-modal">完成</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-act="close-modal">关闭</button>' +
       '</div>' +
     '</div>';
 
@@ -3080,17 +3113,70 @@
       case 'pt-refresh':
         fetchSets({ silentRender: false });
         return true;
-      case 'pt-cr-send-adflow':
-        if (id && window.GG_AD_AUTOMATION && typeof window.GG_AD_AUTOMATION.extractFromProductTest === 'function') {
-          window.GG_AD_AUTOMATION.extractFromProductTest({ creativeIds: [id] }, false);
+      case 'pt-prod-send-adflow': {
+        if (!pid || !window.GG_AD_AUTOMATION || typeof window.GG_AD_AUTOMATION.extractFromProductTest !== 'function') {
+          return true;
         }
-        return true;
-      case 'pt-prod-send-adflow':
-        if (pid && window.GG_AD_AUTOMATION && typeof window.GG_AD_AUTOMATION.extractFromProductTest === 'function') {
+        var targetPidNum = Number(pid);
+        var foundEntry = id ? findItemById(id) : null;
+        if (!foundEntry) {
+          for (var si = 0; si < state.sets.length && !foundEntry; si++) {
+            var sItems = state.sets[si].items || [];
+            for (var ii = 0; ii < sItems.length; ii++) {
+              if (Number(sItems[ii].productId) === targetPidNum) {
+                foundEntry = { set: state.sets[si], item: sItems[ii] };
+                break;
+              }
+            }
+          }
+        }
+        var cdNow = (state.creativeDrawer && Number(state.creativeDrawer.productId) === targetPidNum) ? state.creativeDrawer : null;
+        var totalCnt = 0;
+        var confirmedCnt = 0;
+        var alreadyInFlow = false;
+        var sentCntNow = 0;
+        if (cdNow && Array.isArray(cdNow.creatives)) {
+          totalCnt = cdNow.creatives.filter(function (c) { return c.status !== 'rejected'; }).length;
+          confirmedCnt = cdNow.creatives.filter(function (c) { return c.status === 'approved' || c.status === 'testing' || c.status === 'winner'; }).length;
+          sentCntNow = cdNow.creatives.filter(function (c) { return c.inAdFlow; }).length;
+          alreadyInFlow = sentCntNow > 0 || Boolean(cdNow.adFlowStatus && cdNow.adFlowStatus.inAdFlow);
+        } else if (foundEntry && foundEntry.item && foundEntry.item.creativeStats) {
+          var cs = foundEntry.item.creativeStats;
+          totalCnt = Number(cs.total) || 0;
+          confirmedCnt = Number(cs.confirmed != null ? cs.confirmed : cs.approved) || 0;
+          alreadyInFlow = Boolean(cs.inAdFlow);
+          sentCntNow = Number(cs.sentToAdFlowCount) || 0;
+        }
+
+        if (totalCnt === 0 && !alreadyInFlow) {
+          openCreativeDrawer(targetPidNum, (foundEntry && foundEntry.item && foundEntry.item.id) || id || '');
+          if (ctx && ctx.toast) ctx.toast('请先为该商品生成测试素材，并确认哪些素材可用', 'warn');
+          return true;
+        }
+        if (confirmedCnt === 0 && !alreadyInFlow) {
+          openCreativeDrawer(targetPidNum, (foundEntry && foundEntry.item && foundEntry.item.id) || id || '');
+          if (ctx && ctx.toast) ctx.toast('该商品尚无「已确认」素材，请先确认可用素材后再送入广告流转', 'warn');
+          return true;
+        }
+        if (alreadyInFlow && confirmedCnt <= sentCntNow && confirmedCnt > 0) {
           ctx.closeModal();
-          window.GG_AD_AUTOMATION.extractFromProductTest({ productIds: [Number(pid)] }, true);
+          if (typeof window.GG_AD_AUTOMATION.focusProductInAdFlow === 'function') {
+            window.GG_AD_AUTOMATION.focusProductInAdFlow(targetPidNum);
+          } else if (typeof ctx.jumpToAdAutomation === 'function') {
+            ctx.jumpToAdAutomation();
+          }
+          return true;
         }
+
+        ctx.closeModal();
+        window.GG_AD_AUTOMATION.extractFromProductTest({
+          productIds: [targetPidNum],
+          onlyApproved: true
+        }, true).then(function () {
+          fetchSets({ silent: true, silentRender: true });
+        }).catch(function () {});
         return true;
+      }
       case 'pt-toggle-set':
         if (id) {
           state.viewTab = 'sets';
