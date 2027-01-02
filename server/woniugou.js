@@ -710,7 +710,27 @@ function unwrapExternalResponse(rawJson, httpStatus, relPath) {
   return baseResp.body;
 }
 
-async function fetchExternalJson(config, relPath, query) {
+const LIST_PRODUCTS_CACHE = new Map();
+const LIST_PRODUCTS_INFLIGHT = new Map();
+const LIST_CACHE_FRESH_MS = 15 * 1000;
+const LIST_CACHE_STALE_MS = 30 * 60 * 1000;
+const LIST_CACHE_MAX_ENTRIES = 60;
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableExternalError(err) {
+  if (!err) return false;
+  const st = Number(err.status || 0);
+  const rc = String(err.remoteCode || '').toUpperCase();
+  if (rc === 'QUERY_FAILED' || rc === 'NONCE_REPLAY' || rc === 'TIMESTAMP_EXPIRED') return true;
+  if (st === 408 || st === 429 || st >= 500) return true;
+  if (st === 0) return true; // network / socket TypeError from fetch()
+  return false;
+}
+
+async function fetchExternalJsonOnce(config, relPath, query) {
   const base = normalizeBaseUrl(config.apiBase);
   const pathPart = relPath.startsWith('/') ? relPath : '/' + relPath;
   const url = new URL(base + pathPart);
@@ -749,13 +769,37 @@ async function fetchExternalJson(config, relPath, query) {
     return unwrapExternalResponse(json, resp.status, pathPart);
   } catch (err) {
     clearTimeout(timer);
-    if (err.name === 'AbortError') {
+    if (err && err.name === 'AbortError') {
       const te = new Error(`蜗牛购接口请求超时（${pathPart}）`);
       te.status = 504;
       throw te;
     }
+    if (err && !err.status) {
+      const ne = new Error(`蜗牛购接口网络连接异常（${pathPart}）: ${err.message || 'fetch failed'}`);
+      ne.status = 502;
+      ne.cause = err;
+      throw ne;
+    }
     throw err;
   }
+}
+
+async function fetchExternalJson(config, relPath, query) {
+  const maxAttempts = 3;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fetchExternalJsonOnce(config, relPath, query);
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isRetryableExternalError(err)) {
+        await sleepMs(220 * attempt + Math.floor(Math.random() * 140));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 function pickBestSkuImage(skus) {
@@ -767,6 +811,7 @@ function pickBestSkuImage(skus) {
 }
 
 function normalizeProductAttributes(body) {
+  if (!body || typeof body !== 'object') return [];
   const rawAttrs = Array.isArray(body.attributes)
     ? body.attributes
     : (Array.isArray(body.productAttributes) ? body.productAttributes : []);
@@ -775,9 +820,9 @@ function normalizeProductAttributes(body) {
     .slice()
     .sort((a, b) => (Number(a.priority) || 0) - (Number(b.priority) || 0))
     .map((a) => {
-      const rawVals = Array.isArray(a.values)
+      const rawVals = (Array.isArray(a.values)
         ? a.values
-        : (Array.isArray(a.productAttributeValues) ? a.productAttributeValues : []);
+        : (Array.isArray(a.productAttributeValues) ? a.productAttributeValues : [])).filter((v) => v && typeof v === 'object');
       return {
         id: Number(a.id),
         productId: Number(a.productId || body.id),
@@ -793,8 +838,11 @@ function normalizeProductAttributes(body) {
 }
 
 function normalizeProductDetail(body, categoryTree) {
-  const ext = body.productExt || {};
-  const suppliers = Array.isArray(body.productSuppliers) ? body.productSuppliers : [];
+  if (!body || typeof body !== 'object') return null;
+  const numId = Number(body.id);
+  if (!Number.isFinite(numId) || numId <= 0) return null;
+  const ext = (body.productExt && typeof body.productExt === 'object') ? body.productExt : {};
+  const suppliers = (Array.isArray(body.productSuppliers) ? body.productSuppliers : []).filter((s) => s && typeof s === 'object');
   const defaultSupplier = suppliers.find((s) => s.isDefault === 1) || suppliers[0] || {};
 
   const categoryIds = Array.isArray(body.categoryIds)
@@ -817,9 +865,9 @@ function normalizeProductDetail(body, categoryTree) {
     keywords: body.keywords || ''
   });
 
-  const rawSkus = Array.isArray(body.skus)
+  const rawSkus = (Array.isArray(body.skus)
     ? body.skus
-    : (Array.isArray(body.productSkus) ? body.productSkus : []);
+    : (Array.isArray(body.productSkus) ? body.productSkus : [])).filter((s) => s && typeof s === 'object');
 
   const skus = rawSkus.map((s) => {
     const val1 = s.attrValue1 != null ? String(s.attrValue1) : (s.productAttributeValue1 || '');
@@ -892,11 +940,13 @@ function normalizeProductDetail(body, categoryTree) {
     ? body.detailImages.map(normalizeUrl).filter(Boolean)
     : extractDetailImagesFromHtml(productDetailsHtml));
 
-  const videos = (Array.isArray(body.productVideos) ? body.productVideos : []).map((v) => ({
-    ...v,
-    videoUrl: normalizeUrl(v.videoUrl),
-    videoImageUrl: normalizeUrl(v.videoImageUrl)
-  }));
+  const videos = (Array.isArray(body.productVideos) ? body.productVideos : [])
+    .filter((v) => v && typeof v === 'object')
+    .map((v) => ({
+      ...v,
+      videoUrl: normalizeUrl(v.videoUrl),
+      videoImageUrl: normalizeUrl(v.videoImageUrl)
+    }));
 
   const purchasePrices = skus.map((s) => s.avgPurchasePrice || s.purchasePrice || 0).filter((n) => n > 0);
   const firstPurchaseCny = purchasePrices.length ? Math.min(...purchasePrices) : 0;
@@ -1118,19 +1168,61 @@ async function listProducts(config, query, categoryTree) {
   if (categoryId) params.categoryId = categoryId;
   if (title) params.title = title;
 
-  const body = await fetchExternalJson(config, '/api/external/product/list', params);
-  const rawList = Array.isArray(body && body.list) ? body.list : [];
-  const total = body && typeof body.total === 'number' ? body.total : rawList.length;
-  const effPage = body && typeof body.page === 'number' ? body.page : page;
-  const effSize = body && typeof body.pageSize === 'number' ? body.pageSize : pageSize;
-  return {
-    mode: 'live',
-    page: effPage,
-    pageSize: effSize,
-    total,
-    totalElements: total,
-    content: rawList.map((row) => normalizeProductDetail(row, tree))
-  };
+  const cacheKey = JSON.stringify({
+    apiBase: normalizeBaseUrl(config && config.apiBase),
+    appKey: String((config && config.appKey) || '').trim(),
+    params
+  });
+  const nowMs = Date.now();
+  const cached = LIST_PRODUCTS_CACHE.get(cacheKey);
+  if (cached && (nowMs - cached.ts) < LIST_CACHE_FRESH_MS) {
+    return { ...cached.data, content: cached.data.content.slice(), cached: true };
+  }
+
+  let promise = LIST_PRODUCTS_INFLIGHT.get(cacheKey);
+  if (!promise) {
+    promise = (async () => {
+      const body = await fetchExternalJson(config, '/api/external/product/list', params);
+      const rawList = Array.isArray(body && body.list) ? body.list : [];
+      const total = body && typeof body.total === 'number' ? body.total : rawList.length;
+      const effPage = body && typeof body.page === 'number' ? body.page : page;
+      const effSize = body && typeof body.pageSize === 'number' ? body.pageSize : pageSize;
+      const out = {
+        mode: 'live',
+        page: effPage,
+        pageSize: effSize,
+        total,
+        totalElements: total,
+        content: rawList.map((row) => normalizeProductDetail(row, tree)).filter(Boolean)
+      };
+      if (LIST_PRODUCTS_CACHE.size >= LIST_CACHE_MAX_ENTRIES) {
+        const oldestKey = LIST_PRODUCTS_CACHE.keys().next().value;
+        if (oldestKey !== undefined) LIST_PRODUCTS_CACHE.delete(oldestKey);
+      }
+      LIST_PRODUCTS_CACHE.set(cacheKey, { ts: Date.now(), data: out });
+      return out;
+    })();
+    LIST_PRODUCTS_INFLIGHT.set(cacheKey, promise);
+  }
+
+  try {
+    const fresh = await promise;
+    return { ...fresh, content: fresh.content.slice() };
+  } catch (err) {
+    if (cached && (Date.now() - cached.ts) < LIST_CACHE_STALE_MS && isRetryableExternalError(err)) {
+      return {
+        ...cached.data,
+        content: cached.data.content.slice(),
+        stale: true,
+        warning: `蜗牛购线上接口临时波动（${err.message || '请求异常'}），已自动展示最近缓存数据`
+      };
+    }
+    throw err;
+  } finally {
+    if (LIST_PRODUCTS_INFLIGHT.get(cacheKey) === promise) {
+      LIST_PRODUCTS_INFLIGHT.delete(cacheKey);
+    }
+  }
 }
 
 async function getProductsByIds(config, ids, categoryTree) {

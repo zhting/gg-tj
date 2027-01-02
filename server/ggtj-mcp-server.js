@@ -193,16 +193,20 @@ const TOOLS = [
   },
   {
     name: 'ad_automation_overview',
-    description: '获取「蜗牛pro → 线下产品广告自动化流转」全局状态机统计（待检/可投放/已建广告/投放中/已暂停）、未解决系统报警（广告拒审/产品缺货/价格异动）及按产品 ID 汇总的 7 日 ROAS 赚钱/烧钱盈亏看板。',
+    description: '获取「逛逛运动 · 广告自动化流转」统一 5 态统计（pending_review 待整理微调 / bot_ready 可供 Bot 取用 / draft_created 已建草稿 / running 投放中 / paused_review 已暂停/复盘）、统一币种 (TWD/USD) 花费、加购数/加购率与按产品 ID 汇总的 7 日 ROAS 看板。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   },
   {
     name: 'ad_automation_packages',
-    description: '按状态（pending_review 待检 / ready 可投放 / ad_created 已建广告 / delivering 投放中 / paused_void 已暂停作废）或产品 ID 查询成品广告交付包明细。',
+    description: '按统一 5 态（pending_review 待整理微调 / bot_ready 可供 Bot 取用 / draft_created 已建草稿 / running 投放中 / paused_review 已暂停/复盘）或产品 ID 查询广告流转素材明细（含成图齐套度、Meta 广告编号、最终 UTM/归因落地页、加购与 ROAS 数据）。',
     inputSchema: {
       type: 'object',
       properties: {
-        status: { type: 'string', enum: ['all', 'pending_review', 'ready', 'ad_created', 'delivering', 'paused_void'], default: 'all' },
+        status: {
+          type: 'string',
+          enum: ['all', 'pending_review', 'bot_ready', 'draft_created', 'running', 'paused_review'],
+          default: 'all'
+        },
         productId: { type: 'integer', description: '可选：按唯一产品 ID 精确筛选' }
       }
     }
@@ -560,39 +564,79 @@ async function executeTool(name, args = {}) {
 
     case 'ad_automation_overview': {
       const boot = await callInternalApi('/api/ad-automation/bootstrap');
+      const s = boot.summary || {};
       return {
-        summary: boot.summary,
-        closedLoopInsight: (boot.meta && boot.meta.closedLoopInsight) || null,
-        openAlerts: (boot.alerts || []).filter((a) => a.status === 'open'),
-        productPerformance: (boot.productPerformance || []).slice(0, 20)
+        summary: s,
+        statusCounts: {
+          pending_review: s.pendingPrepCount || 0,
+          bot_ready: s.botReadyCount || 0,
+          draft_created: s.draftCreatedCount || 0,
+          running: s.runningCount || 0,
+          paused_review: s.pausedReviewCount || 0
+        },
+        statusLabels: {
+          pending_review: '待整理微调',
+          bot_ready: '可供 Bot 取用',
+          draft_created: '已建草稿',
+          running: '投放中',
+          paused_review: '已暂停/复盘'
+        },
+        productTotals: (boot.productTotals || []).slice(0, 20)
       };
     }
 
     case 'ad_automation_packages': {
       const boot = await callInternalApi('/api/ad-automation/bootstrap');
-      let list = Array.isArray(boot.packages) ? boot.packages : [];
+      let list = Array.isArray(boot.materials) ? boot.materials : [];
+      const legacyStatusMap = {
+        ready: 'bot_ready',
+        ad_created: 'draft_created',
+        delivering: 'running',
+        paused_void: 'paused_review'
+      };
       if (args.status && args.status !== 'all') {
-        list = list.filter((p) => p.status === args.status);
+        const wanted = legacyStatusMap[args.status] || args.status;
+        list = list.filter((m) => (m.status || m.prepStatus) === wanted);
       }
       if (args.productId) {
-        list = list.filter((p) => Number(p.productId) === Number(args.productId));
+        list = list.filter((m) => Number(m.productId) === Number(args.productId));
       }
+      const mapped = list.slice(0, 30).map((m) => ({
+        materialId: m.id,
+        creativeCode: m.creativeCode,
+        productId: m.productId,
+        productTitle: m.productTitle,
+        channel: m.channelLabel,
+        creativeType: m.creativeTypeLabel,
+        specTag: m.specTag,
+        status: m.status || m.prepStatus,
+        statusLabel: m.statusLabel || m.prepStatusLabel,
+        readyAssetsComplete: Boolean(m.readyAssetStatus && m.readyAssetStatus.complete),
+        readyAssetsSummary: m.readyAssetStatus ? m.readyAssetStatus.statusLabel : '',
+        finalLandingPageUrl: m.finalLandingPageUrl || m.landingPageUrl,
+        metaCampaignId: m.metaCampaignId || '',
+        metaAdsetId: m.metaAdsetId || '',
+        metaAdId: m.metaAdId || '',
+        dailyBudget: m.preset ? m.preset.dailyBudget : null,
+        budgetCurrency: m.preset ? m.preset.budgetCurrency : 'TWD',
+        dailyBudgetUsd: m.preset && m.preset.usdEquivalent ? m.preset.usdEquivalent.dailyBudget : null,
+        metrics: m.metrics ? {
+          spendTwd: m.metrics.spendTwd,
+          spendUsd: m.metrics.spendUsd,
+          impressions: m.metrics.impressions,
+          clicks: m.metrics.clicks,
+          addToCartCount: m.metrics.addToCartCount,
+          atcRatePct: m.metrics.atcRatePct,
+          ordersCount: m.metrics.ordersCount,
+          purchaseValueTwd: m.metrics.purchaseValueTwd,
+          roas7d: m.metrics.roas7d
+        } : null,
+        goalEvaluation: m.goalEvaluation || null
+      }));
       return {
         total: list.length,
-        packages: list.slice(0, 25).map((p) => ({
-          packageCode: p.packageCode,
-          productId: p.productId,
-          titleZhTw: p.titleZhTw,
-          deliveryFormat: p.deliveryFormatLabel,
-          packageType: p.packageTypeLabel,
-          status: p.status,
-          statusLabel: p.statusLabel,
-          precheckPassed: p.precheckPassed,
-          precheckIssues: p.precheckIssues,
-          metaCampaignId: p.metaCampaignId,
-          approvedDailyBudget: p.approvedDailyBudget,
-          metrics: p.metrics
-        }))
+        materials: mapped,
+        packages: mapped
       };
     }
 
