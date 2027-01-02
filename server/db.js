@@ -3206,8 +3206,7 @@ const DEFAULT_AI_SCENES = {
   ad_copy_zhtw: { label: '广告流转 · 繁中文案组与卖点提炼', desc: '按需产出 2–3 组台湾繁体中文直投文案（主文案+标题+CTA）及商品结构化卖点', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
   ad_image_bg: { label: '广告流转 · 三比例独立构图广告底图', desc: '锚定蜗牛购原图分别生成 4:5 / 1:1 / 9:16 独立构图商业广告底图（随后合成文字与 LOGO）', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
   ad_video_gen: { label: '广告流转 · 9:16 产品动态视频生成', desc: '以蜗牛购原图为首帧锚点生成 9:16 竖屏动态底片（确保前 2 秒清晰看清产品）', type: 'video', model: 'kling-v1-6', temperature: null, enabled: true },
-  ad_tts_zhtw: { label: '广告流转 · 台湾繁中口播旁白 (TTS)', desc: '为 9:16 成品视频调用中转站 /audio/speech 生成台湾繁中自然旁白音轨', type: 'audio', model: 'tts-1', temperature: null, enabled: true },
-  ad_vlm_inspect: { label: '广告流转 · 后台四项视觉回检 (VLM)', desc: '多模态比对原图一致性、画面无乱字伪 LOGO、前 2 秒产品清晰度（不过检自动重生）', type: 'chat', model: 'gpt-4o-mini', temperature: 0.2, enabled: true }
+  ad_tts_zhtw: { label: '广告流转 · 台湾繁中口播旁白 (TTS)', desc: '为 9:16 成品视频调用中转站 /audio/speech 生成台湾繁中自然旁白音轨', type: 'audio', model: 'tts-1', temperature: null, enabled: true }
 };
 
 const ALLOWED_REF_IMAGE_MODES = new Set(['auto', 'edits', 'chat', 'generations']);

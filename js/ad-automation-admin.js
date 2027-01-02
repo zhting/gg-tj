@@ -27,7 +27,7 @@
       optNo: '2',
       label: '投视频',
       pkgLabel: '视频成品包（视频+封面）',
-      desc: '生成 9:16 竖版成品视频 + 封面（含字幕/旁白/官方 LOGO，前 2 秒看清产品）'
+      desc: '生成 9:16 竖版成品视频 + 封面（1080×1920，含字幕/旁白/官方 LOGO）'
     },
     both: {
       optNo: '3',
@@ -67,13 +67,15 @@
     OFF_SHELF: '产品下架报警',
     PRICE_MISMATCH: '站内改价偏离预警',
     NON_PAUSED_AD: '严重违规：非暂停建广告',
-    INSPECT_CIRCUIT_BREAK: '四项回检连续失败熔断'
+    INSPECT_CIRCUIT_BREAK: '比例与分辨率检查失败',
+    ASPECT_RESOLUTION_FAILED: '比例与分辨率检查失败'
   };
 
   var state = {
     loaded: false,
     loading: false,
     generatingPid: 0,
+    generateErrors: {}, // pid -> { message, inspectReport }
     focusedPid: 0,
     activeTab: 'intake', // 'intake' | 'packages' | 'boss' | 'metrics' | 'alerts' | 'config'
     pkgStatusFilter: 'all',
@@ -547,6 +549,26 @@
     var step3Html = '';
     if (isStep1Confirmed && r.passed && curFmt) {
       var curFmtMeta = FORMAT_META[curFmt] || FORMAT_META.image;
+      var genErr = state.generateErrors && state.generateErrors[pid];
+      var genErrHtml = '';
+      if (genErr && !isGenerating) {
+        var rep = genErr.inspectReport || {};
+        var failedList = Array.isArray(rep.failedItems) && rep.failedItems.length
+          ? rep.failedItems
+          : (Array.isArray(rep.checks) ? rep.checks.filter(function (c) { return c && !c.passed; }) : []);
+        var failTag = rep.failureSummaryLabel || '比例与分辨率检查失败';
+        genErrHtml = '<div class="adf-gen-err-box">' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+            '<span class="tag tag-danger">✕ ' + esc(failTag) + '</span>' +
+            '<strong>未组装入包，请先修正比例或分辨率问题后再重试</strong>' +
+          '</div>' +
+          (failedList.length
+            ? '<ul>' + failedList.map(function (it) {
+                return '<li>' + esc(it.detail || it.label || '') + '</li>';
+              }).join('') + '</ul>'
+            : '<div style="margin-top:6px">' + esc(genErr.message || '') + '</div>') +
+        '</div>';
+      }
       step3Html = '<div class="adf-stage-panel is-active adf-gen-panel">' +
         '<div class="adf-gen-panel-l">' +
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
@@ -559,11 +581,11 @@
         (!isViewer
           ? '<button type="button" class="btn btn-primary" data-act="adf-generate-pkg" data-pid="' + pid + '"' + (isGenerating ? ' disabled' : '') + '>' +
               (isGenerating
-                ? '正在合成成品并执行四项回检…'
+                ? '正在合成成品并检查比例与分辨率…'
                 : ('生成「' + curFmtMeta.label + '」成品包 →')) +
             '</button>'
           : '') +
-      '</div>';
+      '</div>' + genErrHtml;
     }
 
     return '<div class="adf-flow-card' + (state.focusedPid === pid ? ' is-focused' : '') + '" id="adf_flow_card_' + pid + '">' +
@@ -778,7 +800,7 @@
         '<thead><tr>' +
           '<th>成品包号 / 产品 ID</th>' +
           '<th>确认素材 & 交付内容</th>' +
-          '<th>四项回检</th>' +
+          '<th>比例与分辨率检查</th>' +
           '<th>规则预检</th>' +
           '<th>成品包状态</th>' +
           '<th>Bot 建广告进度（领取 → 建广告 → 回填）</th>' +
@@ -788,6 +810,7 @@
           filtered.map(function (p) {
             var sm = STATUS_META[p.status] || STATUS_META.pending_review;
             var crCodes = p.sourceCreativeCodes || [];
+            var failReasonTag = (p.inspectReport && p.inspectReport.failureSummaryLabel) || '比例或分辨率不合格';
             return '<tr>' +
               '<td>' +
                 '<div style="display:flex;align-items:center;gap:10px">' +
@@ -804,8 +827,8 @@
               '</td>' +
               '<td>' +
                 (p.inspectPassed
-                  ? '<span class="tag tag-ok">✓ 四项全过</span>' + (p.retryCount > 0 ? '<div class="pg-m">自动重生 ' + p.retryCount + ' 次</div>' : '')
-                  : '<span class="tag tag-danger">不过检</span>') +
+                  ? '<span class="tag tag-ok">✓ 比例与分辨率合格</span>'
+                  : '<span class="tag tag-danger">✕ ' + esc(failReasonTag) + '</span>') +
               '</td>' +
               '<td>' +
                 (p.precheckPassed
@@ -1627,7 +1650,7 @@
   }
 
   /* ==========================================================
-     抽屉 2：成品交付包详情（含四项回检、规则预检与 Bot 领取/建广告/回填三节点进度）
+     抽屉 2：成品交付包详情（含比例与分辨率检查、规则预检与 Bot 领取/建广告/回填三节点进度）
      ========================================================== */
 
   function openPackageDrawer(pkgId) {
@@ -1641,6 +1664,28 @@
     var imgAssets = pkg.assets.filter(function (a) { return a.mediaType === 'image' && a.role !== 'video_cover_9x16'; });
     var vidAsset = pkg.assets.find(function (a) { return a.role === 'video_9x16'; });
     var covAsset = pkg.assets.find(function (a) { return a.role === 'video_cover_9x16'; });
+
+    var roleLabels = {
+      image_4x5: '4:5 成品图',
+      image_1x1: '1:1 成品图',
+      image_9x16: '9:16 成品图',
+      video_9x16: '9:16 成品视频',
+      video_cover_9x16: '9:16 视频封面'
+    };
+    var rawChecks = Array.isArray(insp.checks) ? insp.checks.filter(function (c) {
+      return c && c.key !== 'origin_consistent' && c.key !== 'no_garbled_fake_logo' && c.key !== 'first_2s_clear';
+    }) : [];
+    var specChecks = rawChecks.length ? rawChecks : (pkg.assets || []).map(function (a) {
+      var lbl = roleLabels[a.role] || a.aspectRatio || a.role;
+      var ok = !a.checks || a.checks.aspectResolution !== false;
+      return {
+        label: lbl + '：比例 ' + (a.aspectRatio || '-') + ' · 分辨率 ' + (a.width || 0) + '×' + (a.height || 0),
+        passed: ok
+      };
+    });
+    if (!specChecks.length) {
+      specChecks = [{ label: '比例与分辨率正确', passed: Boolean(pkg.inspectPassed) }];
+    }
 
     var html = '<div class="drawer-hd">' +
         '<div>' +
@@ -1660,18 +1705,15 @@
           renderBotProgressHtml(pkg, false) +
         '</div>' +
 
-        '<div class="adf-insp-box">' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
-            '<strong>后台四项回检（全部通过才组装入包）</strong>' +
-            '<span class="pg-m">检验尝试：第 ' + (insp.attemptsUsed || 1) + ' 次通过</span>' +
+        '<div class="adf-insp-box' + (pkg.inspectPassed ? '' : ' is-err') + '">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
+            '<strong>比例与分辨率检查（通过后才组装入包）</strong>' +
+            (pkg.inspectPassed
+              ? '<span class="tag tag-ok">✓ 比例与分辨率合格</span>'
+              : '<span class="tag tag-danger">✕ ' + esc(insp.failureSummaryLabel || '比例或分辨率不合格') + '</span>') +
           '</div>' +
           '<div class="adf-insp-grid">' +
-            ((insp.checks && insp.checks.length) ? insp.checks : [
-              { label: '产品与原图一致（颜色/形状/件数未变形）', passed: true },
-              { label: '画面无乱入文字、无伪 LOGO', passed: true },
-              { label: '前 2 秒看清产品是什么', passed: true },
-              { label: '比例与分辨率正确', passed: true }
-            ]).map(function (c) {
+            specChecks.map(function (c) {
               return '<div class="adf-insp-item ' + (c.passed ? 'ok' : 'fail') + '">' + (c.passed ? '✓ ' : '✕ ') + esc(c.label) + '</div>';
             }).join('') +
           '</div>' +
@@ -1693,7 +1735,7 @@
 
         (vidAsset
           ? '<div>' +
-              '<div style="font-weight:700;font-size:13px;margin-bottom:8px">成品 9:16 直投视频（1080×1920 · 含前 2 秒清晰主体 + 繁中字幕 + 旁白音轨 + 官方 LOGO + 封面）</div>' +
+              '<div style="font-weight:700;font-size:13px;margin-bottom:8px">成品 9:16 直投视频（1080×1920 · 含繁中字幕 + 旁白音轨 + 官方 LOGO + 封面）</div>' +
               '<div class="adf-video-showcase">' +
                 '<div class="adf-vid-col">' +
                   '<video controls playsinline preload="metadata" poster="' + esc((covAsset && covAsset.assetUrl) || '') + '" src="' + esc(vidAsset.assetUrl) + '" style="width:220px;border-radius:12px;border:1px solid var(--border);background:#0f172a"></video>' +
@@ -2035,6 +2077,7 @@
     if (act === 'adf-pick-format') {
       var fmtPid = Number(el.getAttribute('data-pid'));
       var fmt = el.getAttribute('data-fmt');
+      delete state.generateErrors[fmtPid];
       ctx.api.updateAdFlowProduct(fmtPid, { deliveryFormat: fmt }).then(function (res) {
         applyBootstrap(res);
         ctx.toast('已选定投放形式：' + (FORMAT_META[fmt] ? FORMAT_META[fmt].label : fmt) + '，可生成成品包', 'ok');
@@ -2044,19 +2087,26 @@
     }
     if (act === 'adf-generate-pkg') {
       var genPid = Number(el.getAttribute('data-pid'));
+      delete state.generateErrors[genPid];
       state.generatingPid = genPid;
       ctx.render();
       ctx.api.generateAdPackage(genPid, {}).then(function (res) {
         state.generatingPid = 0;
+        delete state.generateErrors[genPid];
         applyBootstrap(res);
-        ctx.toast('成品包 ' + res.packageCode + ' 已通过四项回检并组装完成！', 'ok');
+        ctx.toast('成品包 ' + res.packageCode + ' 已通过比例与分辨率检查并组装完成！', 'ok');
         state.activeTab = 'packages';
         state.pkgStatusFilter = 'all';
         ctx.render();
         openPackageDrawer(res.packageId);
       }).catch(function (err) {
         state.generatingPid = 0;
-        ctx.toast(err.message || '生成成品包失败', 'err');
+        state.generateErrors[genPid] = {
+          message: (err && err.message) || '生成成品包失败',
+          inspectReport: (err && err.data && err.data.inspectReport) || null
+        };
+        ctx.toast((err && err.message) || '生成成品包失败', 'err');
+        ctx.render();
         fetchBootstrap({ silent: true });
       });
       return true;

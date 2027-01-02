@@ -653,8 +653,6 @@ async function composeNineSixteenFinishedVideo({
     const fnCov = `ad_${safeCode}_cover_9x16_${stamp}.jpg`;
     const outVid = path.join(GENERATED_DIR, fnVid);
     const outCov = path.join(GENERATED_DIR, fnCov);
-    const kfDir = path.join(tempDir, 'keyframes');
-
     const logoInfo = resolveBrandLogoPreset(meta.brandLogoKey, meta.brandLabel);
     const res = await runPythonScript({
       action: 'compose_video',
@@ -663,7 +661,7 @@ async function composeNineSixteenFinishedVideo({
       ttsAudioPath: ttsAudioPath || '',
       outVideoPath: outVid,
       outCoverPath: outCov,
-      keyframeDir: kfDir,
+      keyframeDir: '',
       meta: {
         titleZhTw: toTraditionalZhTw(meta.titleZhTw || ''),
         headline: toTraditionalZhTw(meta.headline || ''),
@@ -676,15 +674,6 @@ async function composeNineSixteenFinishedVideo({
         logoPath: logoInfo.logoPath
       }
     }, 150000);
-
-    // Load keyframe buffers as data URLs for VLM 4-item inspection before cleaning tempDir
-    const keyframeDataUrls = [];
-    for (const kfp of (res.keyframes || [])) {
-      if (fs.existsSync(kfp)) {
-        const b = fs.readFileSync(kfp);
-        keyframeDataUrls.push(`data:image/jpeg;base64,${b.toString('base64')}`);
-      }
-    }
 
     return {
       videoAsset: {
@@ -716,7 +705,7 @@ async function composeNineSixteenFinishedVideo({
         logoComposited: logoInfo.logoExists,
         textComposited: true
       },
-      keyframeDataUrls
+      keyframeDataUrls: []
     };
   } finally {
     try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (e) {}
