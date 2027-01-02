@@ -216,7 +216,9 @@ def compose_4x5(prod_img, bg_img, meta, out_path):
 
     final = canvas.convert("RGB")
     final.save(out_path, format="JPEG", quality=93, subsampling=0)
-    return {"width": W, "height": H, "path": out_path}
+    with Image.open(out_path) as check_im:
+        real_w, real_h = check_im.size
+    return {"width": int(real_w), "height": int(real_h), "path": out_path}
 
 
 def compose_1x1(prod_img, bg_img, meta, out_path):
@@ -267,7 +269,9 @@ def compose_1x1(prod_img, bg_img, meta, out_path):
 
     final = canvas.convert("RGB")
     final.save(out_path, format="JPEG", quality=93, subsampling=0)
-    return {"width": W, "height": H, "path": out_path}
+    with Image.open(out_path) as check_im:
+        real_w, real_h = check_im.size
+    return {"width": int(real_w), "height": int(real_h), "path": out_path}
 
 
 def compose_9x16(prod_img, bg_img, meta, out_path, is_video_cover=False):
@@ -326,7 +330,9 @@ def compose_9x16(prod_img, bg_img, meta, out_path, is_video_cover=False):
 
     final = canvas.convert("RGB")
     final.save(out_path, format="JPEG", quality=93, subsampling=0)
-    return {"width": W, "height": H, "path": out_path}
+    with Image.open(out_path) as check_im:
+        real_w, real_h = check_im.size
+    return {"width": int(real_w), "height": int(real_h), "path": out_path}
 
 
 def generate_soft_audio_wav(wav_path, duration_sec=6.0, sample_rate=24000):
@@ -538,9 +544,15 @@ def compose_video_9x16(prod_paths, base_video_path, tts_audio_path, meta, out_vi
                     duration = round(float(v_st.get("duration") or 6.0), 2)
                 has_audio = a_st is not None
 
+        # Probe actual saved cover dimensions from disk
+        cov_w, cov_h = 0, 0
+        if os.path.exists(out_cover_path):
+            with Image.open(out_cover_path) as cov_im:
+                cov_w, cov_h = cov_im.size
+
         return {
             "video": {"width": width, "height": height, "durationSec": duration, "hasAudio": has_audio, "path": out_video_path},
-            "cover": {"width": 1080, "height": 1920, "path": out_cover_path},
+            "cover": {"width": int(cov_w), "height": int(cov_h), "path": out_cover_path},
             "keyframes": keyframes,
         }
     finally:

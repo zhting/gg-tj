@@ -3474,7 +3474,9 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 404, { error: 'API endpoint not found', method, pathname });
   } catch (err) {
     console.error(`[API ERROR] ${method} ${pathname}:`, err.message);
-    return sendJson(res, err.status || 500, { error: err.message || 'Internal Server Error' });
+    const errBody = { error: err.message || 'Internal Server Error' };
+    if (err.inspectReport) errBody.inspectReport = err.inspectReport;
+    return sendJson(res, err.status || 500, errBody);
   }
 }
 

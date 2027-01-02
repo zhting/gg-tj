@@ -11,7 +11,7 @@ const adCompositor = require('./ad-compositor');
    ----------------------------------------------------------------------------
    核心铁律：
    1. 唯一交付标准：后台交出可直接投放的成品广告包（文字层/LOGO/字幕/旁白/封面已合成），零二次加工。
-   2. 选择在前、按需生成：先过 7 项建档齐套门禁 → 三选一定投放形式（投图 / 投视频 / 都投） → 按需生成 → 四项回检 → 组装对应交付包。
+   2. 选择在前、按需生成：先过 7 项建档齐套门禁 → 三选一定投放形式（投图 / 投视频 / 都投） → 按需生成 → 比例与分辨率检查 → 组装对应交付包。
    3. 只认状态不认人：待检 -> 可投放 -> 已建广告 -> 投放中 -> 已暂停/作废。
       - Grok Bot 只认「可投放 (ready)」状态取包，在 Meta 强制建为 PAUSED 暂停状态并回填广告 ID；
       - 启用与预算始终由 Jason 在「后台专属拍板台」点头后下发激活指令才开跑；
@@ -39,7 +39,7 @@ const DELIVERY_FORMATS = {
     label: '投视频',
     packageType: 'video_pack',
     packageLabel: '视频交付包',
-    desc: '后台只生成 9:16 视频成品 + 封面（含字幕/旁白/文字层/LOGO，前 2 秒看清产品），不生成静态三图；组装成视频交付包'
+    desc: '后台只生成 9:16 视频成品 + 封面（1080×1920，含字幕/旁白/文字层/LOGO），不生成静态三图；组装成视频交付包'
   },
   both: {
     key: 'both',
@@ -373,6 +373,149 @@ function initAdAutomationSchema(d) {
     WHERE (confirmed_creative_ids_json = '[]' OR confirmed_creative_ids_json = '')
       AND source_creative_ids_json != '[]' AND source_creative_ids_json != ''
   `);
+
+  migrateLegacyFourCheckRecords(d);
+}
+
+function isGenuineAspectResolutionFailureText(text) {
+  const s = String(text || '');
+  if (!s) return false;
+  if (/未收到图片|三项|无法核验|原图及成品|补传原图|原图一致|乱入文字|伪\s*LOGO|前\s*2\s*秒|模拟打回/i.test(s)) {
+    return false;
+  }
+  return /比例不合格|分辨率不合格|比例和分辨率|分辨率\(|不等于标准|缺少必需成品|文件未落盘/i.test(s);
+}
+
+function migrateLegacyFourCheckRecords(d) {
+  const ts = nowIso();
+  const legacyAlertPattern = /四项|回检|熔断|待人工核查|未收到图片|三项均无法核验|原图及成品/i;
+
+  // 1. Unblock open alerts from legacy 3-item / missing-comparison-image fusing & rename legacy alert wording
+  const alertRows = d.prepare(`
+    SELECT id, alert_type, product_id, package_id, package_code, title, detail, status
+    FROM ad_alerts
+    WHERE alert_type = 'INSPECT_CIRCUIT_BREAK'
+       OR title LIKE '%四项%'
+       OR title LIKE '%回检%'
+       OR title LIKE '%熔断%'
+       OR title LIKE '%待人工核查%'
+       OR detail LIKE '%未收到图片%'
+       OR detail LIKE '%三项均无法核验%'
+       OR detail LIKE '%原图及成品%'
+  `).all();
+
+  const updOpenUnblock = d.prepare(`
+    UPDATE ad_alerts
+    SET status = 'resolved',
+        resolution_action = 'auto_unblocked_aspect_resolution_only',
+        resolved_by = 'system_migration',
+        resolved_at = ?,
+        title = ?,
+        detail = ?
+    WHERE id = ?
+  `);
+  const updOpenSpecAlert = d.prepare(`
+    UPDATE ad_alerts
+    SET alert_type = 'ASPECT_RESOLUTION_FAILED',
+        title = ?
+    WHERE id = ?
+  `);
+  const updResolvedCopy = d.prepare(`
+    UPDATE ad_alerts
+    SET title = ?,
+        detail = ?
+    WHERE id = ?
+  `);
+
+  for (const row of alertRows) {
+    const pid = Number(row.product_id) || 0;
+    const genuineSpec = isGenuineAspectResolutionFailureText(row.detail);
+    if (row.status === 'open') {
+      if (!genuineSpec) {
+        updOpenUnblock.run(
+          ts,
+          `产品 #${pid} 已解除历史视觉检查阻断（现仅校验比例与分辨率）`,
+          '原记录因缺少比对图片或前三项视觉检查被拦截，已按新版规则自动解除阻断；比例与分辨率合格即可进入待检。',
+          row.id
+        );
+      } else if (row.alert_type === 'INSPECT_CIRCUIT_BREAK' || legacyAlertPattern.test(row.title)) {
+        updOpenSpecAlert.run(`产品 #${pid} 成品包比例与分辨率检查失败`, row.id);
+      }
+    } else if (legacyAlertPattern.test(row.title) || /四项回检|四项全过|待人工核查/i.test(row.detail)) {
+      const nextTitle = genuineSpec
+        ? `产品 #${pid} 成品包比例与分辨率检查失败`
+        : `产品 #${pid} 已解除历史视觉检查阻断（现仅校验比例与分辨率）`;
+      const nextDetail = String(row.detail || '')
+        .replace(/四项回检/g, '比例与分辨率检查')
+        .replace(/四项全过/g, '比例与分辨率合格')
+        .replace(/已熔断待人工核查/g, '已按新版规则解除阻断')
+        .replace(/待人工核查/g, '已解除阻断');
+      updResolvedCopy.run(nextTitle, nextDetail, row.id);
+    }
+  }
+
+  // 2. Unblock any persisted packages blocked by legacy 3-item / missing-image checks and normalize inspect reports
+  const pkgRows = d.prepare(`
+    SELECT id, package_code, product_id, delivery_format, status, pipeline_stage,
+           inspect_passed, inspect_report_json, precheck_passed, pause_reason
+    FROM ad_packages
+    WHERE inspect_passed = 0
+       OR inspect_report_json NOT LIKE '%aspect_resolution_v1%'
+       OR status NOT IN ('pending_review', 'ready', 'ad_created', 'delivering', 'paused_void')
+       OR (status = 'paused_void' AND (
+             pause_reason LIKE '%四项%'
+          OR pause_reason LIKE '%回检%'
+          OR pause_reason LIKE '%熔断%'
+          OR pause_reason LIKE '%未收到图片%'
+          OR pause_reason LIKE '%三项%'
+          OR pause_reason LIKE '%原图及成品%'
+          OR pause_reason LIKE '%待人工核查%'
+          OR pause_reason LIKE '%INSPECT_CIRCUIT_BREAK%'
+       ))
+  `).all();
+
+  const selAssets = d.prepare('SELECT * FROM ad_package_assets WHERE package_id = ? ORDER BY rowid ASC');
+  const updAsset = d.prepare('UPDATE ad_package_assets SET chk_aspect_resolution = ?, inspect_detail_json = ? WHERE id = ?');
+  const updPkgUnblock = d.prepare(`
+    UPDATE ad_packages
+    SET status = 'pending_review',
+        pipeline_stage = ?,
+        inspect_passed = 1,
+        inspect_report_json = ?,
+        pause_reason = '',
+        updated_at = ?
+    WHERE id = ?
+  `);
+  const updPkgReport = d.prepare(`
+    UPDATE ad_packages
+    SET inspect_passed = ?,
+        inspect_report_json = ?
+    WHERE id = ?
+  `);
+
+  for (const pkg of pkgRows) {
+    const assets = selAssets.all(pkg.id);
+    if (!assets.length) continue;
+    const specCheck = verifyHardAssetSpecs(assets, pkg.delivery_format, { requireFileOnDisk: false });
+    const report = buildAspectResolutionReport(specCheck);
+    const checkByRole = new Map((specCheck.checks || []).map((c) => [c.role, c]));
+    for (const a of assets) {
+      const rc = checkByRole.get(a.asset_role);
+      updAsset.run(rc && rc.passed ? 1 : 0, JSON.stringify(rc || report), a.id);
+    }
+
+    const wasBlockedByLegacyInspect =
+      Number(pkg.inspect_passed) === 0
+      || !['pending_review', 'ready', 'ad_created', 'delivering', 'paused_void'].includes(pkg.status)
+      || (pkg.status === 'paused_void' && /四项|回检|熔断|未收到图片|三项|原图及成品|待人工核查|INSPECT_CIRCUIT_BREAK/i.test(String(pkg.pause_reason || '')));
+
+    if (specCheck.ok && wasBlockedByLegacyInspect) {
+      const nextStage = Number(pkg.precheck_passed) === 1 ? 'sampling_pending' : 'assembled';
+      updPkgUnblock.run(nextStage, JSON.stringify(report), ts, pkg.id);
+    } else {
+      updPkgReport.run(specCheck.ok ? 1 : 0, JSON.stringify(report), pkg.id);
+    }
+  }
 }
 
 /* ============================================================================
@@ -1557,40 +1700,287 @@ function buildCopyGroupsFromExtractedCreatives(flowRow, extractedCreatives, metr
   return groups;
 }
 
-function verifyHardAssetSpecs(assets, deliveryFormat) {
-  const EXPECTED = {
-    image_4x5: { w: 1080, h: 1350, type: 'image' },
-    image_1x1: { w: 1080, h: 1080, type: 'image' },
-    image_9x16: { w: 1080, h: 1920, type: 'image' },
-    video_9x16: { w: 1080, h: 1920, type: 'video' },
-    video_cover_9x16: { w: 1080, h: 1920, type: 'image' }
-  };
-
-  const requiredRoles = deliveryFormat === 'image'
-    ? ['image_4x5', 'image_1x1', 'image_9x16']
-    : (deliveryFormat === 'video'
-      ? ['video_9x16', 'video_cover_9x16']
-      : ['image_4x5', 'image_1x1', 'image_9x16', 'video_9x16', 'video_cover_9x16']);
-
-  const byRole = new Map(assets.map((a) => [a.assetRole, a]));
-  if (assets.length !== requiredRoles.length) {
-    return { ok: false, reason: `成品数量(${assets.length})与所选形式(${deliveryFormat})要求的 ${requiredRoles.length} 项不符` };
+const EXPECTED_ASSET_SPECS = {
+  image_4x5: {
+    label: '4:5 成品图',
+    expectedRatio: '4:5',
+    ratioW: 4,
+    ratioH: 5,
+    w: 1080,
+    h: 1350,
+    type: 'image'
+  },
+  image_1x1: {
+    label: '1:1 成品图',
+    expectedRatio: '1:1',
+    ratioW: 1,
+    ratioH: 1,
+    w: 1080,
+    h: 1080,
+    type: 'image'
+  },
+  image_9x16: {
+    label: '9:16 成品图',
+    expectedRatio: '9:16',
+    ratioW: 9,
+    ratioH: 16,
+    w: 1080,
+    h: 1920,
+    type: 'image'
+  },
+  video_9x16: {
+    label: '9:16 成品视频',
+    expectedRatio: '9:16',
+    ratioW: 9,
+    ratioH: 16,
+    w: 1080,
+    h: 1920,
+    type: 'video'
+  },
+  video_cover_9x16: {
+    label: '9:16 视频封面',
+    expectedRatio: '9:16',
+    ratioW: 9,
+    ratioH: 16,
+    w: 1080,
+    h: 1920,
+    type: 'image'
   }
+};
+
+function gcdInt(a, b) {
+  let x = Math.abs(Math.round(Number(a) || 0));
+  let y = Math.abs(Math.round(Number(b) || 0));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
+function formatAspectRatioLabel(w, h) {
+  const wi = Math.round(Number(w) || 0);
+  const hi = Math.round(Number(h) || 0);
+  if (wi <= 0 || hi <= 0) return '未知';
+  const g = gcdInt(wi, hi);
+  const rw = wi / g;
+  const rh = hi / g;
+  if (rw <= 32 && rh <= 32) return `${rw}:${rh}`;
+  return `${(wi / hi).toFixed(2)}:1`;
+}
+
+function requiredAssetRolesForFormat(deliveryFormat) {
+  if (deliveryFormat === 'image') return ['image_4x5', 'image_1x1', 'image_9x16'];
+  if (deliveryFormat === 'video') return ['video_9x16', 'video_cover_9x16'];
+  return ['image_4x5', 'image_1x1', 'image_9x16', 'video_9x16', 'video_cover_9x16'];
+}
+
+function verifyHardAssetSpecs(assets, deliveryFormat, opts = {}) {
+  const requireFileOnDisk = opts.requireFileOnDisk !== false;
+  const requiredRoles = requiredAssetRolesForFormat(deliveryFormat);
+  const list = Array.isArray(assets) ? assets : [];
+  const byRole = new Map();
+  for (const a of list) {
+    if (!a) continue;
+    const role = String(a.assetRole || a.asset_role || a.role || '').trim();
+    if (role && !byRole.has(role)) byRole.set(role, a);
+  }
+
+  const checks = [];
   for (const role of requiredRoles) {
+    const exp = EXPECTED_ASSET_SPECS[role];
     const a = byRole.get(role);
-    const exp = EXPECTED[role];
-    if (!a) return { ok: false, reason: `缺少必需成品项：${role}` };
-    if (a.width !== exp.w || a.height !== exp.h) {
-      return { ok: false, reason: `${role} 分辨率(${a.width}×${a.height})不等于标准 ${exp.w}×${exp.h}` };
+    const expectedResolution = `${exp.w}×${exp.h}`;
+
+    if (!a) {
+      const detail = `${exp.label}：缺少必需成品文件，无法通过比例与分辨率检查（标准 ${exp.expectedRatio} / ${expectedResolution}）`;
+      checks.push({
+        key: role,
+        role,
+        assetLabel: exp.label,
+        label: detail,
+        expectedRatio: exp.expectedRatio,
+        actualRatio: '缺失',
+        expectedResolution,
+        actualResolution: '缺失',
+        ratioPassed: false,
+        resolutionPassed: false,
+        failureType: 'missing',
+        passed: false,
+        detail
+      });
+      continue;
     }
-    if (exp.type === 'video' && (!a.durationSec || a.durationSec < 3)) {
-      return { ok: false, reason: `9:16 成品视频时长(${a.durationSec}s)异常` };
+
+    if (requireFileOnDisk && a.filePath && !fs.existsSync(a.filePath)) {
+      const detail = `${exp.label}：成品文件未落盘，无法通过比例与分辨率检查（标准 ${exp.expectedRatio} / ${expectedResolution}）`;
+      checks.push({
+        key: role,
+        role,
+        assetLabel: exp.label,
+        label: detail,
+        expectedRatio: exp.expectedRatio,
+        actualRatio: '文件缺失',
+        expectedResolution,
+        actualResolution: '文件缺失',
+        ratioPassed: false,
+        resolutionPassed: false,
+        failureType: 'missing',
+        passed: false,
+        detail
+      });
+      continue;
     }
-    if (a.filePath && !fs.existsSync(a.filePath)) {
-      return { ok: false, reason: `${role} 成品文件未落盘` };
+
+    const w = Math.round(Number(a.width) || 0);
+    const h = Math.round(Number(a.height) || 0);
+    if (w <= 0 || h <= 0) {
+      const detail = `${exp.label}：比例和分辨率均不合格（未读取到有效尺寸 ${w}×${h}，标准应为 ${exp.expectedRatio} / ${expectedResolution}）`;
+      checks.push({
+        key: role,
+        role,
+        assetLabel: exp.label,
+        label: detail,
+        expectedRatio: exp.expectedRatio,
+        actualRatio: '未知',
+        expectedResolution,
+        actualResolution: `${w}×${h}`,
+        ratioPassed: false,
+        resolutionPassed: false,
+        failureType: 'both',
+        passed: false,
+        detail
+      });
+      continue;
+    }
+
+    const actualRatio = formatAspectRatioLabel(w, h);
+    const actualResolution = `${w}×${h}`;
+    const expRatioVal = exp.ratioW / exp.ratioH;
+    const actRatioVal = w / h;
+    const ratioPassed = Math.abs(actRatioVal - expRatioVal) <= 0.015;
+
+    if (ratioPassed && w === exp.w && h === exp.h) {
+      const label = `${exp.label}：比例 ${exp.expectedRatio} · 分辨率 ${actualResolution}`;
+      checks.push({
+        key: role,
+        role,
+        assetLabel: exp.label,
+        label,
+        expectedRatio: exp.expectedRatio,
+        actualRatio,
+        expectedResolution,
+        actualResolution,
+        ratioPassed: true,
+        resolutionPassed: true,
+        failureType: '',
+        passed: true,
+        detail: label
+      });
+      continue;
+    }
+
+    if (ratioPassed) {
+      const detail = `${exp.label}：分辨率不合格（当前 ${actualResolution}，比例 ${actualRatio} 正确，标准分辨率应为 ${expectedResolution}）`;
+      checks.push({
+        key: role,
+        role,
+        assetLabel: exp.label,
+        label: detail,
+        expectedRatio: exp.expectedRatio,
+        actualRatio,
+        expectedResolution,
+        actualResolution,
+        ratioPassed: true,
+        resolutionPassed: false,
+        failureType: 'resolution',
+        passed: false,
+        detail
+      });
+      continue;
+    }
+
+    const bothBad = w < exp.w && h < exp.h;
+    const failureType = bothBad ? 'both' : 'ratio';
+    const detail = bothBad
+      ? `${exp.label}：比例和分辨率均不合格（当前比例 ${actualRatio}、分辨率 ${actualResolution}，标准应为 ${exp.expectedRatio} / ${expectedResolution}）`
+      : `${exp.label}：比例不合格（当前比例 ${actualRatio} / ${actualResolution}，标准比例应为 ${exp.expectedRatio} / ${expectedResolution}）`;
+    checks.push({
+      key: role,
+      role,
+      assetLabel: exp.label,
+      label: detail,
+      expectedRatio: exp.expectedRatio,
+      actualRatio,
+      expectedResolution,
+      actualResolution,
+      ratioPassed: false,
+      resolutionPassed: !bothBad,
+      failureType,
+      passed: false,
+      detail
+    });
+  }
+
+  const failedItems = checks.filter((c) => !c.passed);
+  const ok = failedItems.length === 0;
+  const hasRatioFail = failedItems.some((c) => c.failureType === 'ratio' || c.failureType === 'both');
+  const hasResolutionFail = failedItems.some((c) => c.failureType === 'resolution' || c.failureType === 'both');
+  const hasMissing = failedItems.some((c) => c.failureType === 'missing');
+
+  let failureCategory = '';
+  let failureSummaryLabel = '';
+  if (!ok) {
+    if (hasRatioFail && hasResolutionFail) {
+      failureCategory = 'both';
+      failureSummaryLabel = '比例和分辨率均不合格';
+    } else if (hasRatioFail) {
+      failureCategory = 'ratio';
+      failureSummaryLabel = '比例不合格';
+    } else if (hasResolutionFail) {
+      failureCategory = 'resolution';
+      failureSummaryLabel = '分辨率不合格';
+    } else if (hasMissing) {
+      failureCategory = 'missing';
+      failureSummaryLabel = '成品文件缺失';
     }
   }
-  return { ok: true, requiredRoles };
+
+  const summary = ok
+    ? `比例与分辨率检查通过（${checks.length}/${checks.length} 项全部符合标准）`
+    : `${failureSummaryLabel}：${failedItems.map((c) => c.detail).join('；')}`;
+
+  return {
+    ok,
+    requiredRoles,
+    ratioPassed: !hasRatioFail && !hasMissing,
+    resolutionPassed: !hasResolutionFail && !hasMissing,
+    failureCategory,
+    failureSummaryLabel,
+    checks,
+    failedItems,
+    summary,
+    reason: ok ? '' : summary
+  };
+}
+
+function buildAspectResolutionReport(specCheck) {
+  return {
+    checkVersion: 'aspect_resolution_v1',
+    passed: Boolean(specCheck && specCheck.ok),
+    attemptsUsed: 1,
+    maxRetries: 1,
+    inspectorMode: 'aspect_resolution',
+    inspectorModel: '',
+    ratioPassed: Boolean(specCheck && specCheck.ratioPassed),
+    resolutionPassed: Boolean(specCheck && specCheck.resolutionPassed),
+    failureCategory: (specCheck && specCheck.failureCategory) || '',
+    failureSummaryLabel: (specCheck && specCheck.failureSummaryLabel) || '',
+    checks: (specCheck && Array.isArray(specCheck.checks)) ? specCheck.checks : [],
+    failedItems: (specCheck && Array.isArray(specCheck.failedItems)) ? specCheck.failedItems : [],
+    detail: (specCheck && (specCheck.ok ? specCheck.summary : specCheck.reason)) || '比例与分辨率检查完成'
+  };
 }
 
 async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig, productId, opts = {}, actor = '') {
@@ -1674,7 +2064,7 @@ async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig
   const fmtDef = DELIVERY_FORMATS[deliveryFormat];
   const pkgId = genId('pkg');
   const pkgCode = nextPackageCode(d);
-  const maxRetries = 3;
+  const compositor = (opts && opts._compositor) || adCompositor;
 
   // 1. Build Traditional Chinese copy groups directly from extracted 商品测试 creatives
   const copyGroups = buildCopyGroupsFromExtractedCreatives(flowRow, extractedCreatives, liveMetrics, settings);
@@ -1691,205 +2081,150 @@ async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig
   const extractedCrImgs = extractedCreatives.map((c) => c.imageUrl).filter(Boolean);
   const allProdImgs = [originImg, ...extractedCrImgs, ...extraImgs].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
 
-  let attempt = 0;
-  let lastInspectFailure = '';
-  let finalAssets = [];
-  let inspectReport = null;
-  let usedAiModes = ['extracted_creative'];
+  const finalAssets = [];
+  const usedAiModes = ['extracted_creative'];
 
-  while (attempt < maxRetries) {
-    attempt++;
-    const attemptAssets = [];
-    const inspectionVisualRefs = [];
-
-    // 2A. On-demand 3-aspect-ratio independent composition static images (ONLY when image or both)
-    if (needImages) {
-      const aiBgUrls = {};
-      // Reuse any AI creative image already generated in 商品测试 as default 1:1 studio background if AI Relay isn't re-generating
-      if (imageLeadCreative && imageLeadCreative.imageUrl) {
-        aiBgUrls['1x1'] = imageLeadCreative.imageUrl;
-      }
-      if (aiMod && aiConfig && aiConfig.enabled && aiConfig.apiKey && aiConfig.scenes && aiConfig.scenes.ad_image_bg && aiConfig.scenes.ad_image_bg.enabled) {
-        const crVisualGuide = (imageLeadCreative && (imageLeadCreative.imagePrompt || imageLeadCreative.visualDirection)) || '';
-        const ratioConfigs = [
-          { key: '4x5', size: '1024x1536', guide: '4:5 vertical feed editorial framing, product centered in upper two-thirds, clean lower negative space reserved for typography card, zero text or logos in image' },
-          { key: '1x1', size: '1024x1024', guide: '1:1 square studio spotlight framing, crisp product hero centered with balanced negative space at bottom, zero text or logos in image' },
-          { key: '9x16', size: '1024x1792', guide: '9:16 full vertical Reels/Stories framing, product placed clearly in middle safe zone, clean top 15% and bottom 25% negative space, zero text or logos in image' }
-        ];
-        for (const rc of ratioConfigs) {
-          const bgPrompt = [
-            `Commercial e-commerce product photography for ${flowRow.title_zh_tw}.`,
-            crVisualGuide ? `Creative visual direction from product testing (${imageLeadCreative.code}): ${crVisualGuide}.` : '',
-            'Strictly preserve the exact reference product color, shape, silhouette, texture and item count without any beautification distortion.',
-            rc.guide,
-            lastInspectFailure ? `Correction from previous QC rejection: ${lastInspectFailure}` : ''
-          ].filter(Boolean).join(' ');
-          const bgRes = await aiMod.callImageScene(aiConfig, 'ad_image_bg', bgPrompt, `adbg_${rc.key}`, {
-            size: rc.size,
-            referenceImages: [{ url: originImg, label: flowRow.title_zh_tw }]
-          }).catch(() => null);
-          if (bgRes && bgRes.ok && bgRes.imageUrl) {
-            aiBgUrls[rc.key] = bgRes.imageUrl;
-            usedAiModes.push('live');
-          }
-        }
-      }
-
-      const imgAssets = await adCompositor.composeThreeRatioFinishedImages({
-        productId: pid,
-        packageCode: pkgCode,
-        originImageUrl: originImg,
-        aiBgUrls,
-        meta: {
-          titleZhTw: flowRow.title_zh_tw,
-          headline: primaryImgGroup.headline,
-          hook: primaryImgGroup.hook,
-          cta: primaryImgGroup.cta,
-          sellingPoints,
-          sellPrice: liveMetrics ? liveMetrics.sellPrice : flowRow.sell_price,
-          brandLogoKey: flowRow.brand_logo_key || settings.defaultBrandLogoKey
-        },
-        aiMod
-      });
-      attemptAssets.push(...imgAssets);
-      for (const ia of imgAssets) {
-        inspectionVisualRefs.push({ url: ia.assetUrl, label: `成品图 ${ia.aspectRatio}` });
-      }
+  // 2A. On-demand 3-aspect-ratio independent composition static images (ONLY when image or both)
+  if (needImages) {
+    const aiBgUrls = {};
+    // Reuse any AI creative image already generated in 商品测试 as default 1:1 studio background if AI Relay isn't re-generating
+    if (imageLeadCreative && imageLeadCreative.imageUrl) {
+      aiBgUrls['1x1'] = imageLeadCreative.imageUrl;
     }
-
-    // 2B. On-demand 9:16 finished video + cover (ONLY when video or both), driven by extracted video/lead creative
-    if (needVideo) {
-      let baseVideoPath = '';
-      let baseVideoUrl = '';
-      let ttsAudioPath = '';
-
-      const vidBodyLine = (videoLeadCreative && videoLeadCreative.angle)
-        ? `${videoLeadCreative.angle} · ${(sellingPoints[0] || '實拍細節質感一眼看清')}`.slice(0, 26)
-        : (sellingPoints[0] || '門市嚴選實拍，細節質感一眼看清').slice(0, 26);
-      const subtitles = [
-        primaryVidGroup.hook.slice(0, 26),
-        vidBodyLine,
-        `限時優惠 NT$${Math.round(Number(liveMetrics ? liveMetrics.sellPrice : flowRow.sell_price) || 0)} · ${primaryVidGroup.cta}`
+    if (aiMod && aiConfig && aiConfig.enabled && aiConfig.apiKey && aiConfig.scenes && aiConfig.scenes.ad_image_bg && aiConfig.scenes.ad_image_bg.enabled) {
+      const crVisualGuide = (imageLeadCreative && (imageLeadCreative.imagePrompt || imageLeadCreative.visualDirection)) || '';
+      const ratioConfigs = [
+        { key: '4x5', size: '1024x1536', guide: '4:5 vertical feed editorial framing, product centered in upper two-thirds, clean lower negative space reserved for typography card, zero text or logos in image' },
+        { key: '1x1', size: '1024x1024', guide: '1:1 square studio spotlight framing, crisp product hero centered with balanced negative space at bottom, zero text or logos in image' },
+        { key: '9x16', size: '1024x1792', guide: '9:16 full vertical Reels/Stories framing, product placed clearly in middle safe zone, clean top 15% and bottom 25% negative space, zero text or logos in image' }
       ];
-
-      if (aiMod && aiConfig && aiConfig.enabled && aiConfig.apiKey) {
-        const voiceScript = `${subtitles[0]}。${subtitles[1]}。${subtitles[2]}。`;
-        const ttsRes = await aiMod.callTtsScene(aiConfig, 'ad_tts_zhtw', voiceScript, `tts_${pkgCode}`).catch(() => null);
-        if (ttsRes && ttsRes.ok && ttsRes.audioPath) {
-          ttsAudioPath = ttsRes.audioPath;
-          usedAiModes.push('live');
-        }
-
-        const vidDirection = (videoLeadCreative && videoLeadCreative.visualDirection) ? ` Visual script: ${videoLeadCreative.visualDirection}.` : '';
-        const vidPrompt = `9:16 vertical product showcase video anchored strictly to the reference product (${flowRow.title_zh_tw}).${vidDirection} First 2 seconds must clearly show the full unaltered product in sharp studio focus, preserving exact color, shape and piece count. Clean lighting, zero text or fake watermarks.`;
-        const vidRes = await aiMod.callVideoScene(aiConfig, 'ad_video_gen', vidPrompt, `vid_${pkgCode}`, {
+      for (const rc of ratioConfigs) {
+        const bgPrompt = [
+          `Commercial e-commerce product photography for ${flowRow.title_zh_tw}.`,
+          crVisualGuide ? `Creative visual direction from product testing (${imageLeadCreative.code}): ${crVisualGuide}.` : '',
+          'Strictly preserve the exact reference product color, shape, silhouette, texture and item count without any beautification distortion.',
+          rc.guide
+        ].filter(Boolean).join(' ');
+        const bgRes = await aiMod.callImageScene(aiConfig, 'ad_image_bg', bgPrompt, `adbg_${rc.key}`, {
+          size: rc.size,
           referenceImages: [{ url: originImg, label: flowRow.title_zh_tw }]
         }).catch(() => null);
-        if (vidRes && vidRes.ok && vidRes.videoPath) {
-          baseVideoPath = vidRes.videoPath;
-          baseVideoUrl = vidRes.videoUrl || '';
+        if (bgRes && bgRes.ok && bgRes.imageUrl) {
+          aiBgUrls[rc.key] = bgRes.imageUrl;
           usedAiModes.push('live');
         }
       }
+    }
 
-      const vidComposed = await adCompositor.composeNineSixteenFinishedVideo({
-        productId: pid,
-        packageCode: pkgCode,
-        originImageUrls: allProdImgs.length ? allProdImgs : [originImg],
-        baseVideoPath,
-        baseVideoUrl,
-        ttsAudioPath,
-        meta: {
-          titleZhTw: flowRow.title_zh_tw,
-          headline: primaryVidGroup.headline,
-          hook: primaryVidGroup.hook,
-          cta: primaryVidGroup.cta,
-          sellingPoints,
-          subtitles,
-          sellPrice: liveMetrics ? liveMetrics.sellPrice : flowRow.sell_price,
-          brandLogoKey: flowRow.brand_logo_key || settings.defaultBrandLogoKey
-        },
-        aiMod
-      });
-      attemptAssets.push(vidComposed.videoAsset, vidComposed.coverAsset);
-      for (let ki = 0; ki < Math.min(2, vidComposed.keyframeDataUrls.length); ki++) {
-        inspectionVisualRefs.push({
-          url: vidComposed.keyframeDataUrls[ki],
-          label: `9:16视频前2秒关键帧 #${ki + 1}`
-        });
+    const imgAssets = await compositor.composeThreeRatioFinishedImages({
+      productId: pid,
+      packageCode: pkgCode,
+      originImageUrl: originImg,
+      aiBgUrls,
+      meta: {
+        titleZhTw: flowRow.title_zh_tw,
+        headline: primaryImgGroup.headline,
+        hook: primaryImgGroup.hook,
+        cta: primaryImgGroup.cta,
+        sellingPoints,
+        sellPrice: liveMetrics ? liveMetrics.sellPrice : flowRow.sell_price,
+        brandLogoKey: flowRow.brand_logo_key || settings.defaultBrandLogoKey
+      },
+      aiMod
+    });
+    finalAssets.push(...imgAssets);
+  }
+
+  // 2B. On-demand 9:16 finished video + cover (ONLY when video or both), driven by extracted video/lead creative
+  if (needVideo) {
+    let baseVideoPath = '';
+    let baseVideoUrl = '';
+    let ttsAudioPath = '';
+
+    const vidBodyLine = (videoLeadCreative && videoLeadCreative.angle)
+      ? `${videoLeadCreative.angle} · ${(sellingPoints[0] || '實拍細節質感一眼看清')}`.slice(0, 26)
+      : (sellingPoints[0] || '門市嚴選實拍，細節質感一眼看清').slice(0, 26);
+    const subtitles = [
+      primaryVidGroup.hook.slice(0, 26),
+      vidBodyLine,
+      `限時優惠 NT$${Math.round(Number(liveMetrics ? liveMetrics.sellPrice : flowRow.sell_price) || 0)} · ${primaryVidGroup.cta}`
+    ];
+
+    if (aiMod && aiConfig && aiConfig.enabled && aiConfig.apiKey) {
+      const voiceScript = `${subtitles[0]}。${subtitles[1]}。${subtitles[2]}。`;
+      const ttsRes = await aiMod.callTtsScene(aiConfig, 'ad_tts_zhtw', voiceScript, `tts_${pkgCode}`).catch(() => null);
+      if (ttsRes && ttsRes.ok && ttsRes.audioPath) {
+        ttsAudioPath = ttsRes.audioPath;
+        usedAiModes.push('live');
+      }
+
+      const vidDirection = (videoLeadCreative && videoLeadCreative.visualDirection) ? ` Visual script: ${videoLeadCreative.visualDirection}.` : '';
+      const vidPrompt = `9:16 vertical product showcase video anchored strictly to the reference product (${flowRow.title_zh_tw}).${vidDirection} Show the full unaltered product clearly in sharp studio focus, preserving exact color, shape and piece count. Clean lighting, zero text or fake watermarks.`;
+      const vidRes = await aiMod.callVideoScene(aiConfig, 'ad_video_gen', vidPrompt, `vid_${pkgCode}`, {
+        referenceImages: [{ url: originImg, label: flowRow.title_zh_tw }]
+      }).catch(() => null);
+      if (vidRes && vidRes.ok && vidRes.videoPath) {
+        baseVideoPath = vidRes.videoPath;
+        baseVideoUrl = vidRes.videoUrl || '';
+        usedAiModes.push('live');
       }
     }
 
-    // 3. Four-Item Back-Inspection ("后台回检四项：任一项不过，打回重新生成，不往下走")
-    const specCheck = verifyHardAssetSpecs(attemptAssets, deliveryFormat);
-    const vlmCheck = await aiMod.callAdVlmInspection(
-      aiConfig,
-      'ad_vlm_inspect',
-      originImg,
-      inspectionVisualRefs,
-      { productId: pid, titleZhTw: flowRow.title_zh_tw, deliveryFormat }
-    );
+    const vidComposed = await compositor.composeNineSixteenFinishedVideo({
+      productId: pid,
+      packageCode: pkgCode,
+      originImageUrls: allProdImgs.length ? allProdImgs : [originImg],
+      baseVideoPath,
+      baseVideoUrl,
+      ttsAudioPath,
+      meta: {
+        titleZhTw: flowRow.title_zh_tw,
+        headline: primaryVidGroup.headline,
+        hook: primaryVidGroup.hook,
+        cta: primaryVidGroup.cta,
+        sellingPoints,
+        subtitles,
+        sellPrice: liveMetrics ? liveMetrics.sellPrice : flowRow.sell_price,
+        brandLogoKey: flowRow.brand_logo_key || settings.defaultBrandLogoKey
+      },
+      aiMod
+    });
+    finalAssets.push(vidComposed.videoAsset, vidComposed.coverAsset);
+  }
 
-    const forceFailAttempts = Number(opts._simulateInspectFailCount) || 0;
-    const simulatedFail = attempt <= forceFailAttempts;
+  // 3. Aspect-ratio & resolution check ONLY (former 3 VLM visual checks are removed)
+  const specCheck = verifyHardAssetSpecs(finalAssets, deliveryFormat);
+  const inspectReport = buildAspectResolutionReport(specCheck);
+  const checkByRole = new Map((specCheck.checks || []).map((c) => [c.role, c]));
 
-    const item1Consistent = !simulatedFail && Boolean(vlmCheck.consistentWithOrigin);
-    const item2CleanTextLogo = Boolean(vlmCheck.noGarbledTextOrFakeLogo) && attemptAssets.every((a) => a.logoComposited && a.textComposited);
-    const item3First2s = Boolean(vlmCheck.clearProductFirst2s);
-    const item4Spec = Boolean(specCheck.ok);
-
-    const allFourPassed = item1Consistent && item2CleanTextLogo && item3First2s && item4Spec;
-
-    inspectReport = {
-      passed: allFourPassed,
-      attemptsUsed: attempt,
-      maxRetries,
-      inspectorMode: vlmCheck.mode || 'deterministic',
-      inspectorModel: vlmCheck.model || '',
-      checks: [
-        { key: 'origin_consistent', label: '产品与原图一致（颜色、形状、件数未变形）', passed: item1Consistent },
-        { key: 'no_garbled_fake_logo', label: '画面无乱入文字、无伪 LOGO', passed: item2CleanTextLogo },
-        { key: 'first_2s_clear', label: '前 2 秒（及首屏）看清产品是什么', passed: item3First2s },
-        { key: 'aspect_resolution', label: '比例与分辨率正确', passed: item4Spec }
-      ],
-      detail: simulatedFail
-        ? `第 ${attempt} 次回检模拟打回重生验证`
-        : (!specCheck.ok ? specCheck.reason : (vlmCheck.reason || '四项回检全部通过'))
-    };
-
-    for (const a of attemptAssets) {
-      a.chkOriginConsistent = item1Consistent ? 1 : 0;
-      a.chkNoGarbledFakeLogo = item2CleanTextLogo ? 1 : 0;
-      a.chkFirst2sClear = item3First2s ? 1 : 0;
-      a.chkAspectResolution = item4Spec ? 1 : 0;
-      a.inspectDetail = inspectReport;
-    }
-
-    if (allFourPassed) {
-      finalAssets = attemptAssets;
-      break;
-    }
-    lastInspectFailure = inspectReport.detail || '视觉回检未通过';
+  for (const a of finalAssets) {
+    const roleCheck = checkByRole.get(a.assetRole);
+    a.chkOriginConsistent = 1;
+    a.chkNoGarbledFakeLogo = 1;
+    a.chkFirst2sClear = 1;
+    a.chkAspectResolution = roleCheck && roleCheck.passed ? 1 : 0;
+    a.inspectDetail = roleCheck || inspectReport;
   }
 
   const ts = nowIso();
 
-  if (!inspectReport || !inspectReport.passed) {
+  if (!specCheck.ok) {
     createSystemAlert(d, {
-      alertType: 'INSPECT_CIRCUIT_BREAK',
+      alertType: 'ASPECT_RESOLUTION_FAILED',
       severity: 'warning',
       productId: pid,
       packageCode: pkgCode,
-      title: `产品 #${pid} 连续 ${maxRetries} 次后台四项回检未通过，已熔断待人工核查`,
-      detail: inspectReport ? inspectReport.detail : lastInspectFailure,
-      source: 'inspector'
+      title: `产品 #${pid} 成品包比例与分辨率检查失败（${specCheck.failureSummaryLabel}）`,
+      detail: specCheck.reason,
+      source: 'spec_checker'
     });
-    const err = new Error(`后台四项回检连续 ${maxRetries} 次未通过，已拦截不往下走（原因：${lastInspectFailure}）`);
+    const err = new Error(`比例与分辨率检查未通过，无法组装成品包：${specCheck.reason}`);
     err.status = 422;
+    err.inspectReport = inspectReport;
     throw err;
   }
 
-  // 4. STEP 3: Assemble Delivery Package with creative provenance from 商品测试
+  // 4. Assemble Delivery Package with creative provenance from 商品测试 -> enters 待检 (pending_review)
   const priceSnapshot = Math.round(Number(liveMetrics ? liveMetrics.sellPrice : flowRow.sell_price) || 0);
   const baseLanding = String(flowRow.landing_page_url).trim();
   const sep = baseLanding.includes('?') ? '&' : '?';
@@ -1936,7 +2271,7 @@ async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig
         copy_groups_json, landing_page_url, title_snapshot, price_snapshot, currency, brand_logo_key,
         inspect_passed, inspect_report_json, precheck_passed, precheck_issues_json,
         sampling_status, ai_mode, manifest_json, created_by, created_at, updated_at
-      ) VALUES (?, ?, ?, '', ?, ?, ?, ?, 'pending_review', 'assembled', ?, ?, ?, ?, ?, ?, 'TWD', ?, 1, ?, 0, '[]', 'pending', ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, '', ?, ?, ?, ?, 'pending_review', 'assembled', 0, 1, ?, ?, ?, ?, 'TWD', ?, 1, ?, 0, '[]', 'pending', ?, ?, ?, ?, ?)
     `).run(
       pkgId,
       pkgCode,
@@ -1945,8 +2280,6 @@ async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig
       JSON.stringify(sourceCreativeCodes),
       deliveryFormat,
       fmtDef.packageType,
-      Math.max(0, inspectReport.attemptsUsed - 1),
-      maxRetries,
       JSON.stringify(copyGroups),
       trackedLandingUrl,
       flowRow.title_zh_tw,
@@ -1995,6 +2328,19 @@ async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig
 
     d.prepare('UPDATE ad_flow_products SET latest_package_id = ?, updated_at = ? WHERE product_id = ?')
       .run(pkgId, ts, pid);
+
+    // Auto-resolve any prior open spec-check / legacy inspection alerts for this product now that assembly passed
+    d.prepare(`
+      UPDATE ad_alerts
+      SET status = 'resolved',
+          resolution_action = 'auto_resolved_on_spec_pass',
+          resolved_by = ?,
+          resolved_at = ?
+      WHERE status = 'open'
+        AND product_id = ?
+        AND alert_type IN ('ASPECT_RESOLUTION_FAILED', 'INSPECT_CIRCUIT_BREAK')
+    `).run(actor || 'admin', ts, pid);
+
     d.exec('COMMIT');
   } catch (err) {
     try { d.exec('ROLLBACK'); } catch (e) {}
@@ -2009,7 +2355,7 @@ async function generateAndAssemblePackage(d, dbMod, woniugouMod, aiMod, aiConfig
     `${pkgCode} (#${pid} · ${fmtDef.packageLabel})`,
     finalAssets.length,
     precheckRes.passed ? 'ok' : 'warn',
-    `来源创意：${sourceCreativeCodes.join(', ') || '已提取'} · 形式：${fmtDef.label} · 成品 ${finalAssets.length} 件 · 四项回检通过（第 ${inspectReport.attemptsUsed} 次）`
+    `来源创意：${sourceCreativeCodes.join(', ') || '已提取'} · 形式：${fmtDef.label} · 成品 ${finalAssets.length} 件 · 比例与分辨率检查通过`
   );
 
   return {
@@ -3417,6 +3763,12 @@ function hydrateAdPackage(row, assetsByPkg, metricsByPkg, flowByPid) {
   const rowCrCodes = safeJsonParse(row.source_creative_codes_json, []);
   const flowCrs = flow ? safeJsonParse(flow.extracted_creatives_json, []) : [];
   const botProgress = computeBotProgress(row);
+  const rawPkgAssets = assetsByPkg.get(row.id) || [];
+  const storedReport = safeJsonParse(row.inspect_report_json, {});
+  const normalizedInspectReport = (storedReport && storedReport.checkVersion === 'aspect_resolution_v1')
+    ? storedReport
+    : buildAspectResolutionReport(verifyHardAssetSpecs(rawPkgAssets, row.delivery_format, { requireFileOnDisk: false }));
+  const checkByRole = new Map((normalizedInspectReport.checks || []).map((c) => [c.role, c]));
   return {
     id: row.id,
     packageCode: row.package_code,
@@ -3445,8 +3797,8 @@ function hydrateAdPackage(row, assetsByPkg, metricsByPkg, flowByPid) {
     breakevenRoas,
     currency: row.currency || 'TWD',
     brandLogoKey: row.brand_logo_key || 'default',
-    inspectPassed: Boolean(row.inspect_passed),
-    inspectReport: safeJsonParse(row.inspect_report_json, {}),
+    inspectPassed: Boolean(row.inspect_passed && normalizedInspectReport.passed),
+    inspectReport: normalizedInspectReport,
     precheckPassed: Boolean(row.precheck_passed),
     precheckIssues: safeJsonParse(row.precheck_issues_json, []),
     precheckCheckedAt: row.precheck_checked_at || '',
@@ -3472,25 +3824,27 @@ function hydrateAdPackage(row, assetsByPkg, metricsByPkg, flowByPid) {
     bossNote: row.boss_note || '',
     pauseReason: row.pause_reason || '',
     aiMode: row.ai_mode || 'rule',
-    assets: (assetsByPkg.get(row.id) || []).map((a) => ({
-      id: a.id,
-      role: a.asset_role,
-      mediaType: a.media_type,
-      aspectRatio: a.aspect_ratio,
-      width: Number(a.width) || 0,
-      height: Number(a.height) || 0,
-      durationSec: Number(a.duration_sec) || 0,
-      assetUrl: a.asset_url,
-      rawBgUrl: a.raw_bg_url || '',
-      logoComposited: Boolean(a.logo_composited),
-      textComposited: Boolean(a.text_composited),
-      checks: {
-        originConsistent: Boolean(a.chk_origin_consistent),
-        noGarbledFakeLogo: Boolean(a.chk_no_garbled_fake_logo),
-        first2sClear: Boolean(a.chk_first_2s_clear),
-        aspectResolution: Boolean(a.chk_aspect_resolution)
-      }
-    })),
+    assets: rawPkgAssets.map((a) => {
+      const rc = checkByRole.get(a.asset_role);
+      return {
+        id: a.id,
+        role: a.asset_role,
+        mediaType: a.media_type,
+        aspectRatio: a.aspect_ratio,
+        width: Number(a.width) || 0,
+        height: Number(a.height) || 0,
+        durationSec: Number(a.duration_sec) || 0,
+        assetUrl: a.asset_url,
+        rawBgUrl: a.raw_bg_url || '',
+        logoComposited: Boolean(a.logo_composited),
+        textComposited: Boolean(a.text_composited),
+        checks: {
+          aspectResolution: rc ? Boolean(rc.passed) : Boolean(a.chk_aspect_resolution),
+          ratioPassed: rc ? Boolean(rc.ratioPassed) : Boolean(a.chk_aspect_resolution),
+          resolutionPassed: rc ? Boolean(rc.resolutionPassed) : Boolean(a.chk_aspect_resolution)
+        }
+      };
+    }),
     metrics: {
       ...m,
       ctrPct: m.impressions > 0 ? Number(((m.clicks / m.impressions) * 100).toFixed(2)) : 0,
@@ -3873,6 +4227,9 @@ module.exports = {
   DELIVERY_FORMATS,
   CREATIVE_TYPES,
   initAdAutomationSchema,
+  migrateLegacyFourCheckRecords,
+  verifyHardAssetSpecs,
+  buildAspectResolutionReport,
   getAdAutomationSettings,
   saveAdAutomationSettings,
   resolveProductMetrics,

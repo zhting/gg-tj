@@ -3912,7 +3912,7 @@ async function renameOutfitAsSet({ aiConfig, outfit = {}, items = [], colorMap =
   return { ok: true, mode: 'rule', name: fallbackName, prevTitle };
 }
 
-/* ---------- 线下产品广告自动化流转：AI 中转站 TTS / 9:16 视频 / 四项视觉回检 ---------- */
+/* ---------- 线下产品广告自动化流转：AI 中转站 TTS / 9:16 视频 / 视觉辅助 ---------- */
 
 async function callTtsScene(cfg, sceneKey, inputText, prefix = 'ad_tts', options = {}) {
   const scene = cfg && cfg.scenes && cfg.scenes[sceneKey];
@@ -4160,7 +4160,7 @@ async function callAdVlmInspection(cfg, sceneKey, originImageUrl, candidateSpecs
         consistentWithOrigin: parsed.consistentWithOrigin !== false,
         noGarbledTextOrFakeLogo: parsed.noGarbledTextOrFakeLogo !== false,
         clearProductFirst2s: parsed.clearProductFirst2s !== false,
-        reason: String(parsed.reason || 'VLM 多模态四项视觉核验完成').trim().slice(0, 200)
+        reason: String(parsed.reason || 'VLM 视觉核验完成').trim().slice(0, 200)
       };
     }
   }

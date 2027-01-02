@@ -7338,9 +7338,27 @@ textarea.inp {
   padding: 12px;
   font-size: 12.5px;
 }
+.adf-insp-box.is-err {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
 .adf-insp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .adf-insp-item.ok { color: #166534; font-weight: 600; }
 .adf-insp-item.fail { color: #b91c1c; font-weight: 700; }
+.adf-gen-err-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 12.5px;
+}
+.adf-gen-err-box ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  line-height: 1.55;
+}
 
 .adf-precheck-box {
   border-radius: 10px;
