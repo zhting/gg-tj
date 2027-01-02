@@ -11,11 +11,12 @@ const adCompositor = require('./ad-compositor');
    ----------------------------------------------------------------------------
    核心铁律：
    1. 唯一交付标准：后台交出可直接投放的成品广告包（文字层/LOGO/字幕/旁白/封面已合成），零二次加工。
-   2. 选择在前、按需生成：先过 7 项建档齐套门禁 → 三选一定投放形式（投图 / 投视频 / 都投） → 按需生成 → 比例与分辨率检查 → 组装对应交付包。
-   3. 只认状态不认人：待检 -> 可投放 -> 已建广告 -> 投放中 -> 已暂停/作废。
+   2. 顺序分工：商品测试确认可用候选素材送入 -> 广告侧决定「本次留用」 -> 选定投放形式（投图 / 投视频 / 都投） -> 7 项商品建档检查 -> 按需合成并校验比例与分辨率 -> 组装对应交付包。
+   3. 只认状态不认人：待检（拆分为待预检 / 预检未过 / 待抽检 / 抽检驳回）-> 可投放 -> 已建广告 -> 投放中 -> 已暂停/作废。
+      - 全检模式下规则预检通过且无异常直接进入「可投放」，稳定期抽检按批次放行且支持单包驳回；
       - Grok Bot 只认「可投放 (ready)」状态取包，在 Meta 强制建为 PAUSED 暂停状态并回填广告 ID；
-      - 启用与预算始终由 Jason 在「后台专属拍板台」点头后下发激活指令才开跑；
-      - 按不变的 product_id 回传 6 项成效指标，拒审与缺货不等日报当场触发系统端报警。
+      - 预算、出价、受众始终在「后台拍板台」确认并下发激活指令后才开跑；
+      - 按不变的 product_id 回传 6 项成效指标，对照考核目标 / 止损红线 / 放量规则，并按投放结果标记优选/主推。
    ============================================================================ */
 
 const PACKAGE_STATUS_META = {
@@ -25,6 +26,41 @@ const PACKAGE_STATUS_META = {
   delivering: { key: 'delivering', label: '投放中', order: 4 },
   paused_void: { key: 'paused_void', label: '已暂停 / 作废', order: 5 }
 };
+
+const PACKAGE_SUB_STATUS_META = {
+  awaiting_precheck: { key: 'awaiting_precheck', label: '待预检', parentStatus: 'pending_review' },
+  precheck_failed: { key: 'precheck_failed', label: '预检未过', parentStatus: 'pending_review' },
+  awaiting_sampling: { key: 'awaiting_sampling', label: '待抽检', parentStatus: 'pending_review' },
+  sampling_rejected: { key: 'sampling_rejected', label: '抽检驳回', parentStatus: 'pending_review' },
+  ready: { key: 'ready', label: '可投放', parentStatus: 'ready' },
+  ad_created: { key: 'ad_created', label: '已建广告', parentStatus: 'ad_created' },
+  delivering: { key: 'delivering', label: '投放中', parentStatus: 'delivering' },
+  paused_void: { key: 'paused_void', label: '已暂停 / 作废', parentStatus: 'paused_void' }
+};
+
+const PERF_TIER_LABELS = {
+  '': '',
+  preferred: '优选备投',
+  hero: '主推优选'
+};
+
+function computePackageSubStatus(row) {
+  if (!row) return PACKAGE_SUB_STATUS_META.awaiting_precheck;
+  const st = String(row.status || 'pending_review');
+  if (st !== 'pending_review') {
+    return PACKAGE_SUB_STATUS_META[st] || { key: st, label: (PACKAGE_STATUS_META[st] && PACKAGE_STATUS_META[st].label) || st, parentStatus: st };
+  }
+  if (String(row.sampling_status || '') === 'rejected' || String(row.pipeline_stage || '') === 'sampling_rejected') {
+    return PACKAGE_SUB_STATUS_META.sampling_rejected;
+  }
+  if (!String(row.precheck_checked_at || '').trim()) {
+    return PACKAGE_SUB_STATUS_META.awaiting_precheck;
+  }
+  if (Number(row.precheck_passed) !== 1) {
+    return PACKAGE_SUB_STATUS_META.precheck_failed;
+  }
+  return PACKAGE_SUB_STATUS_META.awaiting_sampling;
+}
 
 const DELIVERY_FORMATS = {
   image: {
@@ -355,26 +391,133 @@ function initAdAutomationSchema(d) {
   ensureCol('ad_flow_products', 'source_test_item_id', "TEXT NOT NULL DEFAULT ''");
   ensureCol('ad_flow_products', 'source_creative_ids_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureCol('ad_flow_products', 'confirmed_creative_ids_json', "TEXT NOT NULL DEFAULT '[]'");
-  ensureCol('ad_flow_products', 'creatives_confirmed', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('ad_flow_products', 'creatives_confirmed', 'INTEGER NOT NULL DEFAULT 1');
   ensureCol('ad_flow_products', 'extracted_creatives_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureCol('ad_flow_products', 'suggested_daily_budget', 'REAL NOT NULL DEFAULT 0');
   ensureCol('ad_flow_products', 'suggested_total_budget', 'REAL NOT NULL DEFAULT 0');
+  ensureCol('ad_flow_products', 'bid_strategy', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('ad_flow_products', 'bid_amount', 'REAL DEFAULT NULL');
+  ensureCol('ad_flow_products', 'target_audience', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('ad_flow_products', 'target_cpa', 'REAL DEFAULT NULL');
+  ensureCol('ad_flow_products', 'target_roas', 'REAL DEFAULT NULL');
+  ensureCol('ad_flow_products', 'target_ctr', 'REAL DEFAULT NULL');
+  ensureCol('ad_flow_products', 'stop_loss_spend', 'REAL DEFAULT NULL');
+  ensureCol('ad_flow_products', 'scale_rule', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('ad_flow_products', 'perf_tier', "TEXT NOT NULL DEFAULT ''");
   ensureCol('ad_packages', 'source_set_code', "TEXT NOT NULL DEFAULT ''");
   ensureCol('ad_packages', 'source_creative_codes_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureCol('ad_packages', 'claimed_at', "TEXT NOT NULL DEFAULT ''");
   ensureCol('ad_packages', 'bot_substage', "TEXT NOT NULL DEFAULT ''");
   ensureCol('ad_packages', 'bot_substage_note', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('ad_packages', 'approved_bid_strategy', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('ad_packages', 'approved_bid_amount', 'REAL DEFAULT NULL');
+  ensureCol('ad_packages', 'approved_target_audience', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('ad_approval_commands', 'bid_strategy', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('ad_approval_commands', 'bid_amount', 'REAL DEFAULT NULL');
+  ensureCol('ad_approval_commands', 'target_audience', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('ad_sampling_batches', 'rejected_package_ids_json', "TEXT NOT NULL DEFAULT '[]'");
 
-  // Backfill confirmed_creative_ids_json for pre-existing flow rows
+  // Backfill confirmed_creative_ids_json & default incoming confirmed creatives to retained ("本次留用")
   d.exec(`
     UPDATE ad_flow_products
-    SET confirmed_creative_ids_json = source_creative_ids_json,
-        creatives_confirmed = CASE WHEN latest_package_id != '' OR delivery_format != '' THEN 1 ELSE creatives_confirmed END
-    WHERE (confirmed_creative_ids_json = '[]' OR confirmed_creative_ids_json = '')
-      AND source_creative_ids_json != '[]' AND source_creative_ids_json != ''
+    SET confirmed_creative_ids_json = CASE
+          WHEN confirmed_creative_ids_json = '[]' OR confirmed_creative_ids_json = ''
+          THEN source_creative_ids_json
+          ELSE confirmed_creative_ids_json
+        END,
+        creatives_confirmed = 1
+    WHERE source_creative_ids_json != '[]' AND source_creative_ids_json != ''
   `);
 
+  // One-time / idempotent backfill of bid, audience, goal, stop-loss and scale rules from legacy product_test_items
+  try {
+    const hasPtItems = d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='product_test_items'").get();
+    if (hasPtItems) {
+      const flowList = d.prepare('SELECT product_id, bid_strategy, target_audience, target_cpa, target_roas, target_ctr, stop_loss_spend, scale_rule FROM ad_flow_products').all();
+      const getLatestPt = d.prepare(`
+        SELECT bid_strategy, target_audience, target_cpa, target_roas, target_ctr, stop_loss_spend, scale_rule
+        FROM product_test_items
+        WHERE product_id = ?
+        ORDER BY updated_at DESC
+        LIMIT 1
+      `);
+      const updFlowRules = d.prepare(`
+        UPDATE ad_flow_products SET
+          bid_strategy = ?, target_audience = ?,
+          target_cpa = ?, target_roas = ?, target_ctr = ?,
+          stop_loss_spend = ?, scale_rule = ?
+        WHERE product_id = ?
+      `);
+      for (const fl of flowList) {
+        const pt = getLatestPt.get(fl.product_id);
+        if (!pt) continue;
+        const nextBid = fl.bid_strategy || pt.bid_strategy || '';
+        const nextAud = fl.target_audience || pt.target_audience || '';
+        const nextCpa = fl.target_cpa != null ? fl.target_cpa : (pt.target_cpa != null ? pt.target_cpa : null);
+        const nextRoas = fl.target_roas != null ? fl.target_roas : (pt.target_roas != null ? pt.target_roas : null);
+        const nextCtr = fl.target_ctr != null ? fl.target_ctr : (pt.target_ctr != null ? pt.target_ctr : null);
+        const nextStop = fl.stop_loss_spend != null ? fl.stop_loss_spend : (pt.stop_loss_spend != null ? pt.stop_loss_spend : null);
+        const nextScale = fl.scale_rule || pt.scale_rule || '';
+        if (
+          nextBid !== fl.bid_strategy || nextAud !== fl.target_audience
+          || nextCpa !== fl.target_cpa || nextRoas !== fl.target_roas || nextCtr !== fl.target_ctr
+          || nextStop !== fl.stop_loss_spend || nextScale !== fl.scale_rule
+        ) {
+          updFlowRules.run(nextBid, nextAud, nextCpa, nextRoas, nextCtr, nextStop, nextScale, fl.product_id);
+        }
+      }
+    }
+  } catch (e) {}
+
   migrateLegacyFourCheckRecords(d);
+  autoUnlockFullPrecheckPassedPackages(d);
+}
+
+function autoUnlockFullPrecheckPassedPackages(d) {
+  const settings = getAdAutomationSettings(d);
+  if (settings.samplingMode !== 'full_100') return { unlockedCount: 0 };
+
+  const rows = d.prepare(`
+    SELECT id FROM ad_packages
+    WHERE status = 'pending_review' AND precheck_passed = 1 AND sampling_status = 'pending'
+  `).all();
+  if (!rows.length) return { unlockedCount: 0 };
+
+  const ts = nowIso();
+  const updPkg = d.prepare(`
+    UPDATE ad_packages SET
+      status = 'ready',
+      pipeline_stage = 'unlocked',
+      sampling_status = 'full_auto_pass',
+      sampled_by = CASE WHEN sampled_by = '' THEN 'system_auto' ELSE sampled_by END,
+      sampled_at = CASE WHEN sampled_at = '' THEN ? ELSE sampled_at END,
+      bot_substage = 'unclaimed',
+      bot_substage_note = '规则预检通过（全检自动放行），待 Grok Bot 领取',
+      updated_at = ?
+    WHERE id = ?
+  `);
+  for (const r of rows) {
+    updPkg.run(ts, ts, r.id);
+  }
+
+  // Close any lingering pending full_100 batches whose packages are all no longer pending_review
+  const pendingBatches = d.prepare("SELECT id, package_ids_json FROM ad_sampling_batches WHERE status = 'pending' AND sampling_mode = 'full_100'").all();
+  const chkPending = d.prepare("SELECT COUNT(*) AS cnt FROM ad_packages WHERE id = ? AND status = 'pending_review'");
+  const updBatch = d.prepare(`
+    UPDATE ad_sampling_batches SET
+      status = 'approved',
+      reviewer = 'system_auto',
+      review_note = '全检模式规则预检无异常自动放行',
+      reviewed_at = ?
+    WHERE id = ?
+  `);
+  for (const b of pendingBatches) {
+    const pids = safeJsonParse(b.package_ids_json, []);
+    const anyStillPending = pids.some((id) => Number((chkPending.get(id) || {}).cnt) > 0);
+    if (!anyStillPending) updBatch.run(ts, b.id);
+  }
+
+  return { unlockedCount: rows.length };
 }
 
 function isGenuineAspectResolutionFailureText(text) {
@@ -406,7 +549,8 @@ function migrateLegacyFourCheckRecords(d) {
 
   const updOpenUnblock = d.prepare(`
     UPDATE ad_alerts
-    SET status = 'resolved',
+    SET alert_type = 'ASPECT_RESOLUTION_FAILED',
+        status = 'resolved',
         resolution_action = 'auto_unblocked_aspect_resolution_only',
         resolved_by = 'system_migration',
         resolved_at = ?,
@@ -422,7 +566,8 @@ function migrateLegacyFourCheckRecords(d) {
   `);
   const updResolvedCopy = d.prepare(`
     UPDATE ad_alerts
-    SET title = ?,
+    SET alert_type = CASE WHEN alert_type = 'INSPECT_CIRCUIT_BREAK' THEN 'ASPECT_RESOLUTION_FAILED' ELSE alert_type END,
+        title = ?,
         detail = ?
     WHERE id = ?
   `);
@@ -441,15 +586,22 @@ function migrateLegacyFourCheckRecords(d) {
       } else if (row.alert_type === 'INSPECT_CIRCUIT_BREAK' || legacyAlertPattern.test(row.title)) {
         updOpenSpecAlert.run(`产品 #${pid} 成品包比例与分辨率检查失败`, row.id);
       }
-    } else if (legacyAlertPattern.test(row.title) || /四项回检|四项全过|待人工核查/i.test(row.detail)) {
+    } else if (
+      row.alert_type === 'INSPECT_CIRCUIT_BREAK'
+      || legacyAlertPattern.test(row.title)
+      || legacyAlertPattern.test(row.detail)
+      || /四项全过/i.test(row.detail)
+    ) {
       const nextTitle = genuineSpec
         ? `产品 #${pid} 成品包比例与分辨率检查失败`
         : `产品 #${pid} 已解除历史视觉检查阻断（现仅校验比例与分辨率）`;
-      const nextDetail = String(row.detail || '')
-        .replace(/四项回检/g, '比例与分辨率检查')
-        .replace(/四项全过/g, '比例与分辨率合格')
-        .replace(/已熔断待人工核查/g, '已按新版规则解除阻断')
-        .replace(/待人工核查/g, '已解除阻断');
+      const nextDetail = genuineSpec
+        ? String(row.detail || '')
+            .replace(/四项回检/g, '比例与分辨率检查')
+            .replace(/四项全过/g, '比例与分辨率合格')
+            .replace(/已熔断待人工核查/g, '比例与分辨率检查失败')
+            .replace(/待人工核查/g, '需检查比例与分辨率')
+        : '原记录因缺少比对图片或前三项视觉检查被拦截，已按新版规则自动解除阻断；比例与分辨率合格即可进入后续流程。';
       updResolvedCopy.run(nextTitle, nextDetail, row.id);
     }
   }
@@ -524,8 +676,12 @@ function migrateLegacyFourCheckRecords(d) {
 
 function getAdAutomationSettings(d) {
   const getVal = (k, fb) => {
-    const r = d.prepare('SELECT value FROM settings WHERE key = ?').get(k);
-    return r ? r.value : fb;
+    try {
+      const r = d.prepare('SELECT value FROM settings WHERE key = ?').get(k);
+      return r ? r.value : fb;
+    } catch (e) {
+      return fb;
+    }
   };
   const rawCfg = safeJsonParse(getVal('ad_automation_cfg', '{}'), {});
   const samplingMode = rawCfg.samplingMode === 'stable_10' ? 'stable_10' : 'full_100';
@@ -581,6 +737,9 @@ function saveAdAutomationSettings(d, payload = {}) {
     INSERT INTO settings (key, value, updated_at) VALUES ('ad_automation_cfg', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(next), nowIso());
+  if (samplingMode === 'full_100') {
+    autoUnlockFullPrecheckPassedPackages(d);
+  }
   return getAdAutomationSettings(d);
 }
 
@@ -1151,8 +1310,7 @@ function listExtractableTestSources(d, dbMod, filter = {}) {
 
 async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, actor = '') {
   const settings = getAdAutomationSettings(d);
-  // Default strictly to confirmed creatives (approved / testing / winner) so unconfirmed drafts are never pulled in by accident
-  const onlyApproved = payload.onlyApproved !== undefined ? Boolean(payload.onlyApproved) : true;
+  // Strictly allow ONLY confirmed usable creatives (approved, plus legacy testing/winner) into ad flow — drafts & rejected are never allowed
   const replaceCreatives = Boolean(payload.replaceCreatives);
 
   const explicitCreativeIds = Array.isArray(payload.creativeIds)
@@ -1170,15 +1328,22 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
   }
   const setId = String(payload.setId || '').trim();
 
-  // Resolve matching creatives from product_test_creatives
+  // Resolve matching creatives from product_test_creatives (confirmed usable ONLY)
   const chosenCreativesByPid = new Map();
   const skippedNoCreativePids = [];
 
   if (explicitCreativeIds.length) {
     const ph = explicitCreativeIds.map(() => '?').join(',');
-    const rows = d.prepare(`SELECT * FROM product_test_creatives WHERE id IN (${ph}) AND status != 'rejected'`).all(...explicitCreativeIds);
-    rows.sort(compareCreativeCodeAsc);
-    for (const r of rows) {
+    const rows = d.prepare(`SELECT * FROM product_test_creatives WHERE id IN (${ph})`).all(...explicitCreativeIds);
+    const unconfirmedRows = rows.filter((r) => !isConfirmedTestCreativeStatus(r.status));
+    if (unconfirmedRows.length) {
+      const badLabels = unconfirmedRows.map((r) => r.code || r.id).slice(0, 8).join('、');
+      const err = new Error(`仅允许已确认为「可用」的素材进入广告流转；以下素材尚未确认可用或已淘汰：${badLabels}`);
+      err.status = 400;
+      throw err;
+    }
+    const validRows = rows.filter((r) => isConfirmedTestCreativeStatus(r.status)).sort(compareCreativeCodeAsc);
+    for (const r of validRows) {
       const pid = Number(r.product_id);
       if (!chosenCreativesByPid.has(pid)) chosenCreativesByPid.set(pid, []);
       chosenCreativesByPid.get(pid).push(r);
@@ -1188,7 +1353,7 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
       const sItems = d.prepare('SELECT product_id FROM product_test_items WHERE set_id = ?').all(setId);
       targetPids.push(...sItems.map((r) => Number(r.product_id)));
     } else if (setId === 'all' && !targetPids.length && !explicitItemIds.length) {
-      const allCrPids = d.prepare("SELECT DISTINCT product_id FROM product_test_creatives WHERE status != 'rejected'").all();
+      const allCrPids = d.prepare("SELECT DISTINCT product_id FROM product_test_creatives WHERE status IN ('approved', 'testing', 'winner')").all();
       targetPids.push(...allCrPids.map((r) => Number(r.product_id)));
     }
     if (explicitItemIds.length) {
@@ -1199,20 +1364,17 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
     targetPids = [...new Set(targetPids)];
 
     if (!targetPids.length) {
-      const err = new Error('请先在「商品测试」选择已确认可用素材的商品');
+      const err = new Error('请先在「商品测试」选择已确认「可用」候选素材的商品');
       err.status = 400;
       throw err;
     }
 
     const getCrsStmt = d.prepare(`
       SELECT * FROM product_test_creatives
-      WHERE product_id = ? AND status != 'rejected'
+      WHERE product_id = ? AND status IN ('approved', 'testing', 'winner')
     `);
     for (const pid of targetPids) {
-      let crs = getCrsStmt.all(pid).sort(compareCreativeCodeAsc);
-      if (onlyApproved) {
-        crs = crs.filter((c) => isConfirmedTestCreativeStatus(c.status));
-      }
+      const crs = getCrsStmt.all(pid).filter((c) => isConfirmedTestCreativeStatus(c.status)).sort(compareCreativeCodeAsc);
       if (!crs.length) {
         skippedNoCreativePids.push(pid);
         continue;
@@ -1223,10 +1385,7 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
 
   const finalPids = [...chosenCreativesByPid.keys()];
   if (!finalPids.length) {
-    const msg = onlyApproved
-      ? '该商品在「商品测试」尚无「已确认」状态的素材，请先在创意库确认可用素材后再送入广告流转'
-      : `所选商品 (${skippedNoCreativePids.map((id) => '#' + id).join(', ') || '无'}) 在「商品测试」尚未生成任何测试素材，请先前往「商品测试」生成并确认素材`;
-    const err = new Error(msg);
+    const err = new Error('所选商品在「商品测试」尚无「可用」状态的候选素材，请先在商品测试确认可用素材后再送入广告流转');
     err.status = 400;
     throw err;
   }
@@ -1261,7 +1420,7 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
     throw err;
   }
 
-  // Look up associated test set & test item metadata for provenance and budget reference
+  // Look up associated test set & test item metadata for provenance and historical parameter inheritance
   const findItemStmt = d.prepare(`
     SELECT i.*, s.code AS set_code, s.name AS set_name
     FROM product_test_items i
@@ -1305,14 +1464,21 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
       const confirmedIdSet = new Set([...prevConfirmed, ...incomingIds].filter((id) => crIds.includes(id)));
       const confirmedCreativeIds = crIds.filter((id) => confirmedIdSet.has(id));
       const finalConfirmedIds = confirmedCreativeIds.length ? confirmedCreativeIds : crIds.slice();
-      const autoConfirm = Boolean(payload.autoConfirmCreatives);
-      // When new creatives arrive, require operator confirmation in Step 1.1 unless autoConfirmCreatives is requested
-      const creativesConfirmedFlag = autoConfirm ? 1 : 0;
+      // Incoming creatives are already confirmed usable in Product Test; default to retained ("本次留用") in Ad Flow
+      const creativesConfirmedFlag = finalConfirmedIds.length > 0 ? 1 : 0;
 
       const itemRow = findItemStmt.get(pid, setId || '');
       const smart = itemRow ? safeJsonParse(itemRow.smart_defaults_json, {}) : {};
-      const sugDaily = Math.round(Number(itemRow && itemRow.daily_budget) || Number(smart.dailyBudget) || 0);
-      const sugTotal = Math.round(Number(itemRow && itemRow.test_budget) || Number(smart.testBudget) || 0);
+      const sugDaily = Math.round(Number(itemRow && itemRow.daily_budget) || Number(smart.dailyBudget) || (existing && Number(existing.suggested_daily_budget)) || 0);
+      const sugTotal = Math.round(Number(itemRow && itemRow.test_budget) || Number(smart.testBudget) || (existing && Number(existing.suggested_total_budget)) || 0);
+      const bidStrategy = (existing && existing.bid_strategy) || (itemRow && itemRow.bid_strategy) || '';
+      const bidAmount = (existing && existing.bid_amount != null) ? Number(existing.bid_amount) : null;
+      const targetAudience = (existing && existing.target_audience) || (itemRow && itemRow.target_audience) || '';
+      const targetCpa = (existing && existing.target_cpa != null) ? Number(existing.target_cpa) : (itemRow && itemRow.target_cpa != null ? Number(itemRow.target_cpa) : null);
+      const targetRoas = (existing && existing.target_roas != null) ? Number(existing.target_roas) : (itemRow && itemRow.target_roas != null ? Number(itemRow.target_roas) : null);
+      const targetCtr = (existing && existing.target_ctr != null) ? Number(existing.target_ctr) : (itemRow && itemRow.target_ctr != null ? Number(itemRow.target_ctr) : null);
+      const stopLossSpend = (existing && existing.stop_loss_spend != null) ? Number(existing.stop_loss_spend) : (itemRow && itemRow.stop_loss_spend != null ? Number(itemRow.stop_loss_spend) : null);
+      const scaleRule = (existing && existing.scale_rule) || (itemRow && itemRow.scale_rule) || '';
 
       const titleZhTw = (existing && existing.title_zh_tw && !adCompositor.hasSimplifiedChars(existing.title_zh_tw))
         ? existing.title_zh_tw
@@ -1337,7 +1503,7 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
       const recFormat = recommendFormatFromCreatives(normCreatives);
       const nextFormat = (existing && existing.delivery_format && DELIVERY_FORMATS[existing.delivery_format])
         ? existing.delivery_format
-        : (payload.autoSelectFormat === true && evalRes.passed ? recFormat : '');
+        : (payload.autoSelectFormat === true ? recFormat : '');
 
       const sourceSetId = (itemRow && itemRow.set_id) || (existing && existing.source_set_id) || '';
       const sourceSetCode = (itemRow && itemRow.set_code) || (existing && existing.source_set_code) || '';
@@ -1353,6 +1519,8 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
             source_test_item_id = ?, source_creative_ids_json = ?, confirmed_creative_ids_json = ?,
             creatives_confirmed = ?, extracted_creatives_json = ?,
             suggested_daily_budget = ?, suggested_total_budget = ?,
+            bid_strategy = ?, bid_amount = ?, target_audience = ?,
+            target_cpa = ?, target_roas = ?, target_ctr = ?, stop_loss_spend = ?, scale_rule = ?,
             readiness_passed = ?, readiness_checks_json = ?, updated_at = ?
           WHERE product_id = ?
         `).run(
@@ -1362,6 +1530,8 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
           sourceItemId, JSON.stringify(crIds), JSON.stringify(finalConfirmedIds),
           creativesConfirmedFlag, JSON.stringify(normCreatives),
           sugDaily, sugTotal,
+          bidStrategy, bidAmount, targetAudience,
+          targetCpa, targetRoas, targetCtr, stopLossSpend, scaleRule,
           evalRes.passed ? 1 : 0, JSON.stringify(evalRes.checks), ts, pid
         );
       } else {
@@ -1373,8 +1543,10 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
             source_test_item_id, source_creative_ids_json, confirmed_creative_ids_json,
             creatives_confirmed, extracted_creatives_json,
             suggested_daily_budget, suggested_total_budget,
+            bid_strategy, bid_amount, target_audience,
+            target_cpa, target_roas, target_ctr, stop_loss_spend, scale_rule, perf_tier,
             readiness_passed, readiness_checks_json, latest_package_id, note, enrolled_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, '', '', ?, ?, ?)
         `).run(
           pid, titleZhTw, m.sellPrice, m.listPrice, m.estCost, m.totalStock,
           originImageUrl, JSON.stringify(m.extraImages), JSON.stringify(sellingPoints), landingPageUrl,
@@ -1382,6 +1554,8 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
           sourceItemId, JSON.stringify(crIds), JSON.stringify(finalConfirmedIds),
           creativesConfirmedFlag, JSON.stringify(normCreatives),
           sugDaily, sugTotal,
+          bidStrategy, bidAmount, targetAudience,
+          targetCpa, targetRoas, targetCtr, stopLossSpend, scaleRule,
           evalRes.passed ? 1 : 0, JSON.stringify(evalRes.checks),
           actor || 'admin', ts, ts
         );
@@ -1410,12 +1584,12 @@ async function extractCreativesIntoAdFlow(d, dbMod, woniugouMod, payload = {}, a
   }
 
   const skipMsg = skippedNoCreativePids.length
-    ? `跳过 ${skippedNoCreativePids.length} 款尚无已确认测试素材的商品 (${skippedNoCreativePids.map((id) => '#' + id).join(', ')})`
+    ? `跳过 ${skippedNoCreativePids.length} 款尚无「可用」候选素材的商品 (${skippedNoCreativePids.map((id) => '#' + id).join(', ')})`
     : '';
   const combinedNotice = [skipMsg, wnSyncNotice].filter(Boolean).join('；');
 
   dbMod.addSyncLog(
-    '从商品测试送入已确认素材',
+    '从商品测试送入可用候选素材',
     'product_test',
     `${enrolledIds.length} 款商品 · ${extractedCreativeCount} 条素材`,
     extractedCreativeCount,
@@ -1442,7 +1616,7 @@ async function syncProductCreativesFromTests(d, dbMod, woniugouMod, productId, p
   return extractCreativesIntoAdFlow(d, dbMod, woniugouMod, {
     productIds: [pid],
     creativeIds: Array.isArray(payload.creativeIds) ? payload.creativeIds : undefined,
-    onlyApproved: payload.onlyApproved !== undefined ? Boolean(payload.onlyApproved) : true,
+    onlyApproved: true,
     replaceCreatives: Boolean(payload.replaceCreatives),
     autoSelectFormat: false,
     syncFromWoniugou: false
@@ -1465,12 +1639,12 @@ function updateFlowProductArchive(d, dbMod, productId, payload = {}) {
   if (!confirmedCreativeIds.length && sourceCreativeIds.length) {
     confirmedCreativeIds = sourceCreativeIds.slice();
   }
-  let creativesConfirmed = Boolean(row.creatives_confirmed);
+  let creativesConfirmed = row.creatives_confirmed !== undefined ? Boolean(row.creatives_confirmed) : confirmedCreativeIds.length > 0;
 
   if (payload.removeCreativeId) {
     const rmId = String(payload.removeCreativeId).trim();
     if (extractedCreatives.length <= 1 && extractedCreatives.some((c) => String(c.id) === rmId)) {
-      const err = new Error('至少需保留 1 条测试素材；如需整款移除请点击移除产品');
+      const err = new Error('至少需保留 1 条候选素材；如需整款移除请点击移除产品');
       err.status = 400;
       throw err;
     }
@@ -1479,19 +1653,26 @@ function updateFlowProductArchive(d, dbMod, productId, payload = {}) {
     confirmedCreativeIds = confirmedCreativeIds.filter((id) => id !== rmId);
     if (!confirmedCreativeIds.length && sourceCreativeIds.length) {
       confirmedCreativeIds = [sourceCreativeIds[0]];
-      creativesConfirmed = false;
     }
+    creativesConfirmed = confirmedCreativeIds.length > 0;
   }
 
   if (Array.isArray(payload.confirmedCreativeIds)) {
     const validSet = new Set(extractedCreatives.map((c) => String(c.id)));
-    confirmedCreativeIds = payload.confirmedCreativeIds.map((x) => String(x || '').trim()).filter((id) => validSet.has(id));
+    const nextIds = payload.confirmedCreativeIds.map((x) => String(x || '').trim()).filter((id) => validSet.has(id));
+    if (!nextIds.length && extractedCreatives.length > 0) {
+      const err = new Error('本次留用至少需保留 1 条素材');
+      err.status = 400;
+      throw err;
+    }
+    confirmedCreativeIds = nextIds;
+    creativesConfirmed = confirmedCreativeIds.length > 0;
   }
 
   if (payload.creativesConfirmed !== undefined) {
     creativesConfirmed = Boolean(payload.creativesConfirmed);
     if (creativesConfirmed && !confirmedCreativeIds.length) {
-      const err = new Error('请至少勾选保留 1 条可用素材后再确认');
+      const err = new Error('本次留用至少需保留 1 条素材');
       err.status = 400;
       throw err;
     }
@@ -1517,6 +1698,15 @@ function updateFlowProductArchive(d, dbMod, productId, payload = {}) {
     ? payload.brandLogoKey
     : (row.brand_logo_key || 'default');
   const note = payload.note !== undefined ? String(payload.note || '').trim().slice(0, 400) : row.note;
+  const bidStrategy = payload.bidStrategy !== undefined
+    ? (BID_STRATEGY_LABELS[payload.bidStrategy] ? payload.bidStrategy : '')
+    : (row.bid_strategy || '');
+  const bidAmount = payload.bidAmount !== undefined
+    ? (payload.bidAmount === '' || payload.bidAmount === null ? null : (Number.isFinite(Number(payload.bidAmount)) && Number(payload.bidAmount) > 0 ? Number(payload.bidAmount) : null))
+    : (row.bid_amount != null ? Number(row.bid_amount) : null);
+  const targetAudience = payload.targetAudience !== undefined
+    ? String(payload.targetAudience || '').trim().slice(0, 300)
+    : (row.target_audience || '');
 
   const sellPrice = m ? m.sellPrice : (Number(row.sell_price) || 0);
   const listPrice = m ? m.listPrice : (Number(row.list_price) || sellPrice);
@@ -1534,25 +1724,16 @@ function updateFlowProductArchive(d, dbMod, productId, payload = {}) {
   }, m);
 
   let nextFormat = row.delivery_format || '';
-  if (payload.creativesConfirmed === false && payload.deliveryFormat === undefined) {
-    // Re-opening step 1 resets step 2 format lock if user wants to re-decide
-    nextFormat = row.delivery_format || '';
-  }
   if (payload.deliveryFormat !== undefined) {
     if (payload.deliveryFormat === '') {
       nextFormat = '';
     } else if (DELIVERY_FORMATS[payload.deliveryFormat]) {
       if (!confirmedCreativeIds.length) {
-        const err = new Error('请先在第一步勾选并确认至少 1 条留用素材');
+        const err = new Error('本次留用至少需保留 1 条素材，再选定投放形式');
         err.status = 400;
         throw err;
       }
-      if (!evalRes.passed) {
-        const missing = evalRes.checks.filter((c) => !c.passed).map((c) => c.label).join('、');
-        const err = new Error(`7 项产品建档尚未齐全（未通过项：${missing}），请先补全建档再选投放形式`);
-        err.status = 400;
-        throw err;
-      }
+      // Note: 7-field product archive is checked right before generating the package (generateAndAssemblePackage), NOT blocking format selection!
       creativesConfirmed = true;
       nextFormat = payload.deliveryFormat;
     }
@@ -1564,13 +1745,15 @@ function updateFlowProductArchive(d, dbMod, productId, payload = {}) {
       title_zh_tw = ?, sell_price = ?, list_price = ?, est_cost_twd = ?, total_stock = ?,
       origin_image_url = ?, selling_points_json = ?, landing_page_url = ?, brand_logo_key = ?,
       source_creative_ids_json = ?, confirmed_creative_ids_json = ?, creatives_confirmed = ?, extracted_creatives_json = ?,
-      delivery_format = ?, readiness_passed = ?, readiness_checks_json = ?, note = ?, updated_at = ?
+      delivery_format = ?, bid_strategy = ?, bid_amount = ?, target_audience = ?,
+      readiness_passed = ?, readiness_checks_json = ?, note = ?, updated_at = ?
     WHERE product_id = ?
   `).run(
     titleZhTw, sellPrice, listPrice, estCost, totalStock,
     originImageUrl, JSON.stringify(sellingPoints), landingPageUrl, brandLogoKey,
     JSON.stringify(sourceCreativeIds), JSON.stringify(confirmedCreativeIds), creativesConfirmed ? 1 : 0, JSON.stringify(extractedCreatives),
-    nextFormat, evalRes.passed ? 1 : 0, JSON.stringify(evalRes.checks), note, ts, pid
+    nextFormat, bidStrategy, bidAmount, targetAudience,
+    evalRes.passed ? 1 : 0, JSON.stringify(evalRes.checks), note, ts, pid
   );
 
   d.prepare(`
@@ -2507,22 +2690,47 @@ async function runRulePrecheck(d, dbMod, woniugouMod, packageId, opts = {}) {
 
   const passed = issues.length === 0;
   const ts = nowIso();
-  const nextStage = pkg.status === 'pending_review'
-    ? (passed ? 'sampling_pending' : 'precheck_failed')
-    : pkg.pipeline_stage;
+  const autoUnlockInFullMode = Boolean(passed && pkg.status === 'pending_review' && settings.samplingMode === 'full_100');
 
-  d.prepare(`
-    UPDATE ad_packages SET
-      precheck_passed = ?, precheck_issues_json = ?, precheck_checked_at = ?,
-      pipeline_stage = ?, updated_at = ?
-    WHERE id = ?
-  `).run(passed ? 1 : 0, JSON.stringify(issues), ts, nextStage, ts, pkg.id);
+  if (autoUnlockInFullMode) {
+    d.prepare(`
+      UPDATE ad_packages SET
+        status = 'ready',
+        precheck_passed = 1,
+        precheck_issues_json = '[]',
+        precheck_checked_at = ?,
+        pipeline_stage = 'unlocked',
+        sampling_status = 'full_auto_pass',
+        sampled_by = 'system_auto',
+        sampled_at = ?,
+        bot_substage = 'unclaimed',
+        bot_substage_note = '规则预检通过（全检自动放行），待 Grok Bot 领取',
+        updated_at = ?
+      WHERE id = ?
+    `).run(ts, ts, ts, pkg.id);
+  } else {
+    const nextStage = pkg.status === 'pending_review'
+      ? (passed ? 'sampling_pending' : 'precheck_failed')
+      : pkg.pipeline_stage;
+    const nextSamplingStatus = pkg.status === 'pending_review' && passed
+      ? 'pending'
+      : pkg.sampling_status;
+
+    d.prepare(`
+      UPDATE ad_packages SET
+        precheck_passed = ?, precheck_issues_json = ?, precheck_checked_at = ?,
+        pipeline_stage = ?, sampling_status = ?, updated_at = ?
+      WHERE id = ?
+    `).run(passed ? 1 : 0, JSON.stringify(issues), ts, nextStage, nextSamplingStatus, ts, pkg.id);
+  }
 
   return {
     ok: true,
     packageId: pkg.id,
     packageCode: pkg.package_code,
     passed,
+    autoUnlocked: autoUnlockInFullMode,
+    nextStatus: autoUnlockInFullMode ? 'ready' : pkg.status,
     checkedAt: ts,
     issues
   };
@@ -2552,7 +2760,7 @@ function updatePackageCopyAndRerunPrecheck(d, dbMod, woniugouMod, packageId, pay
   d.prepare(`
     UPDATE ad_packages SET
       copy_groups_json = ?, price_snapshot = ?, manifest_json = ?,
-      status = 'pending_review', updated_at = ?
+      status = 'pending_review', sampling_status = 'pending', updated_at = ?
     WHERE id = ?
   `).run(JSON.stringify(copyGroups), nextPrice, JSON.stringify(manifest), nowIso(), pkg.id);
 
@@ -2580,7 +2788,10 @@ function createSamplingBatch(d, payload = {}, actor = '') {
   }
 
   if (!candidates.length) {
-    const err = new Error('当前没有「规则预检已通过且待抽检」的广告包');
+    const msg = mode === 'full_100'
+      ? '当前为全检直通模式，规则预检通过且无问题的成品包已自动进入「可投放」，暂无待抽检包'
+      : '当前没有「规则预检已通过且待抽检」的广告包';
+    const err = new Error(msg);
     err.status = 400;
     throw err;
   }
@@ -2607,8 +2818,8 @@ function createSamplingBatch(d, payload = {}, actor = '') {
     d.prepare(`
       INSERT INTO ad_sampling_batches (
         id, batch_code, sampling_mode, sampling_rate, package_ids_json, sampled_package_ids_json,
-        total_count, sampled_count, status, created_by, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+        rejected_package_ids_json, total_count, sampled_count, status, created_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, 'pending', ?, ?)
     `).run(
       batchId,
       batchCode,
@@ -2653,43 +2864,148 @@ function reviewSamplingBatch(d, dbMod, batchId, payload = {}, actor = '') {
     err.status = 400;
     throw err;
   }
-  const decision = payload.decision === 'reject' ? 'rejected' : 'approved';
+  const rawDecision = String(payload.decision || 'approve').trim();
   const note = String(payload.note || '').trim().slice(0, 400);
-  const pkgIds = safeJsonParse(batch.package_ids_json, []);
-  const sampledSet = new Set(safeJsonParse(batch.sampled_package_ids_json, []));
+  const pkgIds = safeJsonParse(batch.package_ids_json, []).map(String);
+  const sampledIds = safeJsonParse(batch.sampled_package_ids_json, []).map(String);
+  const sampledSet = new Set(sampledIds);
+  const prevRejected = safeJsonParse(batch.rejected_package_ids_json, []).map(String);
+
+  // Resolve rejectedPackageIds (supporting either package ID or packageCode)
+  const rawRejList = Array.isArray(payload.rejectedPackageIds)
+    ? payload.rejectedPackageIds.map((x) => String(x || '').trim()).filter(Boolean)
+    : (payload.packageId ? [String(payload.packageId).trim()] : []);
+  const batchPkgRows = pkgIds.length
+    ? d.prepare(`SELECT id, package_code, status, precheck_passed FROM ad_packages WHERE id IN (${pkgIds.map(() => '?').join(',')})`).all(...pkgIds)
+    : [];
+  const pkgIdByCode = new Map(batchPkgRows.map((r) => [String(r.package_code), String(r.id)]));
+  const pkgIdSet = new Set(pkgIds);
+  const targetRejectIds = [...new Set(
+    rawRejList
+      .map((k) => (pkgIdSet.has(k) ? k : (pkgIdByCode.get(k) || '')))
+      .filter((id) => id && pkgIdSet.has(id))
+  )];
+  const rejectSet = new Set(targetRejectIds);
   const ts = nowIso();
 
   let unlockedCount = 0;
+  let rejectedCount = 0;
+  let finalBatchStatus = 'approved';
+
+  const rejectOneStmt = d.prepare(`
+    UPDATE ad_packages SET
+      sampling_status = 'rejected',
+      pipeline_stage = 'sampling_rejected',
+      batch_id = '',
+      sampled_by = ?,
+      sampled_at = ?,
+      updated_at = ?
+    WHERE id = ? AND status = 'pending_review'
+  `);
+  const unlockOneStmt = d.prepare(`
+    UPDATE ad_packages SET
+      status = 'ready',
+      pipeline_stage = 'unlocked',
+      bot_substage = 'unclaimed',
+      bot_substage_note = '待 Grok Bot 领取',
+      sampling_status = ?,
+      sampled_by = ?,
+      sampled_at = ?,
+      updated_at = ?
+    WHERE id = ?
+  `);
+
   d.exec('BEGIN');
   try {
-    d.prepare(`
-      UPDATE ad_sampling_batches SET status = ?, reviewer = ?, review_note = ?, reviewed_at = ? WHERE id = ?
-    `).run(decision, actor || 'admin', note, ts, batch.id);
-
-    if (decision === 'approved') {
-      // Unlock all precheck-passed packages in the batch to 'ready' (可投放)
+    if (rawDecision === 'reject_selected' || (rawDecision === 'reject' && targetRejectIds.length > 0)) {
+      if (!targetRejectIds.length) {
+        const err = new Error('请先勾选至少 1 个需要驳回的不合格包');
+        err.status = 400;
+        throw err;
+      }
+      for (const pid of targetRejectIds) {
+        const res = rejectOneStmt.run(actor || 'admin', ts, ts, pid);
+        if (res && res.changes > 0) rejectedCount++;
+      }
+      const remainingIds = pkgIds.filter((id) => !rejectSet.has(id));
+      const remainingSampled = sampledIds.filter((id) => !rejectSet.has(id));
+      const mergedRejected = [...new Set([...prevRejected, ...targetRejectIds])];
+      if (remainingIds.length > 0) {
+        // Keep batch open for the remaining healthy packages
+        finalBatchStatus = 'pending';
+        d.prepare(`
+          UPDATE ad_sampling_batches SET
+            package_ids_json = ?,
+            sampled_package_ids_json = ?,
+            rejected_package_ids_json = ?,
+            total_count = ?,
+            sampled_count = ?,
+            review_note = ?
+          WHERE id = ?
+        `).run(
+          JSON.stringify(remainingIds),
+          JSON.stringify(remainingSampled.length ? remainingSampled : [remainingIds[0]]),
+          JSON.stringify(mergedRejected),
+          remainingIds.length,
+          remainingSampled.length || 1,
+          note || batch.review_note || '',
+          batch.id
+        );
+      } else {
+        finalBatchStatus = 'rejected';
+        d.prepare(`
+          UPDATE ad_sampling_batches SET
+            status = 'rejected',
+            rejected_package_ids_json = ?,
+            reviewer = ?,
+            review_note = ?,
+            reviewed_at = ?
+          WHERE id = ?
+        `).run(JSON.stringify(mergedRejected), actor || 'admin', note, ts, batch.id);
+      }
+    } else if (rawDecision === 'reject') {
+      // Legacy full-batch rejection when no individual package IDs are specified
       for (const pid of pkgIds) {
+        const res = rejectOneStmt.run(actor || 'admin', ts, ts, pid);
+        if (res && res.changes > 0) rejectedCount++;
+      }
+      finalBatchStatus = 'rejected';
+      d.prepare(`
+        UPDATE ad_sampling_batches SET
+          status = 'rejected',
+          rejected_package_ids_json = ?,
+          reviewer = ?,
+          review_note = ?,
+          reviewed_at = ?
+        WHERE id = ?
+      `).run(JSON.stringify([...new Set([...prevRejected, ...pkgIds])]), actor || 'admin', note, ts, batch.id);
+    } else {
+      // Approve healthy packages while optionally rejecting specific defective packages in the same pass
+      for (const pid of targetRejectIds) {
+        const res = rejectOneStmt.run(actor || 'admin', ts, ts, pid);
+        if (res && res.changes > 0) rejectedCount++;
+      }
+      for (const pid of pkgIds) {
+        if (rejectSet.has(pid)) continue;
         const pkg = d.prepare('SELECT id, status, precheck_passed FROM ad_packages WHERE id = ?').get(pid);
         if (!pkg || pkg.status !== 'pending_review' || Number(pkg.precheck_passed) !== 1) continue;
         const sStatus = sampledSet.has(pid) ? 'sampled_pass' : 'batch_auto_pass';
-        d.prepare(`
-          UPDATE ad_packages SET
-            status = 'ready', pipeline_stage = 'unlocked',
-            bot_substage = 'unclaimed', bot_substage_note = '待 Grok Bot 领取',
-            sampling_status = ?, sampled_by = ?, sampled_at = ?, updated_at = ?
-          WHERE id = ?
-        `).run(sStatus, actor || 'admin', ts, ts, pid);
+        unlockOneStmt.run(sStatus, actor || 'admin', ts, ts, pid);
         unlockedCount++;
       }
-    } else {
-      for (const pid of pkgIds) {
-        d.prepare(`
-          UPDATE ad_packages SET
-            sampling_status = 'rejected', pipeline_stage = 'precheck_failed',
-            sampled_by = ?, sampled_at = ?, updated_at = ?
-          WHERE id = ? AND status = 'pending_review'
-        `).run(actor || 'admin', ts, ts, pid);
-      }
+      const mergedRejected = [...new Set([...prevRejected, ...targetRejectIds])];
+      finalBatchStatus = unlockedCount > 0 && mergedRejected.length > 0
+        ? 'partial'
+        : (unlockedCount === 0 && mergedRejected.length > 0 ? 'rejected' : 'approved');
+      d.prepare(`
+        UPDATE ad_sampling_batches SET
+          status = ?,
+          rejected_package_ids_json = ?,
+          reviewer = ?,
+          review_note = ?,
+          reviewed_at = ?
+        WHERE id = ?
+      `).run(finalBatchStatus, JSON.stringify(mergedRejected), actor || 'admin', note, ts, batch.id);
     }
     d.exec('COMMIT');
   } catch (err) {
@@ -2697,21 +3013,35 @@ function reviewSamplingBatch(d, dbMod, batchId, payload = {}, actor = '') {
     throw err;
   }
 
+  const logAction = finalBatchStatus === 'pending'
+    ? '抽检单包驳回（其余保留）'
+    : (unlockedCount > 0 && rejectedCount > 0
+      ? '批次抽检部分放行（驳回不合格包）'
+      : (unlockedCount > 0 ? '批次抽检通过→解锁可投放' : '批次抽检驳回'));
+  const logDetail = [
+    `抽检人：${actor || 'admin'}`,
+    unlockedCount > 0 ? `放行 ${unlockedCount} 个合格包进入「可投放」` : '',
+    rejectedCount > 0 ? `驳回 ${rejectedCount} 个不合格包` : '',
+    note ? `备注：${note}` : ''
+  ].filter(Boolean).join(' · ');
+
   dbMod.addSyncLog(
-    decision === 'approved' ? '批次抽检通过→解锁可投放' : '批次抽检驳回',
+    logAction,
     batch.sampling_mode,
     batch.batch_code,
     unlockedCount,
-    decision === 'approved' ? 'ok' : 'warn',
-    `抽检人：${actor || 'admin'} · 抽样 ${batch.sampled_count}/${batch.total_count} 包 · ${decision === 'approved' ? `已解锁 ${unlockedCount} 个包进入「可投放」` : `整批驳回：${note || '质量不达标'}`}`
+    rejectedCount > 0 ? 'warn' : 'ok',
+    logDetail
   );
 
   return {
     ok: true,
     batchId: batch.id,
     batchCode: batch.batch_code,
-    decision,
-    unlockedCount
+    decision: finalBatchStatus,
+    unlockedCount,
+    rejectedCount,
+    rejectedPackageIds: targetRejectIds
   };
 }
 
@@ -2932,7 +3262,7 @@ function reportMetaAdCreatedByGrok(d, dbMod, packageIdOrCode, payload = {}) {
     throw err;
   }
 
-  // IRON RED LINE: Grok Bot MUST create ads in PAUSED state; never auto-start spending without Jason's approval!
+  // IRON RED LINE: Grok Bot MUST create ads in PAUSED state; never auto-start spending without approval!
   if (effectiveStatus !== 'PAUSED') {
     createSystemAlert(d, {
       alertType: 'NON_PAUSED_AD',
@@ -2941,10 +3271,10 @@ function reportMetaAdCreatedByGrok(d, dbMod, packageIdOrCode, payload = {}) {
       packageId: pkg.id,
       packageCode: pkg.package_code,
       title: `严重风控拦截：Grok Bot 尝试以非暂停状态 (${effectiveStatus}) 回填 Meta 广告`,
-      detail: `Campaign: ${metaCampaignId} · Ads: ${metaAdIds.join(', ')}。启用与预算必须由 Jason 拍板，已拒绝自动流转并报警！`,
+      detail: `Campaign: ${metaCampaignId} · Ads: ${metaAdIds.join(', ')}。启用与预算必须在后台拍板确认，已拒绝自动流转并报警！`,
       source: 'grok_bot'
     });
-    const err = new Error('SECURITY_VIOLATION: 广告初始状态必须为 PAUSED（暂停），严禁未经 Jason 拍板直接开启投放');
+    const err = new Error('SECURITY_VIOLATION: 广告初始状态必须为 PAUSED（暂停），严禁未经拍板确认直接开启投放');
     err.status = 400;
     err.errCode = 'NON_PAUSED_VIOLATION';
     throw err;
@@ -2956,7 +3286,7 @@ function reportMetaAdCreatedByGrok(d, dbMod, packageIdOrCode, payload = {}) {
       status = 'ad_created',
       pipeline_stage = 'awaiting_boss',
       bot_substage = 'completed',
-      bot_substage_note = '已回填 Meta 暂停广告 ID，等待拍板预算',
+      bot_substage_note = '已回填 Meta 暂停广告 ID，等待拍板确认预算/出价/受众',
       meta_campaign_id = ?,
       meta_adset_id = ?,
       meta_ad_ids_json = ?,
@@ -2974,7 +3304,7 @@ function reportMetaAdCreatedByGrok(d, dbMod, packageIdOrCode, payload = {}) {
       `${pkg.package_code} (#${pkg.product_id})`,
       metaAdIds.length,
       'ok',
-      `Campaign ${metaCampaignId} · AdSet ${metaAdsetId || '-'} · 初始状态 PAUSED · 等待 Jason 拍板预算启用`
+      `Campaign ${metaCampaignId} · AdSet ${metaAdsetId || '-'} · 初始状态 PAUSED · 等待后台拍板确认并启用`
     );
   }
 
@@ -2992,7 +3322,7 @@ function reportMetaAdCreatedByGrok(d, dbMod, packageIdOrCode, payload = {}) {
 }
 
 /* ============================================================================
-   STEP 6: Jason's Backend Approval Console (后台专属拍板台) & Bot Command Queue
+   STEP 6: Backend Approval Console (后台拍板台：预算 / 出价 / 受众) & Bot Command Queue
    ============================================================================ */
 
 function bossApproveAndEnqueueActivation(d, dbMod, packageId, payload = {}, actor = '') {
@@ -3021,7 +3351,7 @@ function bossApproveAndEnqueueActivation(d, dbMod, packageId, payload = {}, acto
     throw err;
   }
 
-  // Real-time stock safeguard before Jason starts burning ad budget
+  // Real-time stock safeguard before starting ad spend
   const liveProd = dbMod.getProductById(Number(pkg.product_id));
   const liveMetrics = liveProd ? resolveProductMetrics(liveProd) : null;
   if (liveMetrics && (liveMetrics.isOffShelf || liveMetrics.totalStock <= 0)) {
@@ -3030,7 +3360,23 @@ function bossApproveAndEnqueueActivation(d, dbMod, packageId, payload = {}, acto
     throw err;
   }
 
-  const approver = String(payload.approverName || actor || 'Jason').trim();
+  const flowRow = d.prepare('SELECT bid_strategy, bid_amount, target_audience FROM ad_flow_products WHERE product_id = ?').get(Number(pkg.product_id));
+  const rawBidStrategy = payload.bidStrategy !== undefined
+    ? String(payload.bidStrategy || '').trim()
+    : (pkg.approved_bid_strategy || (flowRow && flowRow.bid_strategy) || 'lowest_cost');
+  const bidStrategy = BID_STRATEGY_LABELS[rawBidStrategy] ? rawBidStrategy : '';
+  const bidAmount = payload.bidAmount !== undefined
+    ? (payload.bidAmount === '' || payload.bidAmount === null
+      ? null
+      : (Number.isFinite(Number(payload.bidAmount)) && Number(payload.bidAmount) > 0 ? Number(payload.bidAmount) : null))
+    : (pkg.approved_bid_amount != null
+      ? Number(pkg.approved_bid_amount)
+      : (flowRow && flowRow.bid_amount != null ? Number(flowRow.bid_amount) : null));
+  const targetAudience = payload.targetAudience !== undefined
+    ? String(payload.targetAudience || '').trim().slice(0, 300)
+    : (pkg.approved_target_audience || (flowRow && flowRow.target_audience) || '');
+
+  const approver = String(payload.approverName || actor || '管理员').trim();
   const bossNote = String(payload.note || '').trim().slice(0, 300);
   const currency = ['TWD', 'USD'].includes(payload.currency) ? payload.currency : (pkg.currency || 'TWD');
   const cmdId = genId('cmd');
@@ -3046,9 +3392,10 @@ function bossApproveAndEnqueueActivation(d, dbMod, packageId, payload = {}, acto
       INSERT INTO ad_approval_commands (
         id, package_id, package_code, product_id, command_type,
         daily_budget, total_budget, currency,
+        bid_strategy, bid_amount, target_audience,
         meta_campaign_id, meta_adset_id, meta_ad_ids_json,
         status, issued_by, note, ack_detail, created_at, acked_at
-      ) VALUES (?, ?, ?, ?, 'ACTIVATE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, 'ACTIVATE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       cmdId,
       pkg.id,
@@ -3057,6 +3404,9 @@ function bossApproveAndEnqueueActivation(d, dbMod, packageId, payload = {}, acto
       dailyBudget,
       totalBudget,
       currency,
+      bidStrategy,
+      bidAmount,
+      targetAudience,
       pkg.meta_campaign_id,
       pkg.meta_adset_id,
       pkg.meta_ad_ids_json,
@@ -3074,6 +3424,9 @@ function bossApproveAndEnqueueActivation(d, dbMod, packageId, payload = {}, acto
         pipeline_stage = ?,
         approved_daily_budget = ?,
         approved_total_budget = ?,
+        approved_bid_strategy = ?,
+        approved_bid_amount = ?,
+        approved_target_audience = ?,
         currency = ?,
         approved_by = ?,
         approved_at = ?,
@@ -3086,6 +3439,9 @@ function bossApproveAndEnqueueActivation(d, dbMod, packageId, payload = {}, acto
       autoConfirmSync ? 'live' : 'cmd_activate_queued',
       dailyBudget,
       totalBudget,
+      bidStrategy,
+      bidAmount,
+      targetAudience,
       currency,
       approver,
       ts,
@@ -3094,19 +3450,36 @@ function bossApproveAndEnqueueActivation(d, dbMod, packageId, payload = {}, acto
       ts,
       pkg.id
     );
+
+    if (flowRow) {
+      d.prepare(`
+        UPDATE ad_flow_products SET
+          bid_strategy = ?, bid_amount = ?, target_audience = ?, updated_at = ?
+        WHERE product_id = ?
+      `).run(bidStrategy, bidAmount, targetAudience, ts, Number(pkg.product_id));
+    }
     d.exec('COMMIT');
   } catch (err) {
     try { d.exec('ROLLBACK'); } catch (e) {}
     throw err;
   }
 
+  const bidSummary = bidStrategy
+    ? `${BID_STRATEGY_LABELS[bidStrategy]}${bidAmount != null ? ` (${bidAmount})` : ''}`
+    : '';
   dbMod.addSyncLog(
-    'Jason 拍板预算与启用',
+    '拍板预算与启用',
     'boss',
     `${pkg.package_code} (#${pkg.product_id})`,
     Math.round(dailyBudget),
     'ok',
-    `拍板人：${approver} · 日预算 ${currency} ${dailyBudget}${totalBudget ? ` / 总预算 ${totalBudget}` : ''} · ${autoConfirmSync ? '已切为投放中' : '已推入 Grok Bot 激活队列'}`
+    [
+      `拍板人：${approver}`,
+      `日预算 ${currency} ${dailyBudget}${totalBudget ? ` / 总预算 ${totalBudget}` : ''}`,
+      bidSummary ? `出价：${bidSummary}` : '',
+      targetAudience ? `受众：${targetAudience}` : '',
+      autoConfirmSync ? '已切为投放中' : '已推入 Grok Bot 激活队列'
+    ].filter(Boolean).join(' · ')
   );
 
   return {
@@ -3114,6 +3487,9 @@ function bossApproveAndEnqueueActivation(d, dbMod, packageId, payload = {}, acto
     commandId: cmdId,
     packageId: pkg.id,
     packageCode: pkg.package_code,
+    bidStrategy,
+    bidAmount,
+    targetAudience,
     status: autoConfirmSync ? 'delivering' : 'ad_created',
     pipelineStage: autoConfirmSync ? 'live' : 'cmd_activate_queued'
   };
@@ -3151,7 +3527,7 @@ function pauseOrVoidPackage(d, dbMod, packageId, payload = {}, actor = '') {
         pkg.meta_campaign_id,
         pkg.meta_adset_id,
         pkg.meta_ad_ids_json,
-        actor || 'Jason',
+        actor || '管理员',
         reason,
         ts
       );
@@ -3173,7 +3549,7 @@ function pauseOrVoidPackage(d, dbMod, packageId, payload = {}, actor = '') {
   }
 
   if (dbMod && typeof dbMod.addSyncLog === 'function') {
-    dbMod.addSyncLog('暂停/作废广告包', 'boss', `${pkg.package_code} (#${pkg.product_id})`, 1, 'warn', `操作人：${actor || 'admin'} · 原因：${reason}`);
+    dbMod.addSyncLog('暂停/作废广告包', 'boss', `${pkg.package_code} (#${pkg.product_id})`, 1, 'warn', `操作人：${actor || '管理员'} · 原因：${reason}`);
   }
   return { ok: true, packageId: pkg.id, packageCode: pkg.package_code, status: 'paused_void', commandId: cmdId };
 }
@@ -3197,6 +3573,9 @@ function listPendingCommandsForGrok(d) {
       dailyBudget: r.daily_budget != null ? Number(r.daily_budget) : null,
       totalBudget: r.total_budget != null ? Number(r.total_budget) : null,
       currency: r.currency || 'TWD',
+      bidStrategy: r.bid_strategy || '',
+      bidAmount: r.bid_amount != null ? Number(r.bid_amount) : null,
+      targetAudience: r.target_audience || '',
       metaCampaignId: r.meta_campaign_id,
       metaAdsetId: r.meta_adset_id,
       metaAdIds: safeJsonParse(r.meta_ad_ids_json, []),
@@ -3529,6 +3908,191 @@ function ingestMetricsByProductId(d, dbMod, payload = {}) {
 }
 
 /* ============================================================================
+   STEP 4 Performance Rules (CPA / ROAS / CTR / Stop-Loss / Scale) & Post-Delivery Tier
+   ============================================================================ */
+
+function evaluateProductGoalRules(pm, flowRow, breakevenRoas) {
+  const spend = Number(pm && pm.spend) || 0;
+  const impressions = Number(pm && pm.impressions) || 0;
+  const clicks = Number(pm && pm.clicks) || 0;
+  const ordersCount = Number(pm && pm.ordersCount) || 0;
+  const roas7d = Number(pm && pm.roas7d) || 0;
+  const ctrPct = impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(2)) : 0;
+  const cpa = ordersCount > 0 ? Number((spend / ordersCount).toFixed(1)) : null;
+
+  const targetCpa = flowRow && flowRow.target_cpa != null && Number(flowRow.target_cpa) > 0 ? Number(flowRow.target_cpa) : null;
+  const targetRoas = flowRow && flowRow.target_roas != null && Number(flowRow.target_roas) > 0 ? Number(flowRow.target_roas) : null;
+  const targetCtr = flowRow && flowRow.target_ctr != null && Number(flowRow.target_ctr) > 0 ? Number(flowRow.target_ctr) : null;
+  const stopLossSpend = flowRow && flowRow.stop_loss_spend != null && Number(flowRow.stop_loss_spend) > 0 ? Number(flowRow.stop_loss_spend) : null;
+  const scaleRule = String((flowRow && flowRow.scale_rule) || '').trim();
+
+  const hasData = spend > 0 || impressions > 0;
+
+  let cpaStatus = 'unset';
+  if (targetCpa != null) {
+    if (!hasData || spend <= 0) cpaStatus = 'no_data';
+    else if (cpa != null && cpa <= targetCpa) cpaStatus = 'met';
+    else if (cpa != null && cpa > targetCpa) cpaStatus = 'missed';
+    else if (ordersCount === 0 && spend > targetCpa) cpaStatus = 'missed';
+    else cpaStatus = 'no_data';
+  }
+
+  let roasStatus = 'unset';
+  if (targetRoas != null) {
+    if (!hasData || spend <= 0) roasStatus = 'no_data';
+    else roasStatus = roas7d >= targetRoas ? 'met' : 'missed';
+  }
+
+  let ctrStatus = 'unset';
+  if (targetCtr != null) {
+    if (!hasData || impressions <= 0) ctrStatus = 'no_data';
+    else ctrStatus = ctrPct >= targetCtr ? 'met' : 'missed';
+  }
+
+  const roasFloor = targetRoas != null ? targetRoas : (Number(breakevenRoas) || 0);
+  const stopLossHit = Boolean(
+    stopLossSpend != null
+    && spend >= stopLossSpend
+    && (ordersCount === 0 || (roasFloor > 0 && roas7d < roasFloor))
+  );
+
+  const hasAnyGoal = targetCpa != null || targetRoas != null || targetCtr != null;
+  const allConfiguredGoalsMet = (
+    (targetCpa == null || cpaStatus === 'met')
+    && (targetRoas == null || roasStatus === 'met')
+    && (targetCtr == null || ctrStatus === 'met')
+  );
+  const canScale = Boolean(
+    spend > 0
+    && !stopLossHit
+    && (hasAnyGoal ? allConfiguredGoalsMet : (roasFloor > 0 && roas7d >= roasFloor))
+  );
+
+  let actionKey = 'waiting';
+  let actionLabel = '待回传数据';
+  if (spend > 0) {
+    if (stopLossHit) {
+      actionKey = 'stop_loss';
+      actionLabel = '触碰止损线';
+    } else if (canScale) {
+      actionKey = 'scale';
+      actionLabel = '达标可放量';
+    } else {
+      actionKey = 'observe';
+      actionLabel = '未达标 · 观察调优';
+    }
+  }
+
+  return {
+    cpa,
+    ctrPct,
+    rules: {
+      targetCpa,
+      targetRoas,
+      targetCtr,
+      stopLossSpend,
+      scaleRule
+    },
+    cpaStatus,
+    roasStatus,
+    ctrStatus,
+    stopLossHit,
+    canScale,
+    actionKey,
+    actionLabel
+  };
+}
+
+function updateProductPerfRulesAndTier(d, dbMod, productId, payload = {}, actor = '') {
+  const pid = Number(productId);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    const err = new Error('无效的商品 ID');
+    err.status = 400;
+    throw err;
+  }
+  const parseOptPosNum = (v, fallback) => {
+    if (v === undefined) return fallback;
+    if (v === '' || v === null) return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Number(n.toFixed(2)) : null;
+  };
+  const normTier = (v, fallback) => {
+    if (v === undefined) return fallback;
+    const s = String(v || '').trim();
+    return ['preferred', 'hero'].includes(s) ? s : '';
+  };
+
+  const flowRow = d.prepare('SELECT * FROM ad_flow_products WHERE product_id = ?').get(pid);
+  const ts = nowIso();
+
+  const targetCpa = parseOptPosNum(payload.targetCpa, flowRow ? flowRow.target_cpa : null);
+  const targetRoas = parseOptPosNum(payload.targetRoas, flowRow ? flowRow.target_roas : null);
+  const targetCtr = parseOptPosNum(payload.targetCtr, flowRow ? flowRow.target_ctr : null);
+  const stopLossSpend = parseOptPosNum(payload.stopLossSpend, flowRow ? flowRow.stop_loss_spend : null);
+  const scaleRule = payload.scaleRule !== undefined
+    ? String(payload.scaleRule || '').trim().slice(0, 300)
+    : ((flowRow && flowRow.scale_rule) || '');
+  const perfTier = normTier(payload.perfTier, (flowRow && flowRow.perf_tier) || '');
+
+  d.exec('BEGIN');
+  try {
+    if (flowRow) {
+      d.prepare(`
+        UPDATE ad_flow_products SET
+          target_cpa = ?, target_roas = ?, target_ctr = ?,
+          stop_loss_spend = ?, scale_rule = ?, perf_tier = ?, updated_at = ?
+        WHERE product_id = ?
+      `).run(targetCpa, targetRoas, targetCtr, stopLossSpend, scaleRule, perfTier, ts, pid);
+    }
+
+    if (payload.creativePerfTiers && typeof payload.creativePerfTiers === 'object') {
+      const hasCrTbl = d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='product_test_creatives'").get();
+      if (hasCrTbl) {
+        const cols = d.prepare('PRAGMA table_info(product_test_creatives)').all();
+        if (!cols.some((c) => c.name === 'perf_tier')) {
+          d.exec("ALTER TABLE product_test_creatives ADD COLUMN perf_tier TEXT NOT NULL DEFAULT ''");
+        }
+        const updCr = d.prepare('UPDATE product_test_creatives SET perf_tier = ?, updated_at = ? WHERE id = ? AND product_id = ?');
+        for (const [cid, tierVal] of Object.entries(payload.creativePerfTiers)) {
+          const cleanTier = normTier(tierVal, '');
+          updCr.run(cleanTier, ts, String(cid), pid);
+        }
+      }
+    }
+    d.exec('COMMIT');
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch (e) {}
+    throw err;
+  }
+
+  if (dbMod && typeof dbMod.addSyncLog === 'function') {
+    dbMod.addSyncLog(
+      '更新投放考核/止损/放量规则与评级',
+      'metrics_loop',
+      `#${pid}`,
+      1,
+      'ok',
+      [
+        `操作人：${actor || '管理员'}`,
+        targetCpa != null ? `目标CPA≤NT$${targetCpa}` : '',
+        targetRoas != null ? `目标ROAS≥${targetRoas}` : '',
+        targetCtr != null ? `目标CTR≥${targetCtr}%` : '',
+        stopLossSpend != null ? `止损线NT$${stopLossSpend}` : '',
+        perfTier ? `投放评级：${PERF_TIER_LABELS[perfTier]}` : ''
+      ].filter(Boolean).join(' · ')
+    );
+  }
+
+  return {
+    ok: true,
+    productId: pid,
+    goalRules: { targetCpa, targetRoas, targetCtr, stopLossSpend, scaleRule },
+    perfTier,
+    perfTierLabel: PERF_TIER_LABELS[perfTier] || ''
+  };
+}
+
+/* ============================================================================
    Dashboard Hydration, Summary & Closed-Loop Feedback Insights
    ============================================================================ */
 
@@ -3537,6 +4101,10 @@ function getAdAutomationSummary(d) {
   const pkgAgg = d.prepare(`
     SELECT COUNT(*) AS total,
            SUM(CASE WHEN status = 'pending_review' THEN 1 ELSE 0 END) AS pending_review,
+           SUM(CASE WHEN status = 'pending_review' AND sampling_status != 'rejected' AND pipeline_stage != 'sampling_rejected' AND (precheck_checked_at IS NULL OR precheck_checked_at = '') THEN 1 ELSE 0 END) AS awaiting_precheck,
+           SUM(CASE WHEN status = 'pending_review' AND sampling_status != 'rejected' AND pipeline_stage != 'sampling_rejected' AND precheck_checked_at != '' AND precheck_passed = 0 THEN 1 ELSE 0 END) AS precheck_failed,
+           SUM(CASE WHEN status = 'pending_review' AND sampling_status != 'rejected' AND pipeline_stage != 'sampling_rejected' AND precheck_checked_at != '' AND precheck_passed = 1 THEN 1 ELSE 0 END) AS awaiting_sampling,
+           SUM(CASE WHEN status = 'pending_review' AND (sampling_status = 'rejected' OR pipeline_stage = 'sampling_rejected') THEN 1 ELSE 0 END) AS sampling_rejected,
            SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS ready,
            SUM(CASE WHEN status = 'ad_created' THEN 1 ELSE 0 END) AS ad_created,
            SUM(CASE WHEN status = 'delivering' THEN 1 ELSE 0 END) AS delivering,
@@ -3563,6 +4131,10 @@ function getAdAutomationSummary(d) {
     readinessPassedCount: Number(flowCnt && flowCnt.ready_arch) || 0,
     packageCount: Number(pkgAgg && pkgAgg.total) || 0,
     pendingReviewCount: Number(pkgAgg && pkgAgg.pending_review) || 0,
+    awaitingPrecheckCount: Number(pkgAgg && pkgAgg.awaiting_precheck) || 0,
+    precheckFailedCount: Number(pkgAgg && pkgAgg.precheck_failed) || 0,
+    awaitingSamplingCount: Number(pkgAgg && pkgAgg.awaiting_sampling) || 0,
+    samplingRejectedCount: Number(pkgAgg && pkgAgg.sampling_rejected) || 0,
     readyCount: Number(pkgAgg && pkgAgg.ready) || 0,
     adCreatedCount: Number(pkgAgg && pkgAgg.ad_created) || 0,
     deliveringCount: Number(pkgAgg && pkgAgg.delivering) || 0,
@@ -3588,10 +4160,17 @@ function computeBotProgress(row) {
   const note = String(row.bot_substage_note || '').trim();
 
   if (status === 'pending_review') {
+    const sub = computePackageSubStatus(row);
+    const detailMap = {
+      awaiting_precheck: '尚未执行规则预检，点击「重跑规则预检」检测禁用词/价格/库存',
+      precheck_failed: '规则预检未通过，已拦截（请修复问题后重跑预检）',
+      awaiting_sampling: '规则预检已通过，等待稳定期批次抽检放行',
+      sampling_rejected: '抽检已驳回，修改或重做后重新跑规则预检'
+    };
     return {
       stageKey: 'locked',
-      stopLabel: '未解锁（待预检与抽检）',
-      detail: Number(row.precheck_passed) === 1 ? '规则预检已通过，待批次抽检放行' : '规则预检未通过，已拦截',
+      stopLabel: `未解锁（${sub.label}）`,
+      detail: detailMap[sub.key] || '待检中',
       claimedBy: '',
       claimedAt: '',
       claimExpiresAt: '',
@@ -3763,6 +4342,7 @@ function hydrateAdPackage(row, assetsByPkg, metricsByPkg, flowByPid) {
   const rowCrCodes = safeJsonParse(row.source_creative_codes_json, []);
   const flowCrs = flow ? safeJsonParse(flow.extracted_creatives_json, []) : [];
   const botProgress = computeBotProgress(row);
+  const subSt = computePackageSubStatus(row);
   const rawPkgAssets = assetsByPkg.get(row.id) || [];
   const storedReport = safeJsonParse(row.inspect_report_json, {});
   const normalizedInspectReport = (storedReport && storedReport.checkVersion === 'aspect_resolution_v1')
@@ -3778,12 +4358,17 @@ function hydrateAdPackage(row, assetsByPkg, metricsByPkg, flowByPid) {
     sourceCreativeCodes: rowCrCodes.length ? rowCrCodes : flowCrs.map((c) => c.code).filter(Boolean),
     suggestedDailyBudget: flow ? Math.round(Number(flow.suggested_daily_budget) || 0) : 0,
     suggestedTotalBudget: flow ? Math.round(Number(flow.suggested_total_budget) || 0) : 0,
+    suggestedBidStrategy: (flow && flow.bid_strategy) || '',
+    suggestedBidAmount: flow && flow.bid_amount != null ? Number(flow.bid_amount) : null,
+    suggestedTargetAudience: (flow && flow.target_audience) || '',
     deliveryFormat: row.delivery_format,
     deliveryFormatLabel: fmtDef.label,
     packageType: row.package_type,
     packageTypeLabel: fmtDef.packageLabel,
     status: row.status,
     statusLabel: (PACKAGE_STATUS_META[row.status] && PACKAGE_STATUS_META[row.status].label) || row.status,
+    subStatus: subSt.key,
+    subStatusLabel: subSt.label,
     pipelineStage: row.pipeline_stage,
     retryCount: Number(row.retry_count) || 0,
     copyGroups: safeJsonParse(row.copy_groups_json, []),
@@ -3819,6 +4404,10 @@ function hydrateAdPackage(row, assetsByPkg, metricsByPkg, flowByPid) {
     metaCreatedAt: row.meta_created_at || '',
     approvedDailyBudget: row.approved_daily_budget != null ? Number(row.approved_daily_budget) : null,
     approvedTotalBudget: row.approved_total_budget != null ? Number(row.approved_total_budget) : null,
+    approvedBidStrategy: row.approved_bid_strategy || '',
+    approvedBidStrategyLabel: BID_STRATEGY_LABELS[row.approved_bid_strategy] || '',
+    approvedBidAmount: row.approved_bid_amount != null ? Number(row.approved_bid_amount) : null,
+    approvedTargetAudience: row.approved_target_audience || '',
     approvedBy: row.approved_by || '',
     approvedAt: row.approved_at || '',
     bossNote: row.boss_note || '',
@@ -3910,6 +4499,37 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
     if (!assetsByPkg.has(a.package_id)) assetsByPkg.set(a.package_id, []);
     assetsByPkg.get(a.package_id).push(a);
   }
+
+  // Load linked product_test_creatives per product (for post-delivery tier display/editing in ④ 投放数据回路)
+  const creativesByPid = new Map();
+  try {
+    const hasCrTbl = d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='product_test_creatives'").get();
+    if (hasCrTbl && pids.length) {
+      const crCols = d.prepare('PRAGMA table_info(product_test_creatives)').all();
+      const hasPerfTierCol = crCols.some((c) => c.name === 'perf_tier');
+      const ph = pids.map(() => '?').join(',');
+      const crRows = d.prepare(`
+        SELECT id, product_id, code, title, status${hasPerfTierCol ? ', perf_tier' : ''}
+        FROM product_test_creatives
+        WHERE product_id IN (${ph}) AND status != 'rejected'
+        ORDER BY updated_at DESC
+      `).all(...pids);
+      for (const cr of crRows) {
+        const cPid = Number(cr.product_id);
+        if (!creativesByPid.has(cPid)) creativesByPid.set(cPid, []);
+        const pt = hasPerfTierCol && PERF_TIER_LABELS[cr.perf_tier] ? cr.perf_tier : '';
+        creativesByPid.get(cPid).push({
+          id: cr.id,
+          code: cr.code || '',
+          title: cr.title || '',
+          status: cr.status || 'draft',
+          perfTier: pt,
+          perfTierLabel: PERF_TIER_LABELS[pt] || ''
+        });
+      }
+      for (const list of creativesByPid.values()) list.sort(compareCreativeCodeAsc);
+    }
+  } catch (e) {}
 
   // Aggregate metrics per package and per product_id ("按产品 ID 回传，哪个产品赚钱、哪个烧钱，一眼可查")
   const pkgMetricRows = d.prepare(`
@@ -4012,7 +4632,7 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
     const confirmedSet = new Set(confirmedCreativeIds);
     const activeCreatives = extractedCreatives.filter((c) => confirmedSet.has(String(c.id)));
     const recommendedDeliveryFormat = recommendFormatFromCreatives(activeCreatives.length ? activeCreatives : extractedCreatives);
-    const creativesConfirmed = Boolean(r.creatives_confirmed && confirmedCreativeIds.length > 0);
+    const creativesConfirmed = confirmedCreativeIds.length > 0;
 
     const evalRes = evaluateSevenFieldReadiness({
       productId: pid,
@@ -4029,6 +4649,7 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
     const marginRate = sellPrice > 0 ? Math.max(0.1, (sellPrice - estCost) / sellPrice) : 0.5;
     const netProfitEst = Math.round(prodMetrics.purchaseValue * marginRate - prodMetrics.spend);
     const latestPkg = r.latest_package_id ? (pkgById.get(r.latest_package_id) || null) : null;
+    const perfTier = PERF_TIER_LABELS[r.perf_tier] ? r.perf_tier : '';
 
     return {
       productId: pid,
@@ -4061,6 +4682,16 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
       extractedCreatives,
       suggestedDailyBudget: Math.round(Number(r.suggested_daily_budget) || 0),
       suggestedTotalBudget: Math.round(Number(r.suggested_total_budget) || 0),
+      bidStrategy: r.bid_strategy || '',
+      bidAmount: r.bid_amount != null ? Number(r.bid_amount) : null,
+      targetAudience: r.target_audience || '',
+      targetCpa: r.target_cpa != null ? Number(r.target_cpa) : null,
+      targetRoas: r.target_roas != null ? Number(r.target_roas) : null,
+      targetCtr: r.target_ctr != null ? Number(r.target_ctr) : null,
+      stopLossSpend: r.stop_loss_spend != null ? Number(r.stop_loss_spend) : null,
+      scaleRule: r.scale_rule || '',
+      perfTier,
+      perfTierLabel: PERF_TIER_LABELS[perfTier] || '',
       readiness: evalRes,
       latestPackage: latestPkg
         ? {
@@ -4068,6 +4699,8 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
             packageCode: latestPkg.packageCode,
             status: latestPkg.status,
             statusLabel: latestPkg.statusLabel,
+            subStatus: latestPkg.subStatus,
+            subStatusLabel: latestPkg.subStatusLabel,
             pipelineStage: latestPkg.pipelineStage,
             packageTypeLabel: latestPkg.packageTypeLabel,
             precheckPassed: latestPkg.precheckPassed,
@@ -4085,10 +4718,18 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
     };
   });
 
-  // Per-product aggregated performance board for STEP 7
-  const productPerformance = [];
-  for (const [pid, pm] of metricsByPid.entries()) {
+  // Per-product aggregated performance board for ④ 投放数据回路
+  // Include all products that have metrics OR packages OR flow rows so rules/stop-loss/scale/tiers can always be viewed & configured
+  const perfPids = [...new Set([
+    ...metricsByPid.keys(),
+    ...packages.map((k) => k.productId),
+    ...flowProducts.map((f) => f.productId)
+  ])];
+  const productPerformance = perfPids.map((pid) => {
+    const pm = metricsByPid.get(pid) || { spend: 0, impressions: 0, clicks: 0, ordersCount: 0, purchaseValue: 0, roas7d: 0, latestDate: '' };
+    const hasMetrics = metricsByPid.has(pid) && (pm.spend > 0 || pm.impressions > 0);
     const fp = flowProducts.find((x) => x.productId === pid);
+    const flowRaw = flowByPid.get(pid) || null;
     const liveP = liveProdById.get(pid);
     const sellPrice = fp ? fp.sellPrice : (liveP ? resolveProductMetrics(liveP).sellPrice : 0);
     const estCost = fp ? fp.estCostTwd : Math.round(sellPrice * 0.42);
@@ -4096,7 +4737,10 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
     const breakevenRoas = Number((1 / marginRate).toFixed(2));
     const netProfit = Math.round(pm.purchaseValue * marginRate - pm.spend);
     const relPkgs = packages.filter((k) => k.productId === pid);
-    productPerformance.push({
+    const goalEval = evaluateProductGoalRules(pm, flowRaw, breakevenRoas);
+    const perfTier = (flowRaw && PERF_TIER_LABELS[flowRaw.perf_tier]) ? flowRaw.perf_tier : '';
+
+    return {
       productId: pid,
       titleZhTw: (fp && fp.titleZhTw) || (liveP && liveP.title) || `產品 #${pid}`,
       imageUrl: (fp && fp.originImageUrl) || (liveP && liveP.productImageUrl) || '',
@@ -4106,20 +4750,42 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
       breakevenRoas,
       packageCodes: relPkgs.map((k) => k.packageCode),
       sourceSetCode: (fp && fp.sourceSetCode) || (relPkgs[0] && relPkgs[0].sourceSetCode) || '',
-      activeStatus: relPkgs[0] ? relPkgs[0].statusLabel : '—',
-      deliveryFormatLabel: relPkgs[0] ? relPkgs[0].deliveryFormatLabel : '—',
+      activeStatus: relPkgs[0] ? relPkgs[0].subStatusLabel : '待生成成品包',
+      deliveryFormatLabel: relPkgs[0] ? relPkgs[0].deliveryFormatLabel : ((fp && fp.deliveryFormatLabel) || '—'),
+      hasMetrics,
       spend: pm.spend,
       impressions: pm.impressions,
       clicks: pm.clicks,
-      ctrPct: pm.impressions > 0 ? Number(((pm.clicks / pm.impressions) * 100).toFixed(2)) : 0,
+      ctrPct: goalEval.ctrPct,
+      cpa: goalEval.cpa,
       ordersCount: pm.ordersCount,
       purchaseValue: pm.purchaseValue,
       roas7d: pm.roas7d,
       netProfitEst: netProfit,
       isProfitable: pm.spend > 0 && netProfit >= 0 && pm.roas7d >= breakevenRoas,
+      goalRules: goalEval.rules,
+      goalEvaluation: {
+        cpaStatus: goalEval.cpaStatus,
+        roasStatus: goalEval.roasStatus,
+        ctrStatus: goalEval.ctrStatus,
+        stopLossHit: goalEval.stopLossHit,
+        canScale: goalEval.canScale,
+        actionKey: goalEval.actionKey,
+        actionLabel: goalEval.actionLabel
+      },
+      perfTier,
+      perfTierLabel: PERF_TIER_LABELS[perfTier] || '',
+      creatives: creativesByPid.get(pid) || [],
       latestDate: pm.latestDate
-    });
-  }
+    };
+  });
+
+  productPerformance.sort((a, b) => {
+    if (a.hasMetrics !== b.hasMetrics) return a.hasMetrics ? -1 : 1;
+    if (b.spend !== a.spend) return b.spend - a.spend;
+    if (b.packageCodes.length !== a.packageCodes.length) return b.packageCodes.length - a.packageCodes.length;
+    return a.productId - b.productId;
+  });
 
   return {
     summary: getAdAutomationSummary(d),
@@ -4127,7 +4793,10 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
     testSources: listExtractableTestSources(d, dbMod),
     meta: {
       packageStatuses: PACKAGE_STATUS_META,
+      packageSubStatuses: PACKAGE_SUB_STATUS_META,
       deliveryFormats: DELIVERY_FORMATS,
+      bidStrategies: BID_STRATEGY_LABELS,
+      perfTiers: PERF_TIER_LABELS,
       brandLogos: Object.values(adCompositor.BRAND_LOGO_PRESETS).map((b) => ({ key: b.key, label: b.brandLabel })),
       closedLoopInsight: bestFormatHint
         ? {
@@ -4147,6 +4816,7 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
       samplingRate: Number(b.sampling_rate),
       packageIds: safeJsonParse(b.package_ids_json, []),
       sampledPackageIds: safeJsonParse(b.sampled_package_ids_json, []),
+      rejectedPackageIds: safeJsonParse(b.rejected_package_ids_json, []),
       totalCount: Number(b.total_count),
       sampledCount: Number(b.sampled_count),
       status: b.status,
@@ -4164,6 +4834,9 @@ function getAdAutomationBootstrap(d, dbMod, query = {}) {
       dailyBudget: c.daily_budget != null ? Number(c.daily_budget) : null,
       totalBudget: c.total_budget != null ? Number(c.total_budget) : null,
       currency: c.currency || 'TWD',
+      bidStrategy: c.bid_strategy || '',
+      bidAmount: c.bid_amount != null ? Number(c.bid_amount) : null,
+      targetAudience: c.target_audience || '',
       metaCampaignId: c.meta_campaign_id,
       status: c.status,
       issuedBy: c.issued_by,
@@ -4224,10 +4897,15 @@ function listOpenAlertsSummary(d, limit = 20) {
 
 module.exports = {
   PACKAGE_STATUS_META,
+  PACKAGE_SUB_STATUS_META,
+  PERF_TIER_LABELS,
+  BID_STRATEGY_LABELS,
   DELIVERY_FORMATS,
   CREATIVE_TYPES,
+  computePackageSubStatus,
   initAdAutomationSchema,
   migrateLegacyFourCheckRecords,
+  autoUnlockFullPrecheckPassedPackages,
   verifyHardAssetSpecs,
   buildAspectResolutionReport,
   getAdAutomationSettings,
@@ -4259,6 +4937,8 @@ module.exports = {
   scanSyncedProductsForAdAlerts,
   resolveAdAlert,
   ingestMetricsByProductId,
+  evaluateProductGoalRules,
+  updateProductPerfRulesAndTier,
   getAdAutomationSummary,
   getAdPackageDetail,
   getAdAutomationBootstrap,

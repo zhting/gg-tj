@@ -546,6 +546,9 @@
     updateAdFlowProduct: function (pid, payload) {
       return req('PUT', '/api/ad-automation/products/' + encodeURIComponent(pid), payload || {});
     },
+    updateAdProductPerfRules: function (pid, payload) {
+      return req('PUT', '/api/ad-automation/products/' + encodeURIComponent(pid) + '/perf-rules', payload || {});
+    },
     removeAdFlowProduct: function (pid) {
       return req('DELETE', '/api/ad-automation/products/' + encodeURIComponent(pid));
     },
