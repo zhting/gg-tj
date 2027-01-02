@@ -4689,12 +4689,27 @@
     var val = String(currentValue || '').trim();
     var isImg = sceneType === 'image';
     var isEmb = sceneType === 'embedding';
+    var isVid = sceneType === 'video';
+    var isAud = sceneType === 'audio';
+    var typeLbl = isImg ? '图像' : (isEmb ? '向量' : (isVid ? '视频' : (isAud ? '语音' : '文本')));
     var typedList = isImg
       ? grouped.image
-      : (isEmb ? (grouped.other || []).filter(function (m) { return m.subType === 'embedding'; }) : grouped.chat);
+      : (isEmb
+        ? (grouped.other || []).filter(function (m) { return m.subType === 'embedding'; })
+        : (isVid
+          ? (grouped.other || []).filter(function (m) { return m.subType === 'video'; })
+          : (isAud
+            ? (grouped.other || []).filter(function (m) { return m.subType === 'audio'; })
+            : grouped.chat)));
     var presets = isImg
       ? COMMON_IMG_MODELS
-      : (isEmb ? ['text-embedding-3-small', 'text-embedding-3-large', 'bge-m3', 'text-embedding-v3'] : COMMON_CHAT_MODELS);
+      : (isEmb
+        ? ['text-embedding-3-small', 'text-embedding-3-large', 'bge-m3', 'text-embedding-v3']
+        : (isVid
+          ? ['kling-v1-6', 'seedance-1-0', 'wan-2.1-i2v', 'sora', 'veo-2']
+          : (isAud
+            ? ['tts-1', 'tts-1-hd', 'gpt-4o-mini-tts', 'cosyvoice-v2']
+            : COMMON_CHAT_MODELS)));
     var typedIds = {};
     typedList.forEach(function (m) { typedIds[m.id] = true; });
     var presetList = presets.filter(function (id) { return !typedIds[id]; });
@@ -4710,21 +4725,21 @@
 
     if (useCustom) {
       return '<div class="ai-picker-row">' +
-        '<input class="inp" id="' + esc(fieldId) + '" value="' + esc(val) + '" placeholder="' + esc(placeholder || (isImg ? '输入图像模型 ID' : (isEmb ? '输入向量模型 ID' : '输入文本模型 ID'))) + '">' +
+        '<input class="inp" id="' + esc(fieldId) + '" value="' + esc(val) + '" placeholder="' + esc(placeholder || ('输入' + typeLbl + '模型 ID')) + '">' +
         '<button type="button" class="ai-picker-toggle" data-act="ai-model-mode" data-field="' + esc(fieldId) + '" data-mode="select">选列表</button>' +
       '</div>';
     }
 
     var optsHtml = '';
     if (typedList.length) {
-      optsHtml += '<optgroup label="中转站 · ' + (isImg ? '图像' : (isEmb ? '向量' : '文本')) + '模型（' + typedList.length + ' 个）">' +
+      optsHtml += '<optgroup label="中转站 · ' + typeLbl + '模型（' + typedList.length + ' 个）">' +
         typedList.map(function (m) {
           return '<option value="' + esc(m.id) + '"' + (m.id === val ? ' selected' : '') + '>' + esc(m.id) + (m.ownedBy ? ' · ' + esc(m.ownedBy) : '') + '</option>';
         }).join('') +
       '</optgroup>';
     }
     if (presetList.length) {
-      optsHtml += '<optgroup label="常用推荐 · ' + (isImg ? '图像' : '文本') + '模型（' + presetList.length + ' 个）">' +
+      optsHtml += '<optgroup label="常用推荐 · ' + typeLbl + '模型（' + presetList.length + ' 个）">' +
         presetList.map(function (id) {
           return '<option value="' + esc(id) + '"' + (id === val ? ' selected' : '') + '>' + esc(id) + '</option>';
         }).join('') +
@@ -4972,13 +4987,18 @@
               var sc = scenes[k];
               var isImg = sc.type === 'image';
               var isEmb = sc.type === 'embedding';
+              var isVid = sc.type === 'video';
+              var isAud = sc.type === 'audio';
+              var tagCls = isImg ? 'tag-pink' : (isEmb ? 'tag-purple' : (isVid ? 'tag-warn' : (isAud ? 'tag-ok' : 'tag-blue')));
+              var tagTxt = isImg ? '图像' : (isEmb ? '向量' : (isVid ? '视频' : (isAud ? '语音' : '文本')));
+              var fbModel = isImg ? 'gpt-image-1' : (isEmb ? 'text-embedding-3-small' : (isVid ? 'kling-v1-6' : (isAud ? 'tts-1' : 'gpt-4o-mini')));
               var st = (ST.aiSceneTestMap && ST.aiSceneTestMap[k]) || null;
               return '<tr>' +
                 '<td><label class="switch"><input type="checkbox" id="ais_en_' + esc(k) + '"' + (sc.enabled !== false ? ' checked' : '') + '><span class="track"></span></label></td>' +
                 '<td><div style="font-weight:600;color:var(--ink)">' + esc(sc.label) + '</div><div class="pg-m">' + esc(sc.desc) + '</div></td>' +
-                '<td><span class="tag ' + (isImg ? 'tag-pink' : (isEmb ? 'tag-purple' : 'tag-blue')) + '">' + (isImg ? '图像' : (isEmb ? '向量' : '文本')) + '</span></td>' +
-                '<td>' + renderModelPickerHtml('ais_model_' + k, sc.type, sc.model || '', grouped, isImg ? 'gpt-image-1' : (isEmb ? 'text-embedding-3-small' : 'gpt-4o-mini')) + '</td>' +
-                '<td>' + ((isImg || isEmb)
+                '<td><span class="tag ' + tagCls + '">' + tagTxt + '</span></td>' +
+                '<td>' + renderModelPickerHtml('ais_model_' + k, sc.type, sc.model || '', grouped, fbModel) + '</td>' +
+                '<td>' + ((isImg || isEmb || isVid || isAud)
                   ? '<span class="pg-m">—</span>'
                   : '<input class="inp tnum" type="number" step="0.1" min="0" max="2" style="width:70px;height:28px;font-size:12px" id="ais_temp_' + esc(k) + '" value="' + esc(sc.temperature != null ? sc.temperature : 0.7) + '">') +
                 '</td>' +
@@ -6007,8 +6027,15 @@
     var curDisplayName = curUserObj.displayName || curUsername;
     var curRoleLabel = curUserObj.role === 'operator' ? '运营账号' : (curUserObj.role === 'viewer' ? '只读账号' : '超级管理员');
     var userInitial = curUsername.slice(0, 1).toUpperCase();
+    var adAlertCnt = (PTEST && typeof PTEST.getOpenAlertCount === 'function') ? PTEST.getOpenAlertCount() : 0;
     ST.topMenuOpen = false;
     var topUtils = '<div class="adm-top-utils">' +
+      (adAlertCnt > 0
+        ? '<button type="button" class="adm-util-btn adf-top-alert-btn" data-act="nav-ad-alerts" title="广告流转实时报警（拒审/缺货当场处理）">' +
+            '<span class="adf-pulse-dot"></span>' +
+            '<span class="adm-util-lbl">广告报警 (' + adAlertCnt + ')</span>' +
+          '</button>'
+        : '') +
       '<a class="adm-util-btn" href="../shop/index.html" target="_blank" title="新标签页打开前台商城">' +
         ico('external', 'sm') +
         '<span class="adm-util-lbl">前台商城</span>' +
@@ -6129,7 +6156,7 @@
           (GGHT || PTEST
             ? '<div class="adm-nav-group' + (snailProOpen ? ' is-open' : '') + '">' +
                 '<button class="adm-nav-item' + ((isGghtReco || isProductTest) && !snailProOpen ? ' on' : '') + '" data-act="toggle-snailpro-menu" title="蜗牛pro (7)">' +
-                  '<span class="ico">' + ico('zap') + '</span>' +
+                  '<span class="ico">' + ico('zap') + (adAlertCnt > 0 ? '<i class="adm-ico-dot"></i>' : '') + '</span>' +
                   '<span class="adm-nav-lbl">蜗牛pro</span>' +
                   '<span class="adm-nav-caret">' + ico('chevronRight', 'sm') + '</span>' +
                 '</button>' +
@@ -6143,10 +6170,12 @@
                           '</button>'
                         : '') +
                       (PTEST
-                        ? '<button class="adm-nav-sub-item' + (isProductTest ? ' on' : '') + '" data-act="nav-product-test" title="商品测试">' +
-                            '<span class="ico">' + ico('flask', 'sm') + '</span>' +
-                            '<span class="adm-nav-lbl">商品测试</span>' +
-                            (PTEST.getBadgeCount() ? '<span class="adm-nav-badge tnum">' + money(PTEST.getBadgeCount()) + '</span>' : '') +
+                        ? '<button class="adm-nav-sub-item' + (isProductTest ? ' on' : '') + '" data-act="nav-product-test" title="线下产品广告自动化流转">' +
+                            '<span class="ico">' + ico('flask', 'sm') + (adAlertCnt > 0 ? '<i class="adm-ico-dot"></i>' : '') + '</span>' +
+                            '<span class="adm-nav-lbl">广告自动化流转</span>' +
+                            (adAlertCnt > 0
+                              ? '<span class="adm-nav-badge is-warn tnum" style="background:#dc2626;color:#fff">' + adAlertCnt + '</span>'
+                              : (PTEST.getBadgeCount() ? '<span class="adm-nav-badge tnum">' + money(PTEST.getBadgeCount()) + '</span>' : '')) +
                           '</button>'
                         : '') +
                     '</div>'
@@ -8948,6 +8977,16 @@
         ST.snailProMenuOpen = true;
         render();
         if (PTEST) PTEST.fetchSets({ silentRender: false });
+        window.scrollTo(0, 0);
+        break;
+      case 'nav-ad-alerts':
+        ST.nav = 'product-test';
+        ST.snailProMenuOpen = true;
+        if (PTEST && typeof PTEST.openGlobalAlertsModal === 'function') {
+          PTEST.openGlobalAlertsModal();
+        } else {
+          render();
+        }
         window.scrollTo(0, 0);
         break;
       case 'toggle-sys-menu':
