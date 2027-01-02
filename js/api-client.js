@@ -530,57 +530,29 @@
     generateProductCreativeImage: function (creativeId, payload) {
       return req('POST', '/api/product-tests/creatives/' + encodeURIComponent(creativeId) + '/generate-image', payload || {});
     },
-    // Offline Product Ad Automation (蜗牛pro · 广告自动化流转 · 从商品测试提取创意)
+    // Ad Automation (广告自动化流转 · 素材整理微调 / 预设 / Bot 对接 / 按素材回传)
     getAdAutomationBootstrap: function (query) { return req('GET', '/api/ad-automation/bootstrap', undefined, query); },
-    getAdTestSources: function (query) { return req('GET', '/api/ad-automation/test-sources', undefined, query); },
-    extractAdCreativesFromTests: function (payload) { return req('POST', '/api/ad-automation/extract-from-tests', payload || {}); },
-    syncAdProductCreatives: function (pid, payload) {
-      return req('POST', '/api/ad-automation/products/' + encodeURIComponent(pid) + '/sync-creatives', payload || {});
-    },
     getOpenAdAlerts: function (limit) { return req('GET', '/api/ad-automation/alerts/open', undefined, { limit: limit || 25 }); },
-    resolveAdAlert: function (alertId, payload) {
-      return req('POST', '/api/ad-automation/alerts/' + encodeURIComponent(alertId) + '/resolve', payload || {});
-    },
     saveAdAutomationSettings: function (payload) { return req('PUT', '/api/ad-automation/settings', payload || {}); },
-    enrollAdFlowProducts: function (payload) { return req('POST', '/api/ad-automation/extract-from-tests', payload || {}); },
-    updateAdFlowProduct: function (pid, payload) {
-      return req('PUT', '/api/ad-automation/products/' + encodeURIComponent(pid), payload || {});
+    extractAdCreativesFromTests: function (payload) { return req('POST', '/api/ad-automation/extract-from-tests', payload || {}); },
+    importAdMaterialsFromTests: function (payload) { return req('POST', '/api/ad-automation/materials/import', payload || {}); },
+    updateAdMaterial: function (materialId, payload) {
+      return req('PUT', '/api/ad-automation/materials/' + encodeURIComponent(materialId), payload || {});
     },
-    updateAdProductPerfRules: function (pid, payload) {
-      return req('PUT', '/api/ad-automation/products/' + encodeURIComponent(pid) + '/perf-rules', payload || {});
+    setAdMaterialBotReady: function (materialId, payload) {
+      return req('POST', '/api/ad-automation/materials/' + encodeURIComponent(materialId) + '/bot-ready', payload || {});
     },
-    removeAdFlowProduct: function (pid) {
-      return req('DELETE', '/api/ad-automation/products/' + encodeURIComponent(pid));
+    batchApplyAdMaterialPreset: function (payload) {
+      return req('POST', '/api/ad-automation/materials/batch-preset', payload || {});
     },
-    aiPolishAdFlowProduct: function (pid) {
-      return req('POST', '/api/ad-automation/products/' + encodeURIComponent(pid) + '/ai-polish', {});
+    removeAdMaterial: function (materialId) {
+      return req('DELETE', '/api/ad-automation/materials/' + encodeURIComponent(materialId));
     },
-    generateAdPackage: function (pid, payload) {
-      return req('POST', '/api/ad-automation/products/' + encodeURIComponent(pid) + '/generate-package', payload || {});
+    pushAdMaterialMetrics: function (payload) {
+      return req('POST', '/api/ad-automation/metrics', payload || {});
     },
-    getAdPackageDetail: function (pkgId) {
-      return req('GET', '/api/ad-automation/packages/' + encodeURIComponent(pkgId));
-    },
-    runAdPackagePrecheck: function (pkgId, payload) {
-      return req('POST', '/api/ad-automation/packages/' + encodeURIComponent(pkgId) + '/precheck', payload || {});
-    },
-    updateAdPackageCopy: function (pkgId, payload) {
-      return req('PUT', '/api/ad-automation/packages/' + encodeURIComponent(pkgId) + '/copy', payload || {});
-    },
-    createAdSamplingBatch: function (payload) {
-      return req('POST', '/api/ad-automation/sampling-batches', payload || {});
-    },
-    reviewAdSamplingBatch: function (batchId, payload) {
-      return req('POST', '/api/ad-automation/sampling-batches/' + encodeURIComponent(batchId) + '/review', payload || {});
-    },
-    bossApproveAdPackage: function (pkgId, payload) {
-      return req('POST', '/api/ad-automation/packages/' + encodeURIComponent(pkgId) + '/boss-approve', payload || {});
-    },
-    pauseVoidAdPackage: function (pkgId, payload) {
-      return req('POST', '/api/ad-automation/packages/' + encodeURIComponent(pkgId) + '/pause-void', payload || {});
-    },
-    simulateGrokBot: function (payload) {
-      return req('POST', '/api/ad-automation/grok-simulate', payload || {});
+    simulateAdBot: function (payload) {
+      return req('POST', '/api/ad-automation/bot-simulate', payload || {});
     },
     importGghtRecoFile: function (file, mode) {
       var url = buildUrl('/api/gght-reco/import-orders', {

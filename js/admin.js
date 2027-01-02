@@ -6228,7 +6228,7 @@
                           '</button>'
                         : '') +
                       (ADAUTO
-                        ? '<button class="adm-nav-sub-item' + (isAdAutomation ? ' on' : '') + '" data-act="nav-ad-automation" title="广告自动化流转（从商品测试提取创意）">' +
+                        ? '<button class="adm-nav-sub-item' + (isAdAutomation ? ' on' : '') + '" data-act="nav-ad-automation" title="广告自动化流转（已确认素材整理 · 投放预设 · Bot 取用 · 按素材回传）">' +
                             '<span class="ico">' + ico('sparkles', 'sm') + (adAlertCnt > 0 ? '<i class="adm-ico-dot"></i>' : '') + '</span>' +
                             '<span class="adm-nav-lbl">广告自动化流转</span>' +
                             (adAlertCnt > 0
@@ -6907,22 +6907,19 @@
       });
     }
     if (PTEST) {
-      push('页面导航', '蜗牛pro · 商品测试', 'AI 智能选品或手动建测试集、配置测试金额/周期及单品 AI 创意库', 'flask', '', function () {
+      push('页面导航', '蜗牛pro · 商品测试', 'AI 或手动选品建测试集、选原图逐条生成候选素材并确认可用', 'flask', '', function () {
         ST.nav = 'product-test'; ST.snailProMenuOpen = true; render(); PTEST.fetchSets({ silentRender: false });
       });
-      push('快捷操作', '商品测试 · AI 智能选品建测试集', '由 AI 从商品库筛选待测商品并自动推荐预算与周期', 'sparkles', '', function () {
+      push('快捷操作', '商品测试 · AI 智能选品建测试集', '由 AI 从商品库筛选待测商品并加入测试集（默认 Facebook 渠道）', 'sparkles', '', function () {
         ST.nav = 'product-test'; ST.snailProMenuOpen = true; render(); PTEST.openAiCreateModal('new', '');
       });
-      push('快捷操作', '商品测试 · 手动选品建测试集', '从商品库手动挑选商品加入测试集并自动填充智能默认参数', 'plus', '', function () {
+      push('快捷操作', '商品测试 · 手动选品建测试集', '从商品库手动挑选商品加入测试集，随后选原图制作候选素材', 'plus', '', function () {
         ST.nav = 'product-test'; ST.snailProMenuOpen = true; render(); PTEST.openManualPickerModal('new', '');
       });
     }
     if (ADAUTO) {
-      push('页面导航', '蜗牛pro · 广告自动化流转', '从「商品测试」提取测试创意，按需合成多比例图/9:16视频并直投流转', 'sparkles', '', function () {
+      push('页面导航', '蜗牛pro · 广告自动化流转', '接收商品测试已确认素材，微调与配置预算周期预设，供 Bot 取用并按素材回传数据', 'sparkles', '', function () {
         ST.nav = 'ad-automation'; ST.snailProMenuOpen = true; render(); ADAUTO.fetchBootstrap({ silentRender: false });
-      });
-      push('快捷操作', '广告自动化流转 · 从商品测试提取创意', '浏览商品测试集与创意库，勾选提取创意进入自动化流转台', 'plus', '', function () {
-        ST.nav = 'ad-automation'; ST.snailProMenuOpen = true; render(); ADAUTO.openExtractModal();
       });
     }
     push('页面导航', '系统管理 · 用户管理', '管理后台登录账号、角色权限与密码', 'userCheck', '', function () {
