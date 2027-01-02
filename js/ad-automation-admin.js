@@ -16,6 +16,29 @@
     paused_void: { label: '已暂停 / 作废', cls: 'tag-danger', badgeCls: 'st-dead' }
   };
 
+  var SUB_STATUS_META = {
+    awaiting_precheck: { label: '待预检', cls: 'tag-gray' },
+    precheck_failed: { label: '预检未过', cls: 'tag-danger' },
+    awaiting_sampling: { label: '待抽检', cls: 'tag-warn' },
+    sampling_rejected: { label: '抽检驳回', cls: 'tag-danger' },
+    ready: { label: '可投放', cls: 'tag-ok' },
+    ad_created: { label: '已建广告', cls: 'tag-warn' },
+    delivering: { label: '投放中', cls: 'tag-blue' },
+    paused_void: { label: '已暂停 / 作废', cls: 'tag-danger' }
+  };
+
+  var BID_STRATEGY_LABELS = {
+    lowest_cost: '最低单次成效 (Lowest Cost)',
+    cost_cap: '成本上限 (Cost Cap)',
+    roas_goal: '目标 ROAS 出价'
+  };
+
+  var PERF_TIER_META = {
+    '': { label: '未评级', cls: 'tag-gray' },
+    preferred: { label: '优选备投', cls: 'tag-blue' },
+    hero: { label: '主推优选', cls: 'tag-purple' }
+  };
+
   var FORMAT_META = {
     image: {
       optNo: '1',
@@ -52,13 +75,13 @@
     ugc_review: 'UGC 种草'
   };
 
-  // 与「商品测试」保持完全一致的素材确认状态口径（绝不将未投放素材标为“投放中”）
+  // 与「商品测试」保持一致的三档候选素材状态（优选备投/主推优选在投放数据回路根据实际投放结果标记）
   var CR_STATUS_LABELS = {
-    winner: { label: '主推优选', cls: 'tag-purple' },
-    approved: { label: '已确认', cls: 'tag-ok' },
-    testing: { label: '优选备投', cls: 'tag-blue' },
+    approved: { label: '可用', cls: 'tag-ok' },
     draft: { label: '待确认', cls: 'tag-gray' },
-    rejected: { label: '已淘汰', cls: 'tag-danger' }
+    rejected: { label: '淘汰', cls: 'tag-danger' },
+    testing: { label: '可用', cls: 'tag-ok' },
+    winner: { label: '可用', cls: 'tag-ok' }
   };
 
   var ALERT_TYPE_LABELS = {
@@ -85,6 +108,10 @@
       readinessPassedCount: 0,
       packageCount: 0,
       pendingReviewCount: 0,
+      awaitingPrecheckCount: 0,
+      precheckFailedCount: 0,
+      awaitingSamplingCount: 0,
+      samplingRejectedCount: 0,
       readyCount: 0,
       adCreatedCount: 0,
       deliveringCount: 0,
@@ -117,11 +144,13 @@
     alerts: [],
     openAlertsQuick: [],
     productPerformance: [],
-    // 步骤 1 卡片内素材勾选草稿与展开态
+    // 步骤 1 卡片内「本次留用」勾选草稿与展开态
     cardCreativeDrafts: {}, // pid -> { cid: true }
     editingCreativesPid: {}, // pid -> true
     expandedCopyIds: {}, // crId -> true
-    // 从商品测试拉取创意宽屏左右分栏选择页状态
+    // 步骤 2 批次抽检中单独勾选待驳回的不合格包
+    batchRejectChecked: {}, // batchId -> { pkgId: true }
+    // 从商品测试补送已确认素材选择页状态（严格只看已确认可用素材）
     testSources: {
       sets: [],
       candidates: [],
@@ -133,7 +162,6 @@
     },
     pickerOnlyPid: 0,
     pickerSetId: 'all',
-    pickerStatusFilter: 'confirmed', // 默认仅看已确认可用素材，不带入草稿
     pickerTypeFilter: 'all',
     pickerHideExtracted: false,
     pickerShowEmptyProducts: false,
@@ -299,7 +327,7 @@
       '<h1>广告自动化流转</h1>' +
       '<span class="adm-top-sep"></span>' +
       '<div class="seg-group">' +
-        '<button type="button" class="seg-btn' + (state.activeTab === 'intake' ? ' on' : '') + '" data-act="adf-tab" data-v="intake">① 素材确认与生成 <span class="cnt">' + fmtNum(s.enrolledProductCount) + '</span></button>' +
+        '<button type="button" class="seg-btn' + (state.activeTab === 'intake' ? ' on' : '') + '" data-act="adf-tab" data-v="intake">① 本次留用与生成 <span class="cnt">' + fmtNum(s.enrolledProductCount) + '</span></button>' +
         '<button type="button" class="seg-btn' + (state.activeTab === 'packages' ? ' on' : '') + '" data-act="adf-tab" data-v="packages">② 预检与建广告 <span class="cnt">' + fmtNum(s.packageCount) + '</span></button>' +
         '<button type="button" class="seg-btn' + (state.activeTab === 'boss' ? ' on' : '') + (bossWait > 0 ? ' has-warn' : '') + '" data-act="adf-tab" data-v="boss">③ 拍板与投放 <span class="cnt">' + fmtNum(bossWait) + '</span></button>' +
         '<button type="button" class="seg-btn' + (state.activeTab === 'metrics' ? ' on' : '') + '" data-act="adf-tab" data-v="metrics">④ 投放数据回路</button>' +
@@ -314,11 +342,11 @@
   function renderTopRight() {
     var isViewer = ctx && ctx.isViewer();
     return '<div class="adm-top-r">' +
-      '<button type="button" class="btn btn-ghost btn-sm" data-act="adf-goto-ptest">前往商品测试 →</button>' +
-      '<button type="button" class="btn btn-ghost btn-sm" data-act="adf-refresh">' + ico('refresh', 'sm') + ' 刷新</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-act="adf-goto-ptest">前往商品测试送入素材 →</button>' +
       (!isViewer
-        ? '<button type="button" class="btn btn-primary btn-sm" data-act="adf-open-enroll">' + ico('plus', 'sm') + ' 从商品测试选择已确认素材</button>'
+        ? '<button type="button" class="btn btn-ghost btn-sm" data-act="adf-open-enroll" title="仅用于补送在商品测试已确认可用的素材">' + ico('plus', 'sm') + ' 补送已确认素材</button>'
         : '') +
+      '<button type="button" class="btn btn-ghost btn-sm" data-act="adf-refresh">' + ico('refresh', 'sm') + ' 刷新</button>' +
     '</div>';
   }
 
@@ -356,10 +384,12 @@
   function renderStateMachineBar() {
     var s = state.summary;
     var nodes = [
-      { key: 'pending_review', label: '待检', cnt: s.pendingReviewCount, cls: '', hint: '步骤 2 规则预检与抽检' },
+      { key: 'awaiting_precheck', label: '待预检', cnt: s.awaitingPrecheckCount || 0, cls: '', hint: '尚未执行规则预检' },
+      { key: 'precheck_failed', label: '预检未过', cnt: s.precheckFailedCount || 0, cls: (s.precheckFailedCount > 0 ? 'is-dead' : ''), hint: '命中违规需修正' },
+      { key: 'awaiting_sampling', label: '待抽检', cnt: s.awaitingSamplingCount || 0, cls: '', hint: (s.samplingRejectedCount > 0 ? ('另有 ' + s.samplingRejectedCount + ' 包抽检驳回') : '稳定期批次抽检') },
       { key: 'ready', label: '可投放', cnt: s.readyCount, cls: 'is-ready', hint: 'Bot 领取 → 建广告 → 回填' },
-      { key: 'ad_created', label: '已建广告', cnt: s.adCreatedCount, cls: 'is-boss', hint: '步骤 3 暂停态等拍板' },
-      { key: 'delivering', label: '投放中', cnt: s.deliveringCount, cls: 'is-live', hint: '步骤 4 按产品 ID 回传' },
+      { key: 'ad_created', label: '已建广告', cnt: s.adCreatedCount, cls: 'is-boss', hint: '暂停态待拍板' },
+      { key: 'delivering', label: '投放中', cnt: s.deliveringCount, cls: 'is-live', hint: '按产品 ID 回传' },
       { key: 'paused_void', label: '已暂停 / 作废', cnt: s.pausedVoidCount, cls: 'is-dead' }
     ];
     var insight = state.meta && state.meta.closedLoopInsight;
@@ -367,7 +397,7 @@
       '<div class="adf-sm-top">' +
         '<div>' +
           '<span class="adf-sm-title">成品包流转总览</span>' +
-          '<span class="pg-m" style="margin-left:10px">商品测试确认可用素材 → 流转台筛选确认 → 选定形式生成成品包 → 预检抽检 → 拍板投放</span>' +
+          '<span class="pg-m" style="margin-left:10px">商品测试标「可用」送入 → 本次留用 → 选形式并核验商品建档生成成品包 → 预检放行 → 拍板投放</span>' +
         '</div>' +
         (insight ? '<span class="tag tag-ok">↺ ' + esc(insight.message) + '</span>' : '') +
       '</div>' +
@@ -386,7 +416,7 @@
   }
 
   /* ==========================================================
-     步骤 1（① 素材确认与生成）：逐条预览筛选确认 → 选定投放形式 → 生成成品包
+     步骤 1（① 本次留用与生成）：默认保留已确认素材（仅剔除这次不投的）→ 选定投放形式 → 核验 7 项建档后生成成品包
      ========================================================== */
 
   function renderFlowProductCard(item, isViewer) {
@@ -401,29 +431,30 @@
     selectedIds.forEach(function (id) { selectedSet[id] = true; });
     var confirmedCrs = allCrs.filter(function (c) { return Boolean(selectedSet[String(c.id)]); });
 
-    var isStep1Confirmed = Boolean(item.creativesConfirmed && confirmedCrs.length > 0 && !state.editingCreativesPid[pid]);
-    var curFmt = isStep1Confirmed ? (item.deliveryFormat || '') : '';
+    // 商品测试已确认「可用」的素材默认全部留用；仅当操作人主动展开调整剔除时显示完整列表
+    var isEditingKeep = Boolean(state.editingCreativesPid[pid]) || allCrs.length === 0;
+    var hasRetained = confirmedCrs.length > 0;
+    var curFmt = item.deliveryFormat || '';
     var recFmt = recommendFormatForCreatives(confirmedCrs.length ? confirmedCrs : allCrs);
     var recMeta = FORMAT_META[recFmt] || FORMAT_META.image;
 
-    var step1Cls = isStep1Confirmed ? 'is-done' : 'is-active';
-    var step2Cls = !isStep1Confirmed ? 'is-locked' : (curFmt ? 'is-done' : 'is-active');
-    var step3Cls = (isStep1Confirmed && curFmt && r.passed) ? 'is-active' : 'is-locked';
+    var step1Cls = hasRetained ? (isEditingKeep ? 'is-active' : 'is-done') : 'is-active';
+    var step2Cls = !hasRetained ? 'is-locked' : (curFmt ? 'is-done' : 'is-active');
+    var step3Cls = (hasRetained && curFmt) ? 'is-active' : 'is-locked';
 
-    // Step 1 Body: Visual screening cards OR compact confirmed summary
+    // Stage 1 Body: 本次留用（默认已全部保留，点击「调整本次留用」可剔除本次不投的素材）
     var step1Html = '';
-    if (!isStep1Confirmed) {
+    if (isEditingKeep) {
       step1Html = '<div class="adf-stage-panel is-active">' +
         '<div class="adf-stage-hd">' +
           '<div>' +
             '<span class="adf-stage-num">1</span>' +
-            '<strong>逐条预览并确认留用素材</strong>' +
-            '<span class="pg-m" style="margin-left:8px">可看大图与完整文案，勾选要参与合成的素材，取消勾选即可剔除</span>' +
+            '<strong>本次留用素材（默认保留已确认素材，取消勾选即剔除这次不投的）</strong>' +
           '</div>' +
           (!isViewer
             ? '<div style="display:flex;gap:6px;align-items:center">' +
-                '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-card-select-all" data-pid="' + pid + '">全选 (' + allCrs.length + ')</button>' +
-                '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-pick-prod-creatives" data-pid="' + pid + '">+ 从商品测试增补</button>' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-card-select-all" data-pid="' + pid + '">全部留用 (' + allCrs.length + ')</button>' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-pick-prod-creatives" data-pid="' + pid + '">+ 补送已确认素材</button>' +
               '</div>'
             : '') +
         '</div>' +
@@ -442,21 +473,21 @@
                 return '<div class="adf-cr-screen-card' + (checked ? ' is-checked' : ' is-excluded') + '">' +
                   '<div class="adf-cr-screen-media">' +
                     '<img src="' + esc(imgSrc) + '" alt="' + esc(cr.code) + '" data-act="zoom-look" data-url="' + esc(imgSrc) + '" data-key="' + esc(cr.code) + '" data-title="' + esc(cr.code + ' · ' + (cr.title || '')) + '" title="点击放大查看高清图">' +
-                    '<span class="adf-cr-img-tag ' + (hasDedImg ? 'is-ded' : 'is-orig') + '">' + (hasDedImg ? '测试配图' : '商品主图') + '</span>' +
+                    '<span class="adf-cr-img-tag ' + (hasDedImg ? 'is-ded' : 'is-orig') + '">' + (hasDedImg ? '候选配图' : '商品主图') + '</span>' +
                   '</div>' +
                   '<div class="adf-cr-screen-main">' +
                     '<div class="adf-cr-screen-top">' +
                       '<label class="adf-cr-chk-lbl">' +
                         (!isViewer ? '<input type="checkbox" data-act="adf-card-cr-toggle" data-pid="' + pid + '" data-cid="' + esc(cid) + '"' + (checked ? ' checked' : '') + '>' : '') +
                         '<span class="adf-cr-code tnum">' + esc(cr.code) + '</span>' +
-                        '<span class="adf-cr-state-pill ' + (checked ? 'is-keep' : 'is-drop') + '">' + (checked ? '保留使用' : '已剔除不用') + '</span>' +
+                        '<span class="adf-cr-state-pill ' + (checked ? 'is-keep' : 'is-drop') + '">' + (checked ? '本次留用' : '本次剔除') + '</span>' +
                       '</label>' +
                       '<div class="adf-cr-screen-tags">' +
                         '<span class="tag ' + csm.cls + '">' + esc(csm.label) + '</span>' +
                         '<span class="tag tag-blue">' + esc(CREATIVE_TYPE_LABELS[cr.creativeType] || cr.creativeTypeLabel || cr.creativeType) + '</span>' +
                         '<span class="tag tag-gray">' + esc(CHANNEL_LABELS[cr.targetChannel] || cr.targetChannel || 'Facebook') + '</span>' +
                         (!isViewer && allCrs.length > 1
-                          ? '<button type="button" class="btn btn-ghost btn-xs" style="height:22px;padding:0 6px;color:var(--ink-3)" data-act="adf-remove-one-cr" data-pid="' + pid + '" data-cid="' + esc(cid) + '" title="从当前流转商品中彻底移除该条素材">移除</button>'
+                          ? '<button type="button" class="btn btn-ghost btn-xs" style="height:22px;padding:0 6px;color:var(--ink-3)" data-act="adf-remove-one-cr" data-pid="' + pid + '" data-cid="' + esc(cid) + '" title="从当前流转商品中移除该条素材">移除</button>'
                           : '') +
                       '</div>' +
                     '</div>' +
@@ -474,16 +505,14 @@
             '</div>' +
             (!isViewer
               ? '<div class="adf-stage-ft">' +
-                  '<span class="pg-m tnum">已勾选保留 <b>' + selectedIds.length + '</b> / ' + allCrs.length + ' 条素材</span>' +
+                  '<span class="pg-m tnum">本次留用 <b>' + selectedIds.length + '</b> / ' + allCrs.length + ' 条素材</span>' +
                   '<div style="display:flex;gap:8px">' +
-                    (state.editingCreativesPid[pid] && item.creativesConfirmed
-                      ? '<button type="button" class="btn btn-ghost btn-sm" data-act="adf-cancel-edit-creatives" data-pid="' + pid + '">取消</button>'
-                      : '') +
-                    '<button type="button" class="btn btn-primary btn-sm" data-act="adf-confirm-creatives" data-pid="' + pid + '"' + (!selectedIds.length ? ' disabled' : '') + '>确认使用已勾选素材 (' + selectedIds.length + ' 条) → 下一步选形式</button>' +
+                    '<button type="button" class="btn btn-ghost btn-sm" data-act="adf-cancel-edit-creatives" data-pid="' + pid + '">取消</button>' +
+                    '<button type="button" class="btn btn-primary btn-sm" data-act="adf-confirm-creatives" data-pid="' + pid + '"' + (!selectedIds.length ? ' disabled' : '') + '>保存本次留用 (' + selectedIds.length + ' 条)</button>' +
                   '</div>' +
                 '</div>'
               : '')
-          : '<div class="pg-m" style="padding:12px 0;color:var(--danger)">尚未选入可用素材，请点击「从商品测试增补」选择已确认素材。</div>') +
+          : '<div class="pg-m" style="padding:12px 0;color:var(--danger)">尚未选入已确认素材，请前往「商品测试」确认可用素材后送入，或点击上方「+ 补送已确认素材」。</div>') +
       '</div>';
     } else {
       step1Html = '<div class="adf-stage-done-bar">' +
@@ -496,37 +525,30 @@
             }).join('') +
           '</div>' +
           '<div>' +
-            '<div style="font-size:12.5px;font-weight:700;color:var(--ink)">第 1 步已确认：保留 ' + confirmedCrs.length + ' 条素材（' + esc(confirmedCrs.map(function (c) { return c.code; }).join('、')) + '）</div>' +
-            '<div class="pg-m">已自动转台湾繁中并对齐实时站内价 NT$' + fmtNum(item.sellPrice) + (allCrs.length > confirmedCrs.length ? (' · 已剔除 ' + (allCrs.length - confirmedCrs.length) + ' 条不用素材') : '') + '</div>' +
+            '<div style="font-size:12.5px;font-weight:700;color:var(--ink)">本次留用 ' + confirmedCrs.length + ' 条素材（' + esc(confirmedCrs.map(function (c) { return c.code; }).join('、')) + '）</div>' +
+            '<div class="pg-m">来自商品测试已确认「可用」候选素材 · 默认全部留用' + (allCrs.length > confirmedCrs.length ? (' · 已剔除 ' + (allCrs.length - confirmedCrs.length) + ' 条本次不投') : '') + '</div>' +
           '</div>' +
         '</div>' +
         (!isViewer
-          ? '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-reopen-creatives" data-pid="' + pid + '">重新筛选素材</button>'
+          ? '<div style="display:flex;gap:6px;align-items:center">' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-reopen-creatives" data-pid="' + pid + '">调整本次留用 / 剔除</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-pick-prod-creatives" data-pid="' + pid + '">+ 补送素材</button>' +
+            '</div>'
           : '') +
       '</div>';
     }
 
-    // Archive warning bar (only shown if 7/7 archive has missing items once Step 1 is confirmed)
-    var archiveAlertHtml = '';
-    if (isStep1Confirmed && !r.passed) {
-      var missingLabels = (r.checks || []).filter(function (c) { return !c.passed; }).map(function (c) { return c.label + '（' + c.reason + '）'; });
-      archiveAlertHtml = '<div class="adf-arch-warn">' +
-        '<div><strong>7 项产品建档待补全（当前 ' + r.passedCount + '/' + totalArchChecks + '）：</strong><span>' + esc(missingLabels.join('；')) + '</span></div>' +
-        (!isViewer ? '<button type="button" class="btn btn-primary btn-xs" data-act="adf-edit-archive" data-pid="' + pid + '">补全 7 项建档</button>' : '') +
-      '</div>';
-    }
-
-    // Step 2 Body: Select Delivery Format (ONLY shown after Step 1 creatives are confirmed & 7/7 archive passed)
+    // Stage 2 Body: Select Delivery Format (ALWAYS available once >=1 creative is retained — NOT blocked by 7-field archive!)
     var step2Html = '';
-    if (isStep1Confirmed && r.passed) {
+    if (hasRetained) {
       step2Html = '<div class="adf-stage-panel' + (!curFmt ? ' is-active' : '') + '">' +
         '<div class="adf-stage-hd">' +
           '<div>' +
             '<span class="adf-stage-num">' + (curFmt ? '✓' : '2') + '</span>' +
             '<strong>选定投放形式</strong>' +
-            '<span class="tag tag-ok" style="margin-left:8px">按已确认素材推荐：' + esc(recMeta.label) + '</span>' +
+            '<span class="tag tag-ok" style="margin-left:8px">按留用素材推荐：' + esc(recMeta.label) + '</span>' +
           '</div>' +
-          '<span class="pg-m">选什么只生成什么，零多余素材</span>' +
+          '<span class="pg-m">选什么只生成什么，成品图与成品视频在下一步合成</span>' +
         '</div>' +
         '<div class="adf-format-choices">' +
           ['image', 'video', 'both'].map(function (fk) {
@@ -545,9 +567,9 @@
       '</div>';
     }
 
-    // Step 3 Body: Generate Finished Package (ONLY shown after Step 1 confirmed + Step 2 format selected)
+    // Stage 3 Body: Check 7-Field Product Archive right before Generating Finished Package
     var step3Html = '';
-    if (isStep1Confirmed && r.passed && curFmt) {
+    if (hasRetained && curFmt) {
       var curFmtMeta = FORMAT_META[curFmt] || FORMAT_META.image;
       var genErr = state.generateErrors && state.generateErrors[pid];
       var genErrHtml = '';
@@ -569,24 +591,42 @@
             : '<div style="margin-top:6px">' + esc(genErr.message || '') + '</div>') +
         '</div>';
       }
-      step3Html = '<div class="adf-stage-panel is-active adf-gen-panel">' +
-        '<div class="adf-gen-panel-l">' +
-          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-            '<span class="adf-stage-num">3</span>' +
-            '<strong>生成「' + esc(curFmtMeta.label) + '」成品包</strong>' +
-            '<span class="pg-m">' + esc(curFmtMeta.desc) + '</span>' +
+
+      var archPreGenHtml = '';
+      if (!r.passed) {
+        var missingLabels = (r.checks || []).filter(function (c) { return !c.passed; }).map(function (c) { return c.label + '（' + c.reason + '）'; });
+        archPreGenHtml = '<div class="adf-arch-warn">' +
+          '<div><strong>生成成品包前需补齐 7 项商品资料建档（当前 ' + r.passedCount + '/' + totalArchChecks + '）：</strong><span>' + esc(missingLabels.join('；')) + '</span></div>' +
+          (!isViewer ? '<button type="button" class="btn btn-primary btn-xs" data-act="adf-edit-archive" data-pid="' + pid + '">去补齐 7 项商品资料</button>' : '') +
+        '</div>';
+      }
+
+      step3Html = archPreGenHtml +
+        '<div class="adf-stage-panel' + (r.passed ? ' is-active' : '') + ' adf-gen-panel">' +
+          '<div class="adf-gen-panel-l">' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+              '<span class="adf-stage-num">3</span>' +
+              '<strong>生成「' + esc(curFmtMeta.label) + '」成品包</strong>' +
+              (r.passed
+                ? '<span class="tag tag-ok">✓ 7 项商品建档齐套 (7/7)</span>'
+                : '<span class="tag tag-warn">商品建档 ' + r.passedCount + '/' + totalArchChecks + ' 待补齐</span>') +
+              '<span class="pg-m">' + esc(curFmtMeta.desc) + '</span>' +
+            '</div>' +
+            '<div class="pg-m" style="margin-top:3px">锁定落地页：<span class="tnum">' + esc(item.landingPageUrl || '未配置') + '</span></div>' +
           '</div>' +
-          '<div class="pg-m" style="margin-top:3px">锁定落地页：<span class="tnum">' + esc(item.landingPageUrl || '未配置') + '</span></div>' +
-        '</div>' +
-        (!isViewer
-          ? '<button type="button" class="btn btn-primary" data-act="adf-generate-pkg" data-pid="' + pid + '"' + (isGenerating ? ' disabled' : '') + '>' +
-              (isGenerating
-                ? '正在合成成品并检查比例与分辨率…'
-                : ('生成「' + curFmtMeta.label + '」成品包 →')) +
-            '</button>'
-          : '') +
-      '</div>' + genErrHtml;
+          (!isViewer
+            ? '<button type="button" class="btn btn-primary" data-act="adf-generate-pkg" data-pid="' + pid + '"' + ((isGenerating || !r.passed) ? ' disabled' : '') + (!r.passed ? ' title="请先补齐上方 7 项商品资料建档后再生成成品包"' : '') + '>' +
+                (isGenerating
+                  ? '正在合成成品并检查比例与分辨率…'
+                  : ('生成「' + curFmtMeta.label + '」成品包 →')) +
+              '</button>'
+            : '') +
+        '</div>' + genErrHtml;
     }
+
+    var latestSubMeta = latestPkg
+      ? (SUB_STATUS_META[latestPkg.subStatus] || STATUS_META[latestPkg.status] || STATUS_META.pending_review)
+      : null;
 
     return '<div class="adf-flow-card' + (state.focusedPid === pid ? ' is-focused' : '') + '" id="adf_flow_card_' + pid + '">' +
       '<div class="adf-prod-hd">' +
@@ -595,35 +635,33 @@
           '<div class="adf-prod-idrow">' +
             '<span class="adf-pid-pill tnum">产品 ID #' + pid + '</span>' +
             (item.sourceSetCode ? '<span class="tag tag-purple" title="' + esc(item.sourceSetName || '') + '">测试集 ' + esc(item.sourceSetCode) + '</span>' : '') +
-            '<button type="button" class="tag ' + (r.passed ? 'tag-ok' : 'tag-warn') + '" style="cursor:pointer;border:0" data-act="adf-edit-archive" data-pid="' + pid + '" title="点击查看或编辑 7 项产品建档">7项建档 ' + r.passedCount + '/' + totalArchChecks + ' ' + (r.passed ? '已齐套' : '待补全') + '</button>' +
-            (latestPkg ? '<button type="button" class="tag ' + ((STATUS_META[latestPkg.status] && STATUS_META[latestPkg.status].cls) || 'tag-gray') + '" style="cursor:pointer;border:0" data-act="adf-open-pkg" data-id="' + esc(latestPkg.id) + '">最新包 ' + esc(latestPkg.packageCode) + ' · ' + esc(latestPkg.statusLabel) + ' ↗</button>' : '') +
+            '<button type="button" class="tag ' + (r.passed ? 'tag-ok' : 'tag-warn') + '" style="cursor:pointer;border:0" data-act="adf-edit-archive" data-pid="' + pid + '" title="点击查看或补全 7 项商品资料建档（生成成品包前核验）">商品资料 ' + r.passedCount + '/' + totalArchChecks + '</button>' +
+            (latestPkg ? '<button type="button" class="tag ' + latestSubMeta.cls + '" style="cursor:pointer;border:0" data-act="adf-open-pkg" data-id="' + esc(latestPkg.id) + '">最新包 ' + esc(latestPkg.packageCode) + ' · ' + esc(latestPkg.subStatusLabel || latestPkg.statusLabel) + ' ↗</button>' : '') +
           '</div>' +
           '<div class="adf-prod-title" title="' + esc(item.titleZhTw || item.rawTitle) + '">' + esc(item.titleZhTw || item.rawTitle) + '</div>' +
           '<div class="adf-prod-nums tnum">' +
             '<span>售价 <b>NT$' + fmtNum(item.sellPrice) + '</b></span>' +
             '<span>预估毛利 <b>' + item.grossMarginPct + '%</b></span>' +
             '<span class="' + (item.totalStock <= 0 ? 'txt-danger' : '') + '">库存 <b>' + fmtNum(item.totalStock) + ' 件</b></span>' +
-            (item.suggestedDailyBudget ? '<span>测款参考 <b>NT$' + fmtNum(item.suggestedDailyBudget) + '/日</b></span>' : '') +
           '</div>' +
         '</div>' +
         (!isViewer
           ? '<div style="display:flex;gap:6px;flex-shrink:0;align-items:center">' +
-              '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-edit-archive" data-pid="' + pid + '">7项建档</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-edit-archive" data-pid="' + pid + '">商品建档</button>' +
               '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-del-product" data-pid="' + pid + '" title="从流转台移除">移除</button>' +
             '</div>'
           : '') +
       '</div>' +
 
       '<div class="adf-card-stepper">' +
-        '<div class="adf-cstep ' + step1Cls + '"><i>' + (isStep1Confirmed ? '✓' : '1') + '</i><span>确认素材 (' + confirmedCrs.length + '条)</span></div>' +
+        '<div class="adf-cstep ' + step1Cls + '"><i>' + (hasRetained && !isEditingKeep ? '✓' : '1') + '</i><span>本次留用 (' + confirmedCrs.length + '条)</span></div>' +
         '<span class="adf-cstep-sep">→</span>' +
         '<div class="adf-cstep ' + step2Cls + '"><i>' + (curFmt ? '✓' : '2') + '</i><span>选投放形式' + (curFmt && FORMAT_META[curFmt] ? ('：' + FORMAT_META[curFmt].label) : '') + '</span></div>' +
         '<span class="adf-cstep-sep">→</span>' +
-        '<div class="adf-cstep ' + step3Cls + '"><i>3</i><span>生成成品包</span></div>' +
+        '<div class="adf-cstep ' + step3Cls + '"><i>3</i><span>核验建档并生成成品包</span></div>' +
       '</div>' +
 
       step1Html +
-      archiveAlertHtml +
       step2Html +
       step3Html +
     '</div>';
@@ -646,17 +684,14 @@
 
     var toolbar = '<div class="adf-sec-bar">' +
       '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
-        '<strong>步骤 1 · 确认素材 → 选定投放形式 → 生成成品包（' + list.length + ' 款）</strong>' +
-        '<span class="pg-m">仅接收「商品测试」已确认可用素材 · 逐条预览勾选后再选形式生成</span>' +
+        '<strong>步骤 1 · 本次留用 → 选定投放形式 → 生成成品包（' + list.length + ' 款）</strong>' +
+        '<span class="pg-m">主路径由「商品测试」标为「可用」后送入；默认保留已确认素材，可按需剔除这次不投的</span>' +
         (unextractedConfirmed > 0
-          ? '<span class="tag tag-purple">商品测试还有 ' + unextractedConfirmed + ' 条新确认素材待拉取</span>'
+          ? '<span class="tag tag-purple">商品测试还有 ' + unextractedConfirmed + ' 条已确认可用素材未送入</span>'
           : '') +
       '</div>' +
       '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
         (ctx && ctx.renderSearchBox ? ctx.renderSearchBox('adf_kw', state.kw, '搜产品 ID / 繁中名称 / 测试集号…', 230) : '') +
-        (!isViewer
-          ? '<button type="button" class="btn btn-subtle btn-sm" data-act="adf-open-enroll">' + ico('plus', 'sm') + ' 从商品测试选择已确认素材</button>'
-          : '') +
       '</div>' +
     '</div>';
 
@@ -664,15 +699,14 @@
       return toolbar +
         '<div class="adf-empty">' +
           '<div class="adf-empty-title">当前暂无待处理的广告流转素材</div>' +
-          '<p class="pg-m">' + (totalConfirmed > 0
-            ? ('「商品测试」已有 ' + totalConfirmed + ' 条已确认可用素材，点击下方按钮即可选择送入流转台。')
-            : '请先在「商品测试」选商品、按平台生成素材并点击「确认可用」，随后一键送入广告流转。') + '</p>' +
+          '<p class="pg-m">请先在「商品测试」选商品、按渠道生成候选素材并标为「可用」，然后直接点击「送入广告流转」。' +
+            (totalConfirmed > 0 ? ('（当前商品测试已有 ' + totalConfirmed + ' 条可用素材，也可点击右侧按钮补送）') : '') + '</p>' +
           (!isViewer
             ? '<div style="display:flex;gap:10px;justify-content:center;margin-top:12px">' +
+                '<button type="button" class="btn btn-primary" data-act="adf-goto-ptest">前往「商品测试」送入可用素材 →</button>' +
                 (totalConfirmed > 0
-                  ? '<button type="button" class="btn btn-primary" data-act="adf-open-enroll">' + ico('plus', 'sm') + ' 从商品测试选择已确认素材 (' + totalConfirmed + ' 条)</button>'
+                  ? '<button type="button" class="btn btn-ghost" data-act="adf-open-enroll">' + ico('plus', 'sm') + ' 补送已确认素材 (' + totalConfirmed + ' 条)</button>'
                   : '') +
-                '<button type="button" class="btn ' + (totalConfirmed > 0 ? 'btn-ghost' : 'btn-primary') + '" data-act="adf-goto-ptest">前往「商品测试」确认素材 →</button>' +
               '</div>'
             : '') +
         '</div>';
@@ -720,6 +754,15 @@
     '</div>';
   }
 
+  function getPkgSubStatus(p) {
+    if (p && p.subStatus && SUB_STATUS_META[p.subStatus]) return p.subStatus;
+    if (!p || p.status !== 'pending_review') return (p && p.status) || 'awaiting_precheck';
+    if (p.samplingStatus === 'rejected' || p.pipelineStage === 'sampling_rejected') return 'sampling_rejected';
+    if (!p.precheckCheckedAt) return 'awaiting_precheck';
+    if (!p.precheckPassed) return 'precheck_failed';
+    return 'awaiting_sampling';
+  }
+
   function renderPackagesView() {
     var pkgs = state.packages || [];
     var filter = state.pkgStatusFilter || 'all';
@@ -728,12 +771,34 @@
     var curMode = (state.settings && state.settings.samplingMode) || 'full_100';
 
     var precheckPassedWaitingSample = pkgs.filter(function (p) {
-      return p.status === 'pending_review' && p.precheckPassed && p.samplingStatus === 'pending';
+      return getPkgSubStatus(p) === 'awaiting_sampling';
     });
     var pendingBatches = (state.samplingBatches || []).filter(function (b) { return b.status === 'pending'; });
 
+    var countByFilter = {
+      awaiting_precheck: 0,
+      precheck_failed: 0,
+      awaiting_sampling: 0,
+      sampling_rejected: 0,
+      ready: 0,
+      ad_created: 0,
+      delivering: 0,
+      paused_void: 0
+    };
+    pkgs.forEach(function (p) {
+      var ss = getPkgSubStatus(p);
+      if (countByFilter[ss] !== undefined) countByFilter[ss]++;
+    });
+
     var filtered = pkgs.filter(function (p) {
-      if (filter !== 'all' && p.status !== filter) return false;
+      var ss = getPkgSubStatus(p);
+      if (filter !== 'all') {
+        if (filter === 'pending_review') {
+          if (p.status !== 'pending_review') return false;
+        } else if (ss !== filter && p.status !== filter) {
+          return false;
+        }
+      }
       if (kw) {
         var hay = (p.packageCode + ' ' + p.productId + ' ' + p.titleZhTw + ' ' + p.metaCampaignId + ' ' + (p.sourceCreativeCodes || []).join(' ')).toLowerCase();
         if (hay.indexOf(kw) < 0) return false;
@@ -741,18 +806,24 @@
       return true;
     });
 
+    var samplingDesc = curMode === 'full_100'
+      ? '当前为 <b>全检直通模式</b>：规则预检（禁用词 / 未确认承诺 / 站内实时比价 / LOGO 完整性）全部通过且无问题时，成品包<b>自动进入「可投放」</b>，无需额外人工批次放行；抽检仅用于切换为「稳定期抽检 (10%)」后按比例抽查。'
+      : '当前为 <b>稳定期批次抽检 (10%)</b>：规则预检通过后进入「待抽检」，发起抽检批次核验样本并放行；抽检时支持仅驳回不合格的单个包，不影响同批其余合格包。当前待抽检：<b>' + precheckPassedWaitingSample.length + '</b> 包';
+
     var samplingBanner = '<div class="adf-batch-card">' +
       '<div class="adf-batch-l">' +
-        '<div><strong>步骤 2 · 规则预检、批次抽检与 Bot 建广告跟踪</strong></div>' +
-        '<div class="pg-m">规则预检（禁用词 / 未确认承诺 / 站内实时比价 / LOGO 完整性）通过后，按批次抽检放行解锁「可投放」；解锁后实时跟踪 Bot「领取 → 建广告 → 回填」节点。当前待抽检：<b>' + precheckPassedWaitingSample.length + '</b> 包</div>' +
+        '<div><strong>步骤 2 · 规则预检、抽检放行与 Bot 建广告跟踪</strong></div>' +
+        '<div class="pg-m">' + samplingDesc + '</div>' +
       '</div>' +
       (!isViewer
         ? '<div class="adf-batch-r">' +
             '<div class="seg-group">' +
-              '<button type="button" class="seg-btn' + (curMode === 'full_100' ? ' on' : '') + '" data-act="adf-set-sample-mode" data-v="full_100">首批全检 (100%)</button>' +
+              '<button type="button" class="seg-btn' + (curMode === 'full_100' ? ' on' : '') + '" data-act="adf-set-sample-mode" data-v="full_100">全检直通 (预检通过直进可投放)</button>' +
               '<button type="button" class="seg-btn' + (curMode === 'stable_10' ? ' on' : '') + '" data-act="adf-set-sample-mode" data-v="stable_10">稳定期抽检 (10%)</button>' +
             '</div>' +
-            '<button type="button" class="btn btn-primary btn-sm" data-act="adf-create-batch"' + (!precheckPassedWaitingSample.length ? ' disabled' : '') + '>生成抽检批次 (' + precheckPassedWaitingSample.length + ')</button>' +
+            ((curMode === 'stable_10' || precheckPassedWaitingSample.length > 0)
+              ? '<button type="button" class="btn btn-primary btn-sm" data-act="adf-create-batch"' + (!precheckPassedWaitingSample.length ? ' disabled' : '') + '>生成抽检批次 (' + precheckPassedWaitingSample.length + ')</button>'
+              : '') +
           '</div>'
         : '') +
     '</div>';
@@ -760,57 +831,111 @@
     var pendingBatchesHtml = pendingBatches.length
       ? '<div class="adf-pending-batches">' +
           pendingBatches.map(function (b) {
-            return '<div class="adf-pbatch-item">' +
-              '<div>' +
-                '<span class="tag tag-purple">' + esc(b.batchCode) + '</span> ' +
-                '<strong>' + (b.samplingMode === 'full_100' ? '首批全检 (100%)' : '稳定期批次抽检 (10%)') + '</strong> · ' +
-                '<span class="tnum">本批共 <b>' + b.totalCount + '</b> 包，抽中核验 <b>' + b.sampledCount + '</b> 包</span> ' +
-                '<span class="pg-m">（抽中样本：' + b.sampledPackageIds.map(function (id) {
-                  var hit = pkgs.find(function (x) { return x.id === id; });
-                  return hit ? hit.packageCode : id;
-                }).join('、') + '）</span>' +
+            var rejMap = (state.batchRejectChecked && state.batchRejectChecked[b.id]) || {};
+            var batchPkgIds = Array.isArray(b.packageIds) ? b.packageIds : [];
+            var sampledSet = {};
+            (b.sampledPackageIds || []).forEach(function (sid) { sampledSet[sid] = true; });
+            var checkedRejIds = batchPkgIds.filter(function (pid) { return Boolean(rejMap[pid]); });
+            var passRemainCnt = batchPkgIds.length - checkedRejIds.length;
+
+            var pkgChipsHtml = '<div class="adf-pbatch-pkgs">' +
+              batchPkgIds.map(function (pkgId) {
+                var hit = pkgs.find(function (x) { return x.id === pkgId; });
+                var isRej = Boolean(rejMap[pkgId]);
+                var isSampled = Boolean(sampledSet[pkgId]);
+                return '<div class="adf-pbatch-pkg-chip' + (isRej ? ' is-rej' : '') + '">' +
+                  (!isViewer
+                    ? '<label class="adf-pbatch-chk" title="勾选表示此包抽检不合格，仅驳回此包">' +
+                        '<input type="checkbox" data-act="adf-batch-rej-toggle" data-bid="' + esc(b.id) + '" data-pkg-id="' + esc(pkgId) + '"' + (isRej ? ' checked' : '') + '>' +
+                        '<span>' + (isRej ? '标为不合格' : '合格') + '</span>' +
+                      '</label>'
+                    : '') +
+                  '<button type="button" class="adf-link-btn tnum" data-act="adf-open-pkg" data-id="' + esc(pkgId) + '">' +
+                    esc(hit ? (hit.packageCode + ' (#' + hit.productId + ')') : pkgId) +
+                  '</button>' +
+                  (isSampled ? '<span class="tag tag-purple" style="font-size:10px;padding:1px 5px">抽中样本</span>' : '') +
+                '</div>';
+              }).join('') +
+            '</div>';
+
+            return '<div class="adf-pbatch-item is-detailed">' +
+              '<div class="adf-pbatch-hd">' +
+                '<div>' +
+                  '<span class="tag tag-purple">' + esc(b.batchCode) + '</span> ' +
+                  '<strong>' + (b.samplingMode === 'full_100' ? '全检批次' : '稳定期批次抽检 (10%)') + '</strong> · ' +
+                  '<span class="tnum">本批共 <b>' + batchPkgIds.length + '</b> 包，抽中核验 <b>' + b.sampledCount + '</b> 包</span>' +
+                  '<span class="pg-m" style="margin-left:8px">（若个别包不合格，勾选对应包即可单独驳回，不连带影响同批合格包）</span>' +
+                '</div>' +
+                (!isViewer
+                  ? '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+                      (passRemainCnt > 0
+                        ? '<button type="button" class="btn btn-primary btn-xs" data-act="adf-review-batch" data-id="' + esc(b.id) + '" data-decision="approve">' +
+                            (checkedRejIds.length > 0
+                              ? ('✓ 放行其余 ' + passRemainCnt + ' 个合格包（并驳回勾选 ' + checkedRejIds.length + ' 个）')
+                              : ('✓ 全部合格通过（' + passRemainCnt + ' 包）→ 解锁可投放')) +
+                          '</button>'
+                        : '') +
+                      (checkedRejIds.length > 0
+                        ? '<button type="button" class="btn btn-danger btn-xs" data-act="adf-review-batch" data-id="' + esc(b.id) + '" data-decision="reject_selected">✕ 仅驳回已勾选 ' + checkedRejIds.length + ' 个包</button>'
+                        : '') +
+                    '</div>'
+                  : '') +
               '</div>' +
-              (!isViewer
-                ? '<div style="display:flex;gap:8px">' +
-                    '<button type="button" class="btn btn-primary btn-xs" data-act="adf-review-batch" data-id="' + esc(b.id) + '" data-decision="approve">✓ 批次抽检通过 → 解锁「可投放」</button>' +
-                    '<button type="button" class="btn btn-danger btn-xs" data-act="adf-review-batch" data-id="' + esc(b.id) + '" data-decision="reject">✕ 驳回整批</button>' +
-                  '</div>'
-                : '') +
+              pkgChipsHtml +
             '</div>';
           }).join('') +
         '</div>'
       : '';
 
+    var filterDefs = [
+      ['all', '全部 (' + pkgs.length + ')'],
+      ['awaiting_precheck', '待预检 (' + countByFilter.awaiting_precheck + ')'],
+      ['precheck_failed', '预检未过 (' + countByFilter.precheck_failed + ')'],
+      ['awaiting_sampling', '待抽检 (' + countByFilter.awaiting_sampling + ')'],
+      ['sampling_rejected', '抽检驳回 (' + countByFilter.sampling_rejected + ')'],
+      ['ready', '可投放 (' + countByFilter.ready + ')'],
+      ['ad_created', '已建广告 (' + countByFilter.ad_created + ')'],
+      ['delivering', '投放中 (' + countByFilter.delivering + ')'],
+      ['paused_void', '已暂停/作废 (' + countByFilter.paused_void + ')']
+    ];
+
     var filterBar = '<div class="adf-sec-bar">' +
-      '<div class="seg-group">' +
-        [['all', '全部包 (' + pkgs.length + ')'], ['pending_review', '待检'], ['ready', '可投放'], ['ad_created', '已建广告'], ['delivering', '投放中'], ['paused_void', '已暂停/作废']].map(function (pair) {
+      '<div class="seg-group" style="flex-wrap:wrap">' +
+        filterDefs.map(function (pair) {
           return '<button type="button" class="seg-btn' + (filter === pair[0] ? ' on' : '') + '" data-act="adf-pkg-filter" data-v="' + pair[0] + '">' + pair[1] + '</button>';
         }).join('') +
       '</div>' +
-      (ctx && ctx.renderSearchBox ? ctx.renderSearchBox('adf_pkg_kw', state.kw, '搜包号 / 产品 ID / 素材编号 / Meta ID…', 250) : '') +
+      (ctx && ctx.renderSearchBox ? ctx.renderSearchBox('adf_pkg_kw', state.kw, '搜包号 / 产品 ID / 素材编号 / Meta ID…', 240) : '') +
     '</div>';
 
     if (!filtered.length) {
       return samplingBanner + pendingBatchesHtml + filterBar +
-        '<div class="adf-empty"><div class="adf-empty-title">当前筛选下暂无成品包</div><p class="pg-m">请先在「① 素材确认与生成」确认留用素材、选定投放形式并生成成品包。</p></div>';
+        '<div class="adf-empty"><div class="adf-empty-title">当前筛选下暂无成品包</div><p class="pg-m">请先在「① 本次留用与生成」选定投放形式、核验商品建档并生成成品包。</p></div>';
     }
 
     return samplingBanner + pendingBatchesHtml + filterBar +
       '<div class="pg-tbl-wrap"><table class="adm-tbl">' +
         '<thead><tr>' +
           '<th>成品包号 / 产品 ID</th>' +
-          '<th>确认素材 & 交付内容</th>' +
+          '<th>留用素材 & 交付内容</th>' +
           '<th>比例与分辨率检查</th>' +
           '<th>规则预检</th>' +
-          '<th>成品包状态</th>' +
+          '<th>当前状态</th>' +
           '<th>Bot 建广告进度（领取 → 建广告 → 回填）</th>' +
           '<th style="text-align:right">操作</th>' +
         '</tr></thead>' +
         '<tbody>' +
           filtered.map(function (p) {
-            var sm = STATUS_META[p.status] || STATUS_META.pending_review;
+            var ss = getPkgSubStatus(p);
+            var ssm = SUB_STATUS_META[ss] || STATUS_META[p.status] || STATUS_META.pending_review;
             var crCodes = p.sourceCreativeCodes || [];
             var failReasonTag = (p.inspectReport && p.inspectReport.failureSummaryLabel) || '比例或分辨率不合格';
+            var precheckTagHtml = !p.precheckCheckedAt
+              ? '<span class="tag tag-gray">待执行预检</span>'
+              : (p.precheckPassed
+                ? '<span class="tag tag-ok">✓ 预检通过</span>'
+                : '<span class="tag tag-danger">未通过 · ' + p.precheckIssues.length + ' 项问题</span>');
+
             return '<tr>' +
               '<td>' +
                 '<div style="display:flex;align-items:center;gap:10px">' +
@@ -830,12 +955,8 @@
                   ? '<span class="tag tag-ok">✓ 比例与分辨率合格</span>'
                   : '<span class="tag tag-danger">✕ ' + esc(failReasonTag) + '</span>') +
               '</td>' +
-              '<td>' +
-                (p.precheckPassed
-                  ? '<span class="tag tag-ok">✓ 预检通过</span>'
-                  : '<span class="tag tag-danger">拦截 · ' + p.precheckIssues.length + ' 项问题</span>') +
-              '</td>' +
-              '<td><span class="tag ' + sm.cls + '">' + esc(sm.label) + '</span></td>' +
+              '<td>' + precheckTagHtml + '</td>' +
+              '<td><span class="tag ' + ssm.cls + '">' + esc(p.subStatusLabel || ssm.label) + '</span></td>' +
               '<td>' + renderBotProgressHtml(p, true) + '</td>' +
               '<td style="text-align:right;white-space:nowrap">' +
                 '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-open-pkg" data-id="' + esc(p.id) + '">查看成品包</button>' +
@@ -850,7 +971,7 @@
   }
 
   /* ==========================================================
-     步骤 3（③ 拍板与投放）：Jason 后台专属拍板台
+     步骤 3（③ 拍板与投放）：后台拍板台（确认预算、出价、受众后启用投放）
      ========================================================== */
 
   function renderBossConsoleView() {
@@ -862,8 +983,8 @@
 
     var headerHtml = '<div class="adf-boss-banner">' +
       '<div>' +
-        '<h3>步骤 3 · 后台专属拍板台（确认预算与启用 → 正式投放）</h3>' +
-        '<p class="pg-m">Bot 在 Meta 建好的广告一律停在 <b>PAUSED（暂停状态）</b> 等待确认；在此确认预算并点击「拍板启用」后才下发激活指令开跑。' +
+        '<h3>步骤 3 · 后台拍板台（确认预算、出价与受众 → 正式投放）</h3>' +
+        '<p class="pg-m">Bot 在 Meta 建好的广告一律停在 <b>PAUSED（暂停状态）</b> 等待拍板；在此统一确认日预算、总预算上限、出价方式与目标受众，点击「确认拍板并启用」后才下发激活指令开跑。' +
         (pendingCmds.length ? (' 当前有 <b>' + pendingCmds.length + '</b> 条已拍板激活指令等待 Bot 同步回执。') : '') + '</p>' +
       '</div>' +
     '</div>';
@@ -874,6 +995,9 @@
           awaitingBoss.map(function (p) {
             var suggestedDaily = p.suggestedDailyBudget || Math.max(300, Math.round((p.priceSnapshot * 2.2) / 50) * 50);
             var suggestedTotal = p.suggestedTotalBudget || '';
+            var curBid = p.approvedBidStrategy || p.suggestedBidStrategy || 'lowest_cost';
+            var curBidAmt = p.approvedBidAmount != null ? p.approvedBidAmount : (p.suggestedBidAmount != null ? p.suggestedBidAmount : '');
+            var curAud = p.approvedTargetAudience || p.suggestedTargetAudience || '';
             var isQueued = p.pipelineStage === 'cmd_activate_queued';
             var coverAsset = p.assets.find(function (a) { return a.role === 'image_4x5' || a.role === 'video_cover_9x16' || a.mediaType === 'image'; });
             return '<div class="adf-boss-card">' +
@@ -894,12 +1018,19 @@
                 '</div>' +
               '</div>' +
               (!isViewer
-                ? '<div class="adf-boss-form">' +
-                    '<div class="field"><label>拍板日预算 (NT$/日' + (p.suggestedDailyBudget ? ' · 测款参考 ' + p.suggestedDailyBudget : '') + ')</label><input class="inp tnum" type="number" min="100" step="50" id="boss_daily_' + esc(p.id) + '" value="' + esc(p.approvedDailyBudget || suggestedDaily) + '"></div>' +
+                ? '<div class="adf-boss-form adf-boss-form-v2">' +
+                    '<div class="field"><label>拍板日预算 (NT$/日' + (p.suggestedDailyBudget ? ' · 历史参考 ' + p.suggestedDailyBudget : '') + ')</label><input class="inp tnum" type="number" min="100" step="50" id="boss_daily_' + esc(p.id) + '" value="' + esc(p.approvedDailyBudget || suggestedDaily) + '"></div>' +
                     '<div class="field"><label>总预算上限 (NT$ · 选填)</label><input class="inp tnum" type="number" min="100" step="100" id="boss_total_' + esc(p.id) + '" placeholder="不限或测试总预算" value="' + esc(p.approvedTotalBudget || suggestedTotal) + '"></div>' +
-                    '<div class="field"><label>拍板备注</label><input class="inp" type="text" id="boss_note_' + esc(p.id) + '" placeholder="如：首批冷启动测款" value="' + esc(p.bossNote || '') + '"></div>' +
+                    '<div class="field"><label>出价方式</label><select class="sel" id="boss_bid_' + esc(p.id) + '" style="width:100%">' +
+                      Object.keys(BID_STRATEGY_LABELS).map(function (bk) {
+                        return '<option value="' + bk + '"' + (curBid === bk ? ' selected' : '') + '>' + esc(BID_STRATEGY_LABELS[bk]) + '</option>';
+                      }).join('') +
+                    '</select></div>' +
+                    '<div class="field"><label>出价上限 / 目标值（选填）</label><input class="inp tnum" type="number" min="0" step="0.1" id="boss_bid_amt_' + esc(p.id) + '" placeholder="如 Cost Cap NT$ 或目标 ROAS" value="' + esc(curBidAmt) + '"></div>' +
+                    '<div class="field adf-boss-span2"><label>目标受众（年龄 / 地区 / 兴趣标签）</label><input class="inp" type="text" id="boss_aud_' + esc(p.id) + '" placeholder="如：台湾 22-45 岁女性 · 穿搭/运动/通勤兴趣" value="' + esc(curAud) + '"></div>' +
+                    '<div class="field"><label>拍板备注（选填）</label><input class="inp" type="text" id="boss_note_' + esc(p.id) + '" placeholder="如：首批冷启动测款" value="' + esc(p.bossNote || '') + '"></div>' +
                     '<div class="adf-boss-btns">' +
-                      '<button type="button" class="btn btn-primary" data-act="adf-boss-approve" data-id="' + esc(p.id) + '">✓ Jason 拍板启用</button>' +
+                      '<button type="button" class="btn btn-primary" data-act="adf-boss-approve" data-id="' + esc(p.id) + '">✓ 确认拍板并启用</button>' +
                       '<button type="button" class="btn btn-danger btn-sm" data-act="adf-pkg-pause" data-id="' + esc(p.id) + '">作废</button>' +
                     '</div>' +
                   '</div>'
@@ -911,13 +1042,18 @@
     var liveHtml = livePkgs.length
       ? '<div class="ai-cfg-card" style="margin-top:16px">' +
           '<div class="ai-cfg-hd"><h3>当前「投放中」成品包（' + livePkgs.length + '）</h3></div>' +
-          '<div class="pg-tbl-wrap"><table class="adm-tbl"><thead><tr><th>包号 / 产品 ID</th><th>形式</th><th>拍板预算</th><th>拍板人 / 时间</th><th>累计花费 / 7日ROAS</th><th style="text-align:right">管控</th></tr></thead><tbody>' +
+          '<div class="pg-tbl-wrap"><table class="adm-tbl"><thead><tr><th>包号 / 产品 ID</th><th>形式</th><th>拍板预算</th><th>出价与目标受众</th><th>拍板人 / 时间</th><th>累计花费 / 7日ROAS</th><th style="text-align:right">管控</th></tr></thead><tbody>' +
             livePkgs.map(function (p) {
+              var bidLbl = BID_STRATEGY_LABELS[p.approvedBidStrategy] || '最低单次成效';
               return '<tr>' +
                 '<td class="tnum"><b>' + esc(p.packageCode) + '</b> · PID #' + p.productId + '<div class="pg-m">' + esc(p.titleZhTw) + '</div></td>' +
                 '<td>' + esc(p.packageTypeLabel) + '</td>' +
                 '<td class="tnum"><b>NT$' + fmtNum(p.approvedDailyBudget || 0) + '/日</b>' + (p.approvedTotalBudget ? '<div class="pg-m">总上限 NT$' + fmtNum(p.approvedTotalBudget) + '</div>' : '') + '</td>' +
-                '<td>' + esc(p.approvedBy || 'Jason') + '<div class="pg-m">' + esc(p.approvedAt) + '</div></td>' +
+                '<td>' +
+                  '<div style="font-size:12px;font-weight:600">' + esc(bidLbl) + (p.approvedBidAmount != null ? (' · ' + p.approvedBidAmount) : '') + '</div>' +
+                  '<div class="pg-m" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(p.approvedTargetAudience || '未指定受众') + '">' + esc(p.approvedTargetAudience || '默认广泛受众') + '</div>' +
+                '</td>' +
+                '<td>' + esc(p.approvedBy || '管理员') + '<div class="pg-m">' + esc(p.approvedAt) + '</div></td>' +
                 '<td class="tnum">NT$' + fmtNum(p.metrics.spend) + ' / <b>ROAS ' + p.metrics.roas7d + '</b> <span class="tag ' + (p.metrics.profitState === 'profitable' ? 'tag-ok' : (p.metrics.profitState === 'burning' ? 'tag-danger' : 'tag-gray')) + '">' + esc(p.metrics.profitLabel) + '</span></td>' +
                 '<td style="text-align:right">' +
                   (!isViewer ? '<button type="button" class="btn btn-danger btn-xs" data-act="adf-pkg-pause" data-id="' + esc(p.id) + '">紧急暂停关停</button>' : '') +
@@ -932,13 +1068,23 @@
   }
 
   /* ==========================================================
-     步骤 4（④ 投放数据回路）：按产品 ID 回传对账
+     步骤 4（④ 投放数据回路）：按产品 ID 回传对账 + 考核目标 / 止损红线 / 放量规则 + 投放后优选/主推评级
      ========================================================== */
+
+  function renderGoalPill(label, actualStr, targetStr, statusKey) {
+    var cls = statusKey === 'met' ? 'is-ok' : (statusKey === 'missed' ? 'is-fail' : 'is-muted');
+    var icoStr = statusKey === 'met' ? '✓ ' : (statusKey === 'missed' ? '✕ ' : '');
+    return '<div class="adf-goal-pill ' + cls + ' tnum">' +
+      '<span>' + icoStr + esc(label) + ' <b>' + esc(actualStr) + '</b></span>' +
+      (targetStr ? '<em>' + esc(targetStr) + '</em>' : '') +
+    '</div>';
+  }
 
   function renderMetricsLoopView() {
     var s = state.summary;
     var rows = state.productPerformance || [];
     var insight = state.meta && state.meta.closedLoopInsight;
+    var isViewer = ctx && ctx.isViewer();
 
     var kpis = '<div class="kpi-row" style="margin-bottom:14px">' +
       '<div class="kpi-cell"><div class="k-lbl">累计广告花费</div><div class="k-val tnum">NT$' + fmtNum(s.totalSpend) + '</div><div class="k-sub">按产品 ID 汇总</div></div>' +
@@ -948,49 +1094,155 @@
     '</div>';
 
     var bar = '<div class="adf-sec-bar">' +
-      '<div><strong>步骤 4 · 产品级投放盈亏对账看板</strong> <span class="pg-m">按唯一产品 ID 聚合花费、点击、成交与 7 日 ROAS</span></div>' +
+      '<div><strong>步骤 4 · 产品级投放数据回路与考核 / 止损 / 放量对账</strong> <span class="pg-m">按产品 ID 对照 CPA / ROAS / CTR 目标、止损红线与放量规则，并根据实际投放结果标记「优选备投 / 主推优选」</span></div>' +
     '</div>';
 
     if (!rows.length) {
-      return kpis + bar + '<div class="adf-empty"><div class="adf-empty-title">暂无回传投放数据</div><p class="pg-m">Bot 调用 POST /api/external/ad-packages/metrics 按产品 ID 回传花费、曝光、点击、下单、购买金额与 7 日 ROAS 后将在此处实时汇总。</p></div>';
+      return kpis + bar + '<div class="adf-empty"><div class="adf-empty-title">暂无投放数据与流转商品</div><p class="pg-m">当商品进入广告流转并由 Bot 调用 POST /api/external/ad-packages/metrics 按产品 ID 回传花费、曝光、点击、下单、购买金额与 7 日 ROAS 后，将在此处实时汇总并对照考核止损与放量规则。</p></div>';
     }
 
     return kpis + bar +
       '<div class="pg-tbl-wrap"><table class="adm-tbl">' +
         '<thead><tr>' +
-          '<th>产品 ID</th>' +
-          '<th>投放形式 / 成品包</th>' +
-          '<th>花费</th>' +
-          '<th>曝光 / 点击 (CTR)</th>' +
-          '<th>下单</th>' +
-          '<th>购买金额</th>' +
-          '<th>7 日 ROAS（保本线）</th>' +
-          '<th>盈亏诊断</th>' +
+          '<th>产品 ID & 投放评级</th>' +
+          '<th>状态 / 成品包</th>' +
+          '<th>花费 / 成交 / 购买金额</th>' +
+          '<th>考核对照（CPA / ROAS / CTR）</th>' +
+          '<th>止损与放量判定</th>' +
+          '<th style="text-align:right">规则与评级</th>' +
         '</tr></thead>' +
         '<tbody>' +
           rows.map(function (r) {
+            var gr = r.goalRules || {};
+            var ge = r.goalEvaluation || {};
+            var tierMeta = PERF_TIER_META[r.perfTier || ''] || PERF_TIER_META[''];
+            var gradedCreatives = (r.creatives || []).filter(function (c) { return Boolean(c.perfTier); });
+
+            var cpaActual = r.hasMetrics ? (r.cpa != null ? ('NT$' + r.cpa) : '0单') : '—';
+            var roasActual = r.hasMetrics ? String(r.roas7d) : '—';
+            var ctrActual = r.hasMetrics ? (r.ctrPct + '%') : '—';
+
+            var actionBadge = !r.hasMetrics
+              ? '<span class="tag tag-gray">待回传数据</span>'
+              : (ge.stopLossHit
+                ? '<span class="tag tag-danger">✕ 触碰止损线 · 建议止损</span>'
+                : (ge.canScale
+                  ? '<span class="tag tag-ok">✓ 达标可放量</span>'
+                  : '<span class="tag tag-warn">观察调优</span>'));
+
+            var profitTag = !r.hasMetrics
+              ? ''
+              : (r.isProfitable
+                ? '<span class="tag tag-ok">赚钱 +NT$' + fmtNum(r.netProfitEst) + '</span>'
+                : '<span class="tag tag-danger">烧钱 NT$' + fmtNum(r.netProfitEst) + '</span>');
+
             return '<tr>' +
               '<td>' +
                 '<div style="display:flex;align-items:center;gap:10px">' +
-                  '<img src="' + esc(r.imageUrl || '../image/placeholder.png') + '" style="width:38px;height:38px;border-radius:6px;object-fit:cover">' +
-                  '<div><strong class="tnum">PID #' + r.productId + '</strong><div class="pg-m" style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(r.titleZhTw) + '</div></div>' +
+                  '<img src="' + esc(r.imageUrl || '../image/placeholder.png') + '" style="width:40px;height:40px;border-radius:6px;object-fit:cover">' +
+                  '<div>' +
+                    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+                      '<strong class="tnum">PID #' + r.productId + '</strong>' +
+                      (r.perfTier ? '<span class="tag ' + tierMeta.cls + '">' + esc(tierMeta.label) + '</span>' : '') +
+                    '</div>' +
+                    '<div class="pg-m" style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(r.titleZhTw) + '</div>' +
+                    (gradedCreatives.length
+                      ? '<div class="pg-m" style="margin-top:2px">' + gradedCreatives.map(function (c) {
+                          return esc(c.code + ':' + (c.perfTierLabel || ''));
+                        }).join(' · ') + '</div>'
+                      : '') +
+                  '</div>' +
                 '</div>' +
               '</td>' +
-              '<td>' + esc(r.deliveryFormatLabel) + '<div class="pg-m tnum">' + esc(r.packageCodes.join(', ') || '-') + '</div></td>' +
-              '<td class="tnum"><b>NT$' + fmtNum(r.spend) + '</b></td>' +
-              '<td class="tnum">' + fmtNum(r.impressions) + ' / ' + fmtNum(r.clicks) + ' <span class="pg-m">(' + r.ctrPct + '%)</span></td>' +
-              '<td class="tnum"><b>' + fmtNum(r.ordersCount) + '</b> 单</td>' +
-              '<td class="tnum"><b>NT$' + fmtNum(r.purchaseValue) + '</b></td>' +
-              '<td class="tnum"><b style="font-size:14px">' + r.roas7d + '</b> <span class="pg-m">(保本 ' + r.breakevenRoas + ')</span></td>' +
               '<td>' +
-                (r.isProfitable
-                  ? '<span class="tag tag-ok">赚钱 +NT$' + fmtNum(r.netProfitEst) + '</span>'
-                  : '<span class="tag tag-danger">烧钱 NT$' + fmtNum(r.netProfitEst) + '</span>') +
+                '<div><strong>' + esc(r.deliveryFormatLabel) + '</strong> · <span class="pg-m">' + esc(r.activeStatus) + '</span></div>' +
+                '<div class="pg-m tnum">' + esc(r.packageCodes.join(', ') || '尚未生成包') + '</div>' +
+              '</td>' +
+              '<td class="tnum">' +
+                (r.hasMetrics
+                  ? '<div>花费 <b>NT$' + fmtNum(r.spend) + '</b> · ' + fmtNum(r.ordersCount) + ' 单</div>' +
+                    '<div class="pg-m">购买 NT$' + fmtNum(r.purchaseValue) + ' · 曝光 ' + fmtNum(r.impressions) + ' / 点击 ' + fmtNum(r.clicks) + '</div>' +
+                    '<div style="margin-top:4px">' + profitTag + '</div>'
+                  : '<span class="pg-m">尚未回传投放数据</span>') +
+              '</td>' +
+              '<td>' +
+                '<div class="adf-goal-stack">' +
+                  renderGoalPill('ROAS', roasActual, gr.targetRoas ? ('目标 ≥ ' + gr.targetRoas) : ('保本 ' + r.breakevenRoas), ge.roasStatus) +
+                  renderGoalPill('CPA', cpaActual, gr.targetCpa ? ('目标 ≤ NT$' + gr.targetCpa) : '未设目标', ge.cpaStatus) +
+                  renderGoalPill('CTR', ctrActual, gr.targetCtr ? ('目标 ≥ ' + gr.targetCtr + '%') : '未设目标', ge.ctrStatus) +
+                '</div>' +
+              '</td>' +
+              '<td>' +
+                '<div>' + actionBadge + '</div>' +
+                '<div class="pg-m tnum" style="margin-top:4px">' +
+                  (gr.stopLossSpend ? ('止损线：NT$' + fmtNum(gr.stopLossSpend)) : '止损线：未设置') +
+                '</div>' +
+                (gr.scaleRule ? '<div class="pg-m" style="max-width:190px;white-space:normal" title="' + esc(gr.scaleRule) + '">放量：' + esc(gr.scaleRule) + '</div>' : '') +
+              '</td>' +
+              '<td style="text-align:right;white-space:nowrap">' +
+                (!isViewer
+                  ? '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-open-perf-rules" data-pid="' + r.productId + '">考核规则与评级</button>'
+                  : '<span class="tag ' + tierMeta.cls + '">' + esc(tierMeta.label) + '</span>') +
               '</td>' +
             '</tr>';
           }).join('') +
         '</tbody>' +
       '</table></div>';
+  }
+
+  function openPerfRulesModal(pid) {
+    var r = (state.productPerformance || []).find(function (x) { return Number(x.productId) === Number(pid); });
+    if (!r || !ctx) return;
+    var gr = r.goalRules || {};
+    var crs = Array.isArray(r.creatives) ? r.creatives : [];
+
+    var html = '<div class="modal-hd">' +
+      '<div>' +
+        '<h3>投放考核规则、止损放量与投放后评级 · PID #' + r.productId + '</h3>' +
+        '<div class="pg-m">' + esc(r.titleZhTw) + ' · 售价 NT$' + fmtNum(r.sellPrice) + ' · 预估毛利 ' + r.grossMarginPct + '% · 保本 ROAS ' + r.breakevenRoas + '</div>' +
+      '</div>' +
+      '<button type="button" class="icon-btn" data-act="close-modal">✕</button>' +
+    '</div>' +
+    '<div class="modal-bd"><div class="stack">' +
+      '<div class="form-grid-2">' +
+        '<div class="f-row"><label>目标 CPA（NT$/单 · 低于此值达标）</label><input class="inp tnum" type="number" min="0" step="10" id="perf_cpa" placeholder="留空不限制" value="' + esc(gr.targetCpa != null ? gr.targetCpa : '') + '"></div>' +
+        '<div class="f-row"><label>目标 7 日 ROAS（高于此值达标，保本 ' + r.breakevenRoas + '）</label><input class="inp tnum" type="number" min="0" step="0.1" id="perf_roas" placeholder="如：' + r.breakevenRoas + '" value="' + esc(gr.targetRoas != null ? gr.targetRoas : '') + '"></div>' +
+      '</div>' +
+      '<div class="form-grid-2">' +
+        '<div class="f-row"><label>目标点击率 CTR（% · 高于此值达标）</label><input class="inp tnum" type="number" min="0" step="0.1" id="perf_ctr" placeholder="如：1.8" value="' + esc(gr.targetCtr != null ? gr.targetCtr : '') + '"></div>' +
+        '<div class="f-row"><label>止损红线花费（NT$ · 达此花费未达标触发止损）</label><input class="inp tnum" type="number" min="0" step="50" id="perf_stop_loss" placeholder="如：1500" value="' + esc(gr.stopLossSpend != null ? gr.stopLossSpend : '') + '"></div>' +
+      '</div>' +
+      '<div class="f-row"><label>放量规则说明（选填）</label><input class="inp" id="perf_scale_rule" placeholder="如：连续 2 日 ROAS ≥ 2.5 且 CPA 达标，日预算递增 30%" value="' + esc(gr.scaleRule || '') + '"></div>' +
+      '<div class="f-row"><label>产品投放后评级（根据实际回传投放结果标记）</label>' +
+        '<select class="sel" id="perf_tier" style="width:100%">' +
+          '<option value=""' + (!r.perfTier ? ' selected' : '') + '>未评级（常规投放）</option>' +
+          '<option value="preferred"' + (r.perfTier === 'preferred' ? ' selected' : '') + '>优选备投（表现良好，可复投）</option>' +
+          '<option value="hero"' + (r.perfTier === 'hero' ? ' selected' : '') + '>主推优选（跑量达标，重点放量）</option>' +
+        '</select>' +
+      '</div>' +
+      (crs.length
+        ? '<div class="f-row"><label>单条素材投放后评级（根据实际投放表现标记，同步回显至商品测试库）</label>' +
+            '<div class="adf-perf-cr-list">' +
+              crs.map(function (c) {
+                return '<div class="adf-perf-cr-row">' +
+                  '<div style="min-width:0;flex:1"><span class="tnum" style="font-weight:700">' + esc(c.code) + '</span> <span class="pg-m">' + esc(c.title) + '</span></div>' +
+                  '<select class="sel" style="height:28px;width:130px" data-perf-cr-tier="' + esc(c.id) + '">' +
+                    '<option value=""' + (!c.perfTier ? ' selected' : '') + '>未评级</option>' +
+                    '<option value="preferred"' + (c.perfTier === 'preferred' ? ' selected' : '') + '>优选备投</option>' +
+                    '<option value="hero"' + (c.perfTier === 'hero' ? ' selected' : '') + '>主推优选</option>' +
+                  '</select>' +
+                '</div>';
+              }).join('') +
+            '</div>' +
+          '</div>'
+        : '') +
+    '</div></div>' +
+    '<div class="modal-ft">' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-act="close-modal">取消</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-act="adf-save-perf-rules" data-pid="' + r.productId + '">保存规则与评级</button>' +
+    '</div>';
+
+    ctx.openModal(html, { wide: true });
   }
 
   /* ==========================================================
@@ -1061,7 +1313,7 @@
           '<div class="field span-2"><label>站内标准投放落地页模版（自动替换 {product_id}）</label><input class="inp" id="adcfg_landing_tpl" value="' + esc(cfg.landingPageTemplate || '') + '"></div>' +
           '<div class="field"><label>默认抽检策略（步骤 2）</label>' +
             '<select class="sel" id="adcfg_sample_mode" style="width:100%">' +
-              '<option value="full_100"' + (cfg.samplingMode !== 'stable_10' ? ' selected' : '') + '>首批全检 (100%)</option>' +
+              '<option value="full_100"' + (cfg.samplingMode !== 'stable_10' ? ' selected' : '') + '>全检直通（规则预检通过自动可投放）</option>' +
               '<option value="stable_10"' + (cfg.samplingMode === 'stable_10' ? ' selected' : '') + '>质量稳定后批次抽检 (10%)</option>' +
             '</select>' +
           '</div>' +
@@ -1087,9 +1339,9 @@
             '<tr><td class="tnum"><code>POST /api/external/ad-packages/:id/claim</code></td><td>节点 1（领取）：加 15 分钟幂等锁，状态显示为「已领取 / 建广告中」。</td></tr>' +
             '<tr><td class="tnum"><code>POST /api/external/ad-packages/:id/progress</code></td><td>节点 2（建广告子进度）：上报 <code>building</code>（建广告中）或 <code>pending_callback</code>（已建待回填）。</td></tr>' +
             '<tr><td class="tnum"><code>POST /api/external/ad-packages/:id/meta-created</code></td><td>节点 3（回填）：回填 Meta Campaign/AdSet/Ad ID；<b>强制校验 effectiveStatus === "PAUSED"</b>，进入「已建广告」。</td></tr>' +
-            '<tr><td class="tnum"><code>GET /api/external/ad-packages/commands</code></td><td>拉取后台拍板台确认的 <code>ACTIVATE</code>（含预算）或 <code>PAUSE</code> 指令。</td></tr>' +
-            '<tr><td class="tnum"><code>POST /api/external/ad-packages/commands/:cmdId/ack</code></td><td>Bot 在 Meta 写入预算开启后回执，状态切为「投放中」。</td></tr>' +
-            '<tr><td class="tnum"><code>POST /api/external/ad-packages/metrics</code></td><td>按唯一 <code>productId</code> 回传花费、曝光、点击、下单、购买金额、7 日 ROAS。</td></tr>' +
+            '<tr><td class="tnum"><code>GET /api/external/ad-packages/commands</code></td><td>拉取后台拍板台确认的 <code>ACTIVATE</code>（含预算 / 出价方式 / 目标受众）或 <code>PAUSE</code> 指令。</td></tr>' +
+            '<tr><td class="tnum"><code>POST /api/external/ad-packages/commands/:cmdId/ack</code></td><td>Bot 在 Meta 写入预算与出价受众开启后回执，状态切为「投放中」。</td></tr>' +
+            '<tr><td class="tnum"><code>POST /api/external/ad-packages/metrics</code></td><td>按唯一 <code>productId</code> 回传花费、曝光、点击、下单、购买金额、7 日 ROAS，自动对照考核、止损与放量规则。</td></tr>' +
             '<tr><td class="tnum"><code>POST /api/external/ad-packages/alerts</code></td><td>异常即时回告（如 <code>AD_DISAPPROVED</code> 广告拒审），当场触发系统报警。</td></tr>' +
           '</tbody>' +
         '</table></div>' +
@@ -1144,19 +1396,17 @@
   }
 
   /* ==========================================================
-     宽屏左右分栏选择页：从「商品测试」拉取已确认素材
+     宽屏左右分栏补送页：仅允许从「商品测试」补送已确认「可用」候选素材
      ========================================================== */
 
   function filterCreativeInPicker(cr) {
-    if (!cr) return false;
-    if (state.pickerStatusFilter === 'confirmed' && !isConfirmedStatus(cr.status)) return false;
-    if (state.pickerStatusFilter === 'draft' && cr.status !== 'draft') return false;
+    if (!cr || !isConfirmedStatus(cr.status)) return false;
     if (state.pickerTypeFilter !== 'all' && cr.creativeType !== state.pickerTypeFilter) return false;
     if (state.pickerHideExtracted && cr.alreadyExtracted) return false;
     var kw = String(state.pickerKw || '').trim().toLowerCase();
     if (kw) {
       var hay = [cr.code, cr.title, cr.angle, cr.hook, cr.primaryCopy, cr.headline].join(' ').toLowerCase();
-      if (hay.indexOf(kw) > -1) return true;
+      if (hay.indexOf(kw) < 0) return false;
     }
     return true;
   }
@@ -1176,6 +1426,7 @@
           || String(c.setCode || '').toLowerCase().indexOf(kw) > -1
           || String(c.setName || '').toLowerCase().indexOf(kw) > -1;
         var crMatch = (c.creatives || []).some(function (cr) {
+          if (!isConfirmedStatus(cr.status)) return false;
           return [cr.code, cr.title, cr.angle, cr.hook, cr.primaryCopy, cr.headline].join(' ').toLowerCase().indexOf(kw) > -1;
         });
         if (!prodMatch && !crMatch) return false;
@@ -1186,19 +1437,21 @@
     var withCreatives = [];
     var emptyProducts = [];
     bySet.forEach(function (cand) {
-      var sortedCrs = sortCreativesByCode(cand.creatives || []);
-      if (!sortedCrs.length) {
-        emptyProducts.push(cand);
+      var sortedAll = sortCreativesByCode(cand.creatives || []);
+      var confirmedCrs = sortedAll.filter(function (cr) { return isConfirmedStatus(cr.status); });
+      var draftCount = sortedAll.filter(function (cr) { return cr.status === 'draft'; }).length;
+
+      if (!confirmedCrs.length && !state.pickerOnlyPid) {
+        emptyProducts.push(Object.assign({}, cand, { draftCount: draftCount }));
         return;
       }
+
       var prodKwMatch = !kw
         || String(cand.productId).indexOf(kw) > -1
         || String(cand.title || '').toLowerCase().indexOf(kw) > -1
         || String(cand.setCode || '').toLowerCase().indexOf(kw) > -1;
 
-      var visibleCrs = sortedCrs.filter(function (cr) {
-        if (state.pickerStatusFilter === 'confirmed' && !isConfirmedStatus(cr.status)) return false;
-        if (state.pickerStatusFilter === 'draft' && cr.status !== 'draft') return false;
+      var visibleCrs = confirmedCrs.filter(function (cr) {
         if (state.pickerTypeFilter !== 'all' && cr.creativeType !== state.pickerTypeFilter) return false;
         if (state.pickerHideExtracted && cr.alreadyExtracted) return false;
         if (kw && !prodKwMatch) {
@@ -1209,7 +1462,8 @@
       });
 
       withCreatives.push(Object.assign({}, cand, {
-        allCreativesSorted: sortedCrs,
+        draftCount: draftCount,
+        allCreativesSorted: confirmedCrs,
         visibleCreatives: visibleCrs
       }));
     });
@@ -1230,7 +1484,7 @@
       state.pickerActivePid = Number(state.pickerOnlyPid);
       return;
     }
-    if (state.pickerActivePid === 0) return; // '全部有素材商品' mode explicitly selected
+    if (state.pickerActivePid === 0) return;
     var exists = withCreatives.some(function (c) { return Number(c.productId) === Number(state.pickerActivePid); });
     if (!exists) {
       var firstWithVis = withCreatives.find(function (c) { return c.visibleCreatives.length > 0; }) || withCreatives[0];
@@ -1243,12 +1497,11 @@
     state.pickerOnlyPid = onlyPid ? Number(onlyPid) : 0;
     state.pickerSelectedCreatives = {};
     state.pickerSetId = 'all';
-    state.pickerStatusFilter = 'confirmed';
     state.pickerTypeFilter = 'all';
     state.pickerHideExtracted = false;
     state.pickerShowEmptyProducts = false;
     state.pickerKw = '';
-    state.pickerActivePid = onlyPid ? Number(onlyPid) : -1; // -1 triggers auto-select first product
+    state.pickerActivePid = onlyPid ? Number(onlyPid) : -1;
     state.pickerLoading = true;
     renderEnrollModalBody(true);
 
@@ -1260,7 +1513,6 @@
         var firstHit = vd.withCreatives.find(function (c) { return c.visibleCreatives.length > 0; }) || vd.withCreatives[0];
         state.pickerActivePid = firstHit ? Number(firstHit.productId) : 0;
       }
-      // 注意：已送入流转的素材默认绝不重复勾选！
       renderEnrollModalBody(false);
     }).catch(function () {
       state.pickerLoading = false;
@@ -1273,6 +1525,7 @@
     var crToPid = {};
     cands.forEach(function (cand) {
       (cand.creatives || []).forEach(function (cr) {
+        if (!isConfirmedStatus(cr.status)) return;
         crToPid[String(cr.id)] = {
           productId: Number(cand.productId),
           title: cand.title,
@@ -1304,12 +1557,12 @@
     };
   }
 
-  function renderPickerRightProductSection(cand, selMap) {
+  function renderPickerRightProductSection(cand) {
     var visCrs = cand.visibleCreatives || [];
-    var allCrs = cand.allCreativesSorted || [];
+    var confirmedCrs = cand.allCreativesSorted || [];
     var sentCodes = cand.extractedCreativeCodes || [];
     var unextractedConfirmedInView = visCrs.filter(function (c) { return isConfirmedStatus(c.status) && !c.alreadyExtracted; });
-    var selectedInProd = allCrs.filter(function (c) { return Boolean(state.pickerSelectedCreatives[c.id]); }).length;
+    var selectedInProd = confirmedCrs.filter(function (c) { return Boolean(state.pickerSelectedCreatives[c.id]); }).length;
 
     return '<section class="adfpk-prod-sec" data-prod-sec="' + cand.productId + '">' +
       '<div class="adfpk-sticky-hd">' +
@@ -1328,8 +1581,7 @@
               '<span>售价 <b>NT$' + fmtNum(cand.sellPrice) + '</b></span>' +
               (cand.grossMarginPct ? '<span>· 毛利 ' + cand.grossMarginPct + '%</span>' : '') +
               '<span>· 库存 ' + fmtNum(cand.totalStock) + ' 件</span>' +
-              (cand.dailyBudget ? '<span>· 测款参考日预算 NT$' + fmtNum(cand.dailyBudget) + '</span>' : '') +
-              '<span>· 当前显示 <b>' + visCrs.length + '</b> / 共 ' + allCrs.length + ' 条素材</span>' +
+              '<span>· 当前显示 <b>' + visCrs.length + '</b> / 已确认可用 ' + confirmedCrs.length + ' 条</span>' +
             '</div>' +
           '</div>' +
         '</div>' +
@@ -1343,18 +1595,18 @@
 
       (!visCrs.length
         ? '<div class="adfpk-sec-empty">' +
-            '<span>该商品在当前筛选条件下没有可显示的素材（共生成 ' + allCrs.length + ' 条，已确认 ' + cand.confirmedCount + ' 条，已送入流转 ' + cand.extractedCount + ' 条）。</span>' +
-            (state.pickerStatusFilter === 'confirmed' && allCrs.length > cand.confirmedCount
-              ? ' <button type="button" class="adf-link-btn" data-act="adf-picker-show-drafts">查看包含待确认素材</button>'
-              : '') +
-            (state.pickerHideExtracted && cand.extractedCount > 0
-              ? ' <button type="button" class="adf-link-btn" data-act="adf-picker-show-extracted">显示已送入流转素材</button>'
-              : '') +
+            (!confirmedCrs.length
+              ? '<span>该商品暂无已确认「可用」的候选素材' + (cand.draftCount > 0 ? ('（另有 ' + cand.draftCount + ' 条待确认草稿，补送仅接受已标为「可用」的素材）') : '') + '。</span> ' +
+                '<button type="button" class="adf-link-btn" data-act="adf-goto-ptest">前往商品测试标为「可用」 →</button>'
+              : '<span>该商品在当前筛选条件下没有可显示的已确认素材（已标为「可用」 ' + confirmedCrs.length + ' 条，已送入流转 ' + cand.extractedCount + ' 条）。</span>' +
+                (state.pickerHideExtracted && cand.extractedCount > 0
+                  ? ' <button type="button" class="adf-link-btn" data-act="adf-picker-show-extracted">显示已送入流转素材</button>'
+                  : '')) +
           '</div>'
         : '<div class="adfpk-cr-grid">' +
             visCrs.map(function (cr) {
               var checked = Boolean(state.pickerSelectedCreatives[cr.id]);
-              var csm = CR_STATUS_LABELS[cr.status] || CR_STATUS_LABELS.draft;
+              var csm = CR_STATUS_LABELS[cr.status] || CR_STATUS_LABELS.approved;
               var imgUrl = cr.effectiveImageUrl || cr.imageUrl || cand.mainImage || '../image/placeholder.png';
               var hasDedImg = Boolean(cr.hasDedicatedImage || cr.imageUrl);
 
@@ -1363,7 +1615,7 @@
                   '<label class="adfpk-cr-chk-wrap">' +
                     '<input type="checkbox" data-act="adf-picker-cr-toggle" data-cid="' + esc(cr.id) + '"' + (checked ? ' checked' : '') + '>' +
                     '<span class="adfpk-cr-code tnum">' + esc(cr.code) + '</span>' +
-                    '<strong class="adfpk-cr-title">' + esc(cr.title || '测试素材') + '</strong>' +
+                    '<strong class="adfpk-cr-title">' + esc(cr.title || '候选素材') + '</strong>' +
                   '</label>' +
                   '<div class="adfpk-cr-badges">' +
                     '<span class="tag ' + csm.cls + '">' + esc(csm.label) + '</span>' +
@@ -1377,7 +1629,7 @@
                 '<div class="adfpk-cr-card-bd">' +
                   '<div class="adfpk-cr-media">' +
                     '<img src="' + esc(imgUrl) + '" alt="' + esc(cr.code) + '" data-act="zoom-look" data-url="' + esc(imgUrl) + '" data-key="' + esc(cr.code) + '" data-title="' + esc(cr.code + ' · ' + (cr.title || '')) + '" title="点击放大查看图片">' +
-                    '<span class="adfpk-img-badge ' + (hasDedImg ? 'is-ded' : 'is-orig') + '">' + (hasDedImg ? '测试配图 · 点击放大' : '商品主图（未单独生图）') + '</span>' +
+                    '<span class="adfpk-img-badge ' + (hasDedImg ? 'is-ded' : 'is-orig') + '">' + (hasDedImg ? '参考配图 · 点击放大' : '商品主图（未单独生图）') + '</span>' +
                   '</div>' +
                   '<div class="adfpk-cr-copy-col">' +
                     (cr.angle ? '<div class="adfpk-cr-angle">切入角度：<b>' + esc(cr.angle) + '</b></div>' : '') +
@@ -1385,7 +1637,7 @@
                       ? '<div class="adfpk-cr-hook"><span class="adfpk-lbl">钩子 Hook</span><div class="adfpk-hook-txt">' + esc(cr.hook) + '</div></div>'
                       : '') +
                     (cr.primaryCopy
-                      ? '<div class="adfpk-cr-body"><span class="adfpk-lbl">广告正文 / 脚本</span><div class="adfpk-body-txt">' + esc(cr.primaryCopy) + '</div></div>'
+                      ? '<div class="adfpk-cr-body"><span class="adfpk-lbl">候选文案 / 脚本</span><div class="adfpk-body-txt">' + esc(cr.primaryCopy) + '</div></div>'
                       : '') +
                     ((cr.headline || cr.cta)
                       ? '<div class="adfpk-cr-headline-bar">' +
@@ -1412,7 +1664,6 @@
       ? vd.withCreatives
       : vd.withCreatives.filter(function (c) { return Number(c.productId) === Number(state.pickerActivePid); });
 
-    // Count unextracted confirmed creatives across current visible filter for batch select
     var batchUnextCount = 0;
     vd.withCreatives.forEach(function (c) {
       (c.visibleCreatives || []).forEach(function (cr) {
@@ -1422,8 +1673,8 @@
 
     var html = '<div class="modal-hd adfpk-hd">' +
         '<div>' +
-          '<h3>从「商品测试」选择已确认素材送入广告流转</h3>' +
-          '<div class="pg-m">左侧选商品，右侧完整对比该款素材配图、钩子与正文；已送入流转的素材已明确标注且默认不重复勾选</div>' +
+          '<h3>从「商品测试」补送已确认素材</h3>' +
+          '<div class="pg-m">主路径建议在「商品测试」标为「可用」后直接送出；此处仅用于补送，严格限定已确认「可用」的候选素材（待确认草稿不可选）</div>' +
         '</div>' +
         '<button type="button" class="icon-btn" data-act="close-modal" title="关闭">✕</button>' +
       '</div>' +
@@ -1435,16 +1686,12 @@
                 '<option value="all"' + (state.pickerSetId === 'all' ? ' selected' : '') + '>全部测试集</option>' +
                 vd.sets.map(function (s) {
                   return '<option value="' + esc(s.id) + '"' + (state.pickerSetId === s.id ? ' selected' : '') + '>' +
-                    esc(s.code + ' · ' + s.name) + '（已确认' + (s.approvedCreativesCount || 0) + '条）' +
+                    esc(s.code + ' · ' + s.name) + '（可用 ' + (s.approvedCreativesCount || 0) + ' 条）' +
                   '</option>';
                 }).join('') +
               '</select>'
-            : '<span class="tag tag-purple">当前定向增补：产品 #' + state.pickerOnlyPid + '</span>') +
-          '<select class="sel" id="adf_modal_status" style="height:32px">' +
-            '<option value="confirmed"' + (state.pickerStatusFilter === 'confirmed' ? ' selected' : '') + '>状态：仅已确认可用（默认）</option>' +
-            '<option value="all"' + (state.pickerStatusFilter === 'all' ? ' selected' : '') + '>状态：全部（含待确认草稿）</option>' +
-            '<option value="draft"' + (state.pickerStatusFilter === 'draft' ? ' selected' : '') + '>状态：仅待确认草稿</option>' +
-          '</select>' +
+            : '<span class="tag tag-purple">当前定向补送：产品 #' + state.pickerOnlyPid + '</span>') +
+          '<span class="tag tag-ok">严格限定：仅已确认「可用」素材</span>' +
           '<select class="sel" id="adf_modal_type" style="height:32px">' +
             '<option value="all"' + (state.pickerTypeFilter === 'all' ? ' selected' : '') + '>全部形式</option>' +
             Object.keys(CREATIVE_TYPE_LABELS).map(function (tk) {
@@ -1458,24 +1705,24 @@
           '<input class="inp" id="adf_pick_kw" value="' + esc(state.pickerKw) + '" placeholder="搜商品 ID / 标题 / CR-编号 / 钩子 / 文案…" style="width:220px;height:32px">' +
         '</div>' +
         '<div class="adfpk-toolbar-r">' +
-          '<button type="button" class="btn btn-subtle btn-xs" data-act="adf-picker-select-unextracted"' + (!batchUnextCount ? ' disabled' : '') + '>全选未送入已确认 (' + batchUnextCount + ')</button>' +
+          '<button type="button" class="btn btn-subtle btn-xs" data-act="adf-picker-select-unextracted"' + (!batchUnextCount ? ' disabled' : '') + '>全选未送入可用素材 (' + batchUnextCount + ')</button>' +
           '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-picker-clear-all"' + (!selCount ? ' disabled' : '') + '>清空已选</button>' +
         '</div>' +
       '</div>' +
 
       '<div class="adfpk-split">' +
         (state.pickerLoading
-          ? '<div class="adfpk-loading">正在读取「商品测试」商品与已确认素材库…</div>'
+          ? '<div class="adfpk-loading">正在读取「商品测试」已确认「可用」候选素材…</div>'
           : (!vd.withCreatives.length && !vd.emptyProducts.length
             ? '<div class="adfpk-loading">' +
-                '<div style="font-weight:700;font-size:14px;color:var(--ink);margin-bottom:6px">未找到匹配的「商品测试」商品或素材</div>' +
-                '<div class="pg-m" style="margin-bottom:12px">可清空筛选关键词，或前往「商品测试」生成并确认可用素材。</div>' +
+                '<div style="font-weight:700;font-size:14px;color:var(--ink);margin-bottom:6px">未找到匹配的「商品测试」商品或可用素材</div>' +
+                '<div class="pg-m" style="margin-bottom:12px">请前往「商品测试」生成候选素材并标为「可用」后再送入广告流转。</div>' +
                 '<button type="button" class="btn btn-primary btn-sm" data-act="adf-goto-ptest">前往商品测试 →</button>' +
               '</div>'
             : '<aside class="adfpk-left">' +
                 (!state.pickerOnlyPid && vd.withCreatives.length > 1
                   ? '<button type="button" class="adfpk-all-btn' + (state.pickerActivePid === 0 ? ' is-active' : '') + '" data-act="adf-picker-select-prod" data-pid="0">' +
-                      '<span>同屏浏览全部有素材商品</span>' +
+                      '<span>同屏浏览全部有可用素材商品</span>' +
                       '<span class="cnt tnum">' + vd.withCreatives.length + ' 款</span>' +
                     '</button>'
                   : '') +
@@ -1496,18 +1743,18 @@
                             '</div>' +
                             '<div class="adfpk-prod-item-title">' + esc(cand.title) + '</div>' +
                             '<div class="adfpk-prod-item-sub tnum">' +
-                              '<span>已确认 <b>' + cand.confirmedCount + '</b> / 共 ' + cand.creativeCount + ' 条</span>' +
-                              (cand.visibleCreatives.length !== cand.creativeCount ? '<span>· 匹配 ' + cand.visibleCreatives.length + '</span>' : '') +
+                              '<span>可用 <b>' + cand.confirmedCount + '</b> 条</span>' +
+                              (cand.visibleCreatives.length !== cand.confirmedCount ? '<span>· 匹配 ' + cand.visibleCreatives.length + '</span>' : '') +
                             '</div>' +
                           '</div>' +
                         '</button>';
                       }).join('')
-                    : '<div class="pg-m" style="padding:18px 12px;text-align:center">当前测试集暂无已生成素材的商品</div>') +
+                    : '<div class="pg-m" style="padding:18px 12px;text-align:center">当前测试集暂无已标为「可用」的商品</div>') +
                 '</div>' +
                 (vd.emptyProducts.length > 0
                   ? '<div class="adfpk-empty-fold">' +
                       '<button type="button" class="adfpk-empty-toggle" data-act="adf-picker-toggle-empty">' +
-                        '<span>' + (state.pickerShowEmptyProducts ? '▾ 收起无素材商品' : '▸ 查看无素材商品') + '（' + vd.emptyProducts.length + ' 款已折叠）</span>' +
+                        '<span>' + (state.pickerShowEmptyProducts ? '▾ 收起暂无可用素材商品' : '▸ 查看暂无可用素材商品') + '（' + vd.emptyProducts.length + ' 款已折叠）</span>' +
                       '</button>' +
                       (state.pickerShowEmptyProducts
                         ? '<div class="adfpk-empty-list">' +
@@ -1517,8 +1764,9 @@
                                 '<div style="flex:1;min-width:0">' +
                                   '<div style="font-size:12px;font-weight:600;color:var(--ink-2)" class="tnum">#' + ep.productId + ' ' + esc(ep.setCode ? ('· ' + ep.setCode) : '') + '</div>' +
                                   '<div class="adfpk-empty-title">' + esc(ep.title) + '</div>' +
+                                  '<div class="pg-m" style="font-size:11px">' + (ep.draftCount > 0 ? ('仅有 ' + ep.draftCount + ' 条待确认草稿') : '暂无素材') + '</div>' +
                                 '</div>' +
-                                '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-goto-ptest">去生成 →</button>' +
+                                '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-goto-ptest">去确认 →</button>' +
                               '</div>';
                             }).join('') +
                           '</div>'
@@ -1529,28 +1777,28 @@
               '<main class="adfpk-right">' +
                 (rightTargets.length
                   ? rightTargets.map(function (cand) {
-                      return renderPickerRightProductSection(cand, breakdown.byPidMap);
+                      return renderPickerRightProductSection(cand);
                     }).join('')
-                  : '<div class="adfpk-loading"><div class="pg-m">请在左侧选择有可用素材的商品</div></div>') +
+                  : '<div class="adfpk-loading"><div class="pg-m">暂无已确认「可用」的候选素材，请先在「商品测试」标为「可用」</div></div>') +
               '</main>')) +
       '</div>' +
 
       '<div class="modal-ft adfpk-ft">' +
         '<div class="adfpk-ft-summary">' +
           (selCount > 0
-            ? '<span>已选 <b class="tnum">' + selCount + '</b> 条素材，属于 <b class="tnum">' + breakdown.productGroups.length + '</b> 款商品：</span>' +
+            ? '<span>已选 <b class="tnum">' + selCount + '</b> 条已确认素材，属于 <b class="tnum">' + breakdown.productGroups.length + '</b> 款商品：</span>' +
               '<div class="adfpk-ft-chips">' +
                 breakdown.productGroups.slice(0, 6).map(function (g) {
                   return '<span class="adfpk-ft-chip tnum">#' + g.productId + ' × ' + g.count + '条</span>';
                 }).join('') +
                 (breakdown.productGroups.length > 6 ? '<span class="pg-m">等 ' + breakdown.productGroups.length + ' 款</span>' : '') +
               '</div>'
-            : '<span class="pg-m">请勾选要送入广告流转的测试素材（已送入流转的素材默认不重复勾选）</span>') +
+            : '<span class="pg-m">请勾选要补送进入广告流转的已确认「可用」素材（已送入流转的默认不重复勾选）</span>') +
         '</div>' +
         '<div class="adfpk-ft-btns">' +
           (selCount > 0 ? '<button type="button" class="btn btn-ghost btn-sm" data-act="adf-picker-clear-all">清空已选</button>' : '') +
           '<button type="button" class="btn btn-ghost btn-sm" data-act="close-modal">取消</button>' +
-          '<button type="button" class="btn btn-primary btn-sm" data-act="adf-extract-selected"' + (!selCount ? ' disabled' : '') + '>确认送入广告流转 (' + selCount + ' 条)</button>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-act="adf-extract-selected"' + (!selCount ? ' disabled' : '') + '>确认补送进入流转 (' + selCount + ' 条)</button>' +
         '</div>' +
       '</div>';
 
@@ -1582,7 +1830,7 @@
   }
 
   /* ==========================================================
-     抽屉 1：产品建档 7 项齐套核验（严格统一 7/7）
+     抽屉 1：产品建档 7 项齐套核验（严格统一 7/7，生成成品包前检查）
      ========================================================== */
 
   function openArchiveDrawer(pid) {
@@ -1591,7 +1839,7 @@
     var r = item.readiness || { passedCount: 0, totalChecks: 7, checks: [] };
 
     var html = '<div class="drawer-hd">' +
-        '<div><h3>产品建档 7 项齐套核验 · PID #' + item.productId + '（当前 ' + r.passedCount + '/7）</h3><div class="pg-m">产品 ID 全程只读锁定；7 项建档全部通过并确认留用素材后即可选定投放形式</div></div>' +
+        '<div><h3>产品建档 7 项齐套核验 · PID #' + item.productId + '（当前 ' + r.passedCount + '/7）</h3><div class="pg-m">产品 ID 全程只读锁定；7 项商品资料建档齐套后即可在步骤 3 生成成品包（不影响先确认本次留用素材与选定投放形式）</div></div>' +
         '<button type="button" class="icon-btn" data-act="close-modal">✕</button>' +
       '</div>' +
       '<div class="drawer-bd stack">' +
@@ -1650,13 +1898,14 @@
   }
 
   /* ==========================================================
-     抽屉 2：成品交付包详情（含比例与分辨率检查、规则预检与 Bot 领取/建广告/回填三节点进度）
+     抽屉 2：成品交付包详情（含比例与分辨率检查、拆分规则预检与 Bot 领取/建广告/回填三节点进度）
      ========================================================== */
 
   function openPackageDrawer(pkgId) {
     var pkg = (state.packages || []).find(function (x) { return x.id === pkgId || x.packageCode === pkgId; });
     if (!pkg || !ctx) return;
-    var sm = STATUS_META[pkg.status] || STATUS_META.pending_review;
+    var ss = getPkgSubStatus(pkg);
+    var ssm = SUB_STATUS_META[ss] || STATUS_META[pkg.status] || STATUS_META.pending_review;
     var insp = pkg.inspectReport || {};
     var isViewer = ctx.isViewer();
     var editableCopy = !isViewer && (pkg.status === 'pending_review' || pkg.status === 'paused_void');
@@ -1687,11 +1936,21 @@
       specChecks = [{ label: '比例与分辨率正确', passed: Boolean(pkg.inspectPassed) }];
     }
 
+    var precheckBoxCls = !pkg.precheckCheckedAt ? 'is-pending' : (pkg.precheckPassed ? 'is-ok' : 'is-err');
+    var precheckHeadline = !pkg.precheckCheckedAt
+      ? '待执行规则预检（尚未校验禁用词 / 未确认承诺 / 站内实时价格 / LOGO 完整性）'
+      : (pkg.precheckPassed
+        ? ('✓ 禁用词 / 未确认承诺 / 站内实时价格 / LOGO 完整性全部通过' + (pkg.samplingStatus === 'full_auto_pass' ? '（全检直通已自动解锁可投放）' : ''))
+        : ('✕ 发现 ' + pkg.precheckIssues.length + ' 项合规问题（已拦截，修正后可重跑预检）'));
+
+    var hasApprovedParams = Boolean(pkg.approvedDailyBudget || pkg.approvedBidStrategy || pkg.approvedTargetAudience);
+    var approvedBidLbl = BID_STRATEGY_LABELS[pkg.approvedBidStrategy] || pkg.approvedBidStrategy || '最低单次成效';
+
     var html = '<div class="drawer-hd">' +
         '<div>' +
-          '<div style="display:flex;align-items:center;gap:8px">' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
             '<h3 class="tnum">' + esc(pkg.packageCode) + ' · ' + esc(pkg.packageTypeLabel) + '</h3>' +
-            '<span class="tag ' + sm.cls + '">' + esc(sm.label) + '</span>' +
+            '<span class="tag ' + ssm.cls + '">' + esc(pkg.subStatusLabel || ssm.label) + '</span>' +
             '<span class="adf-pid-inline">PID #' + pkg.productId + '</span>' +
           '</div>' +
           '<div class="pg-m">' + esc(pkg.titleZhTw) + ' · 快照价 NT$' + fmtNum(pkg.priceSnapshot) + ' · 选用素材：' + esc((pkg.sourceCreativeCodes || []).join(', ') || '-') + '</div>' +
@@ -1704,6 +1963,17 @@
           '<div style="font-weight:700;font-size:12.5px;margin-bottom:8px">Bot 建广告与回填进度（领取 → 建广告 → 回填）</div>' +
           renderBotProgressHtml(pkg, false) +
         '</div>' +
+
+        (hasApprovedParams
+          ? '<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:#f8fafc;font-size:12.5px">' +
+              '<strong>已拍板投放配置：</strong>' +
+              '<span class="tnum">日预算 <b>NT$' + fmtNum(pkg.approvedDailyBudget || 0) + '</b>' +
+              (pkg.approvedTotalBudget ? (' · 总上限 NT$' + fmtNum(pkg.approvedTotalBudget)) : '') +
+              ' · 出价：<b>' + esc(approvedBidLbl) + (pkg.approvedBidAmount != null ? (' (' + pkg.approvedBidAmount + ')') : '') + '</b></span>' +
+              (pkg.approvedTargetAudience ? '<div class="pg-m" style="margin-top:4px">目标受众：' + esc(pkg.approvedTargetAudience) + '</div>' : '') +
+              (pkg.approvedBy ? '<div class="pg-m" style="margin-top:2px">拍板人：' + esc(pkg.approvedBy) + (pkg.approvedAt ? (' · ' + esc(pkg.approvedAt)) : '') + '</div>' : '') +
+            '</div>'
+          : '') +
 
         '<div class="adf-insp-box' + (pkg.inspectPassed ? '' : ' is-err') + '">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
@@ -1719,9 +1989,9 @@
           '</div>' +
         '</div>' +
 
-        '<div class="adf-precheck-box ' + (pkg.precheckPassed ? 'is-ok' : 'is-err') + '">' +
+        '<div class="adf-precheck-box ' + precheckBoxCls + '">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
-            '<strong>步骤 2 规则预检：' + (pkg.precheckPassed ? '✓ 禁用词 / 未确认承诺 / 站内实时价格 / LOGO 完整性全部通过' : ('✕ 发现 ' + pkg.precheckIssues.length + ' 项合规问题（已拦截不进下一关）')) + '</strong>' +
+            '<strong>步骤 2 规则预检：' + precheckHeadline + '</strong>' +
             (!isViewer ? '<button type="button" class="btn btn-ghost btn-xs" data-act="adf-rerun-precheck" data-id="' + esc(pkg.id) + '">同步站内最新价并重跑预检</button>' : '') +
           '</div>' +
           (!pkg.precheckPassed && pkg.precheckIssues.length
@@ -1864,7 +2134,7 @@
       return true;
     }
 
-    /* ---------- 选择页（宽屏左右分栏）交互 ---------- */
+    /* ---------- 补送页（宽屏左右分栏，仅限已确认「可用」素材）交互 ---------- */
     if (act === 'adf-picker-select-prod') {
       state.pickerActivePid = Number(el.getAttribute('data-pid')) || 0;
       renderEnrollModalBody(false);
@@ -1874,11 +2144,6 @@
     }
     if (act === 'adf-picker-toggle-empty') {
       state.pickerShowEmptyProducts = !state.pickerShowEmptyProducts;
-      renderEnrollModalBody(false);
-      return true;
-    }
-    if (act === 'adf-picker-show-drafts') {
-      state.pickerStatusFilter = 'all';
       renderEnrollModalBody(false);
       return true;
     }
@@ -1940,7 +2205,7 @@
       if (!bd.selectedIds.length) return true;
       ctx.api.extractAdCreativesFromTests({
         creativeIds: bd.selectedIds,
-        onlyApproved: false
+        onlyApproved: true
       }).then(function (res) {
         applyBootstrap(res);
         ctx.closeModal();
@@ -1948,13 +2213,13 @@
         if (res.enrolledIds && res.enrolledIds.length === 1) {
           state.focusedPid = Number(res.enrolledIds[0]);
         }
-        ctx.toast('已将 ' + (res.extractedCreativeCount || bd.selectedIds.length) + ' 条测试素材（共 ' + (res.enrolledIds ? res.enrolledIds.length : bd.productGroups.length) + ' 款产品）送入流转台，请确认留用素材', 'ok');
+        ctx.toast('已补送 ' + (res.extractedCreativeCount || bd.selectedIds.length) + ' 条已确认素材（共 ' + (res.enrolledIds ? res.enrolledIds.length : bd.productGroups.length) + ' 款产品），默认全部本次留用，可直接选定投放形式', 'ok');
         ctx.render();
-      }).catch(function (err) { ctx.toast(err.message || '送入流转失败', 'err'); });
+      }).catch(function (err) { ctx.toast(err.message || '补送素材失败', 'err'); });
       return true;
     }
 
-    /* ---------- 步骤 1 卡片内：逐条筛选确认 → 选形式 → 生成成品包 ---------- */
+    /* ---------- 步骤 1 卡片内：本次留用调整 → 选形式 → 核验 7 项建档生成成品包 ---------- */
     if (act === 'adf-card-cr-toggle') {
       var cardPid = Number(el.getAttribute('data-pid'));
       var cardCid = String(el.getAttribute('data-cid'));
@@ -1987,9 +2252,9 @@
       var rmCid = String(el.getAttribute('data-cid'));
       ctx.api.updateAdFlowProduct(rmPid, { removeCreativeId: rmCid }).then(function (res) {
         applyBootstrap(res);
-        ctx.toast('已从当前流转产品中移除该条素材', 'ok');
+        ctx.toast('已从本次留用列表中剔除该条素材', 'ok');
         ctx.render();
-      }).catch(function (err) { ctx.toast(err.message || '移除素材失败', 'err'); });
+      }).catch(function (err) { ctx.toast(err.message || '剔除素材失败', 'err'); });
       return true;
     }
     if (act === 'adf-confirm-creatives') {
@@ -1998,7 +2263,7 @@
       if (!cfmItem) return true;
       var chosenIds = getCardDraftSelectedIds(cfmItem);
       if (!chosenIds.length) {
-        ctx.toast('请至少勾选保留 1 条素材', 'warn');
+        ctx.toast('请至少保留 1 条本次留用素材', 'warn');
         return true;
       }
       ctx.api.updateAdFlowProduct(cfmPid, {
@@ -2007,9 +2272,9 @@
       }).then(function (res) {
         delete state.editingCreativesPid[cfmPid];
         applyBootstrap(res);
-        ctx.toast('已确认留用 ' + chosenIds.length + ' 条素材，请选择投放形式', 'ok');
+        ctx.toast('已保存本次留用 ' + chosenIds.length + ' 条素材', 'ok');
         ctx.render();
-      }).catch(function (err) { ctx.toast(err.message || '确认素材失败', 'err'); });
+      }).catch(function (err) { ctx.toast(err.message || '保存本次留用失败', 'err'); });
       return true;
     }
     if (act === 'adf-reopen-creatives') {
@@ -2054,7 +2319,7 @@
       ctx.api.updateAdFlowProduct(savePid, payload).then(function (res) {
         applyBootstrap(res);
         ctx.closeModal();
-        ctx.toast(res.readiness && res.readiness.passed ? '7 项产品建档全部齐套 (7/7)' : '已保存，仍有未齐套项请补全', res.readiness && res.readiness.passed ? 'ok' : 'warn');
+        ctx.toast(res.readiness && res.readiness.passed ? '7 项产品建档全部齐套 (7/7)，可生成成品包' : '已保存，仍有未齐套项请补全', res.readiness && res.readiness.passed ? 'ok' : 'warn');
         ctx.render();
       }).catch(function (err) { ctx.toast(err.message || '保存失败', 'err'); });
       return true;
@@ -2080,7 +2345,7 @@
       delete state.generateErrors[fmtPid];
       ctx.api.updateAdFlowProduct(fmtPid, { deliveryFormat: fmt }).then(function (res) {
         applyBootstrap(res);
-        ctx.toast('已选定投放形式：' + (FORMAT_META[fmt] ? FORMAT_META[fmt].label : fmt) + '，可生成成品包', 'ok');
+        ctx.toast('已选定投放形式：' + (FORMAT_META[fmt] ? FORMAT_META[fmt].label : fmt), 'ok');
         ctx.render();
       }).catch(function (err) { ctx.toast(err.message || '形式选择失败', 'err'); });
       return true;
@@ -2094,7 +2359,12 @@
         state.generatingPid = 0;
         delete state.generateErrors[genPid];
         applyBootstrap(res);
-        ctx.toast('成品包 ' + res.packageCode + ' 已通过比例与分辨率检查并组装完成！', 'ok');
+        var genMsg = (res.precheck && res.precheck.autoUnlocked)
+          ? ('成品包 ' + res.packageCode + ' 已通过比例与分辨率检查及规则预检，按全检直通自动进入「可投放」！')
+          : ((res.precheck && res.precheck.passed)
+            ? ('成品包 ' + res.packageCode + ' 已通过比例与分辨率检查及规则预检，当前进入「待抽检」')
+            : ('成品包 ' + res.packageCode + ' 已组装完成，规则预检发现问题请核查修正'));
+        ctx.toast(genMsg, (res.precheck && res.precheck.passed) ? 'ok' : 'warn');
         state.activeTab = 'packages';
         state.pkgStatusFilter = 'all';
         ctx.render();
@@ -2120,7 +2390,10 @@
       ctx.api.runAdPackagePrecheck(preId, { syncLivePrice: true }).then(function (res) {
         applyBootstrap(res);
         openPackageDrawer(preId);
-        ctx.toast(res.passed ? '规则预检全部通过！' : ('仍有 ' + res.issues.length + ' 项预检问题'), res.passed ? 'ok' : 'warn');
+        var msg = res.autoUnlocked
+          ? '规则预检全部通过，已按全检直通自动解锁进入「可投放」！'
+          : (res.passed ? '规则预检全部通过！当前进入「待抽检」' : ('仍有 ' + res.issues.length + ' 项预检问题'));
+        ctx.toast(msg, res.passed ? 'ok' : 'warn');
       }).catch(function (err) { ctx.toast(err.message || '预检失败', 'err'); });
       return true;
     }
@@ -2140,15 +2413,23 @@
       ctx.api.updateAdPackageCopy(cpPkgId, { copyGroups: nextGroups, syncLivePriceSnapshot: true }).then(function (res) {
         applyBootstrap(res);
         openPackageDrawer(cpPkgId);
-        ctx.toast(res.passed ? '文案已更新且规则预检通过！' : '文案已保存，请继续修正剩余预检问题', res.passed ? 'ok' : 'warn');
+        var msg = res.autoUnlocked
+          ? '文案已更新且规则预检通过，已自动解锁进入「可投放」！'
+          : (res.passed ? '文案已更新且规则预检通过！' : '文案已保存，请继续修正剩余预检问题');
+        ctx.toast(msg, res.passed ? 'ok' : 'warn');
       }).catch(function (err) { ctx.toast(err.message || '保存文案失败', 'err'); });
       return true;
     }
     if (act === 'adf-set-sample-mode') {
       var smode = el.getAttribute('data-v');
       ctx.api.saveAdAutomationSettings({ samplingMode: smode }).then(function (res) {
-        state.settings = res.settings;
-        ctx.toast('已切换抽检策略为：' + (smode === 'stable_10' ? '稳定期批次抽检 10%' : '首批全检 100%'), 'ok');
+        applyBootstrap(res);
+        ctx.toast(
+          smode === 'stable_10'
+            ? '已切换为「稳定期批次抽检 (10%)」：预检通过后进入待抽检'
+            : '已切换为「全检直通」：规则预检通过且无问题将自动进入「可投放」',
+          'ok'
+        );
         ctx.render();
       }).catch(function (err) { ctx.toast(err.message || '切换失败', 'err'); });
       return true;
@@ -2161,12 +2442,34 @@
       }).catch(function (err) { ctx.toast(err.message || '创建抽检批次失败', 'err'); });
       return true;
     }
+    if (act === 'adf-batch-rej-toggle') {
+      var rBid = el.getAttribute('data-bid');
+      var rPkgId = el.getAttribute('data-pkg-id');
+      if (!state.batchRejectChecked[rBid]) state.batchRejectChecked[rBid] = {};
+      if (el.checked) state.batchRejectChecked[rBid][rPkgId] = true;
+      else delete state.batchRejectChecked[rBid][rPkgId];
+      ctx.render();
+      return true;
+    }
     if (act === 'adf-review-batch') {
       var bid = el.getAttribute('data-id');
-      var dec = el.getAttribute('data-decision');
-      ctx.api.reviewAdSamplingBatch(bid, { decision: dec }).then(function (res) {
+      var dec = el.getAttribute('data-decision') || 'approve';
+      var rejMap = (state.batchRejectChecked && state.batchRejectChecked[bid]) || {};
+      var rejIds = Object.keys(rejMap).filter(function (k) { return Boolean(rejMap[k]); });
+      ctx.api.reviewAdSamplingBatch(bid, { decision: dec, rejectedPackageIds: rejIds }).then(function (res) {
+        delete state.batchRejectChecked[bid];
         applyBootstrap(res);
-        ctx.toast(dec === 'approve' ? ('抽检通过！已解锁 ' + res.unlockedCount + ' 个包进入「可投放（待领取）」状态') : '已整批驳回该抽检批次', dec === 'approve' ? 'ok' : 'warn');
+        var msg = '';
+        if (dec === 'reject_selected') {
+          msg = '已单独驳回 ' + (res.rejectedCount || rejIds.length) + ' 个不合格包，其余合格包保留在批次中不受影响';
+        } else if (dec === 'approve') {
+          msg = (res.rejectedCount || 0) > 0
+            ? ('抽检完成：已放行 ' + (res.unlockedCount || 0) + ' 个合格包进入「可投放」，单独驳回 ' + res.rejectedCount + ' 个不合格包')
+            : ('抽检通过！已解锁 ' + (res.unlockedCount || 0) + ' 个包进入「可投放（待领取）」状态');
+        } else {
+          msg = '已驳回该抽检批次（共 ' + (res.rejectedCount || 0) + ' 包）';
+        }
+        ctx.toast(msg, dec === 'approve' ? 'ok' : 'warn');
         ctx.render();
       }).catch(function (err) { ctx.toast(err.message || '审批批次失败', 'err'); });
       return true;
@@ -2175,17 +2478,55 @@
       var bPkgId = el.getAttribute('data-id');
       var dailyVal = Number((document.getElementById('boss_daily_' + bPkgId) || {}).value || 0);
       var totalRaw = (document.getElementById('boss_total_' + bPkgId) || {}).value;
+      var bidVal = (document.getElementById('boss_bid_' + bPkgId) || {}).value || 'lowest_cost';
+      var bidAmtRaw = (document.getElementById('boss_bid_amt_' + bPkgId) || {}).value;
+      var audVal = (document.getElementById('boss_aud_' + bPkgId) || {}).value || '';
       var noteVal = (document.getElementById('boss_note_' + bPkgId) || {}).value || '';
       ctx.api.bossApproveAdPackage(bPkgId, {
         dailyBudget: dailyVal,
-        totalBudget: totalRaw ? Number(totalRaw) : null,
-        note: noteVal,
-        approverName: 'Jason'
+        totalBudget: totalRaw !== '' && totalRaw != null ? Number(totalRaw) : null,
+        bidStrategy: bidVal,
+        bidAmount: bidAmtRaw !== '' && bidAmtRaw != null ? Number(bidAmtRaw) : null,
+        targetAudience: audVal.trim(),
+        note: noteVal
       }).then(function (res) {
         applyBootstrap(res);
-        ctx.toast('Jason 拍板已确认预算 NT$' + fmtNum(dailyVal) + '/日！激活指令已进入 Bot 执行队列', 'ok');
+        ctx.toast('拍板已确认（日预算 NT$' + fmtNum(dailyVal) + ' · ' + (BID_STRATEGY_LABELS[bidVal] || bidVal) + '），激活指令已进入 Bot 执行队列', 'ok');
         ctx.render();
       }).catch(function (err) { ctx.toast(err.message || '拍板失败', 'err'); });
+      return true;
+    }
+    if (act === 'adf-open-perf-rules') {
+      openPerfRulesModal(Number(el.getAttribute('data-pid')));
+      return true;
+    }
+    if (act === 'adf-save-perf-rules') {
+      var prPid = Number(el.getAttribute('data-pid'));
+      var cpaRaw = (document.getElementById('perf_cpa') || {}).value;
+      var roasRaw = (document.getElementById('perf_roas') || {}).value;
+      var ctrRaw = (document.getElementById('perf_ctr') || {}).value;
+      var stopRaw = (document.getElementById('perf_stop_loss') || {}).value;
+      var scaleRaw = (document.getElementById('perf_scale_rule') || {}).value || '';
+      var tierVal = (document.getElementById('perf_tier') || {}).value || '';
+      var creativePerfTiers = {};
+      document.querySelectorAll('#adm-modal select[data-perf-cr-tier]').forEach(function (selEl) {
+        var cidKey = selEl.getAttribute('data-perf-cr-tier');
+        if (cidKey) creativePerfTiers[cidKey] = selEl.value || '';
+      });
+      ctx.api.updateAdProductPerfRules(prPid, {
+        targetCpa: cpaRaw !== '' && cpaRaw != null ? Number(cpaRaw) : null,
+        targetRoas: roasRaw !== '' && roasRaw != null ? Number(roasRaw) : null,
+        targetCtr: ctrRaw !== '' && ctrRaw != null ? Number(ctrRaw) : null,
+        stopLossSpend: stopRaw !== '' && stopRaw != null ? Number(stopRaw) : null,
+        scaleRule: scaleRaw.trim(),
+        perfTier: tierVal,
+        creativePerfTiers: creativePerfTiers
+      }).then(function (res) {
+        applyBootstrap(res);
+        ctx.closeModal();
+        ctx.toast('产品 #' + prPid + ' 的投放考核规则与评级已保存', 'ok');
+        ctx.render();
+      }).catch(function (err) { ctx.toast(err.message || '保存考核规则与评级失败', 'err'); });
       return true;
     }
     if (act === 'adf-pkg-pause') {
@@ -2231,7 +2572,7 @@
         customUnconfirmedPromises: (document.getElementById('adcfg_promises') || {}).value || ''
       };
       ctx.api.saveAdAutomationSettings(payloadCfg).then(function (res) {
-        state.settings = res.settings;
+        applyBootstrap(res);
         ctx.toast('流转与规则预检配置已保存', 'ok');
         ctx.render();
       }).catch(function (err) { ctx.toast(err.message || '保存失败', 'err'); });
@@ -2272,7 +2613,7 @@
     if (act === 'adf-sim-grok-ack') {
       ctx.api.simulateGrokBot({ action: 'ack_all_commands' }).then(function (res) {
         applyBootstrap(res);
-        ctx.toast('联调：已同步预算并切换为「投放中」', 'ok');
+        ctx.toast('联调：已同步预算与出价受众并切换为「投放中」', 'ok');
         ctx.render();
       }).catch(function (err) { ctx.toast(err.message || '执行回执失败', 'err'); });
       return true;
@@ -2363,11 +2704,6 @@
       renderEnrollModalBody(false);
       return true;
     }
-    if (el.id === 'adf_modal_status') {
-      state.pickerStatusFilter = el.value || 'confirmed';
-      renderEnrollModalBody(false);
-      return true;
-    }
     if (el.id === 'adf_modal_type') {
       state.pickerTypeFilter = el.value || 'all';
       renderEnrollModalBody(false);
@@ -2418,7 +2754,7 @@
         ctx.render();
       }
       if (ctx.toast) {
-        ctx.toast('已将 ' + (res.extractedCreativeCount || 0) + ' 条已确认素材送入「广告自动化流转」，请确认留用素材并选形式', 'ok');
+        ctx.toast('已送入 ' + (res.extractedCreativeCount || 0) + ' 条已确认素材进入「广告自动化流转」（默认全部本次留用，可直接选定投放形式）', 'ok');
       }
       return res;
     }).catch(function (err) {

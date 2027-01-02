@@ -141,8 +141,17 @@ const CREATIVE_TYPES = {
 
 const ITEM_STATUSES = new Set(['pending', 'testing', 'passed', 'paused', 'eliminated']);
 const SET_STATUSES = new Set(['draft', 'testing', 'completed', 'archived']);
-const CREATIVE_STATUSES = new Set(['draft', 'approved', 'testing', 'winner', 'rejected']);
+// 做素材阶段只保留三档状态：待确认(draft) / 可用(approved) / 淘汰(rejected)；优选与主推改到投放数据回路 perf_tier 标注
+const CREATIVE_STATUSES = new Set(['draft', 'approved', 'rejected']);
+const PERF_TIERS = new Set(['', 'preferred', 'hero']);
 const CURRENCIES = new Set(['TWD', 'USD', 'CNY']);
+
+function normalizeCreativeStatus(st) {
+  const s = String(st || '').trim();
+  if (s === 'approved' || s === 'testing' || s === 'winner') return 'approved';
+  if (s === 'rejected') return 'rejected';
+  return 'draft';
+}
 
 function nowIso() {
   const d = new Date();
@@ -375,6 +384,20 @@ function initProductTestSchema(d) {
   if (!crCols.some((c) => c.name === 'channel_spec_snapshot')) {
     d.exec("ALTER TABLE product_test_creatives ADD COLUMN channel_spec_snapshot TEXT DEFAULT ''");
   }
+  if (!crCols.some((c) => c.name === 'perf_tier')) {
+    d.exec("ALTER TABLE product_test_creatives ADD COLUMN perf_tier TEXT NOT NULL DEFAULT ''");
+  }
+  // 将历史 testing/winner 归并到三档可用状态(approved)，同时在 perf_tier 保留投放评级以便④投放数据回路承接
+  d.exec(`
+    UPDATE product_test_creatives
+    SET perf_tier = CASE WHEN perf_tier = '' THEN 'preferred' ELSE perf_tier END,
+        status = 'approved'
+    WHERE status = 'testing';
+    UPDATE product_test_creatives
+    SET perf_tier = CASE WHEN perf_tier = '' THEN 'hero' ELSE perf_tier END,
+        status = 'approved'
+    WHERE status = 'winner';
+  `);
 
   d.exec(`
     CREATE INDEX IF NOT EXISTS idx_pt_sets_updated ON product_test_sets(updated_at DESC);
@@ -1680,7 +1703,8 @@ function hydrateCreativeRow(r) {
     imageUrl: r.image_url || '',
     targetChannel: r.target_channel || 'meta_fb',
     channelSpecSnapshot: r.channel_spec_snapshot || '',
-    status: r.status || 'draft',
+    status: normalizeCreativeStatus(r.status),
+    perfTier: PERF_TIERS.has(r.perf_tier) ? r.perf_tier : '',
     source: r.source || 'ai',
     aiMode: r.ai_mode || '',
     aiModel: r.ai_model || '',
@@ -1742,34 +1766,12 @@ function listProductCreatives(d, dbMod, productId, opts = {}) {
       ? {
           itemId: linkedItem.id,
           channel: linkedChannels[0] || 'meta_fb',
-          channels: linkedChannels,
-          bidStrategy: BID_STRATEGY_LABELS[linkedItem.bid_strategy] ? linkedItem.bid_strategy : '',
-          targetAudience: linkedItem.target_audience || '',
-          testBudget: toOptionalNum(linkedItem.test_budget),
-          dailyBudget: toOptionalNum(linkedItem.daily_budget),
-          testDays: toOptionalNum(linkedItem.test_days),
-          targetCpa: toOptionalNum(linkedItem.target_cpa),
-          targetRoas: toOptionalNum(linkedItem.target_roas),
-          targetCtr: toOptionalNum(linkedItem.target_ctr),
-          stopLossSpend: toOptionalNum(linkedItem.stop_loss_spend),
-          scaleRule: linkedItem.scale_rule || '',
-          creativeCountPlan: toOptionalNum(linkedItem.creative_count_plan)
+          channels: linkedChannels
         }
       : {
           itemId: '',
           channel: 'meta_fb',
-          channels: ['meta_fb'],
-          bidStrategy: '',
-          targetAudience: '',
-          testBudget: null,
-          dailyBudget: null,
-          testDays: null,
-          targetCpa: null,
-          targetRoas: null,
-          targetCtr: null,
-          stopLossSpend: null,
-          scaleRule: '',
-          creativeCountPlan: null
+          channels: ['meta_fb']
         },
     linkedChannelSpecs,
     channelSpecs: CHANNEL_SPECS,
@@ -1786,7 +1788,7 @@ function createProductCreative(d, productId, payload = {}) {
   }
   const title = String(payload.title || '').trim().slice(0, 120);
   if (!title) {
-    const err = new Error('请输入创意标题');
+    const err = new Error('请输入素材名称');
     err.status = 400;
     throw err;
   }
@@ -1794,7 +1796,7 @@ function createProductCreative(d, productId, payload = {}) {
   const id = genId('ptc');
   const code = nextCreativeCode(d);
   const cType = CREATIVE_TYPES[payload.creativeType] ? payload.creativeType : 'image_ad';
-  const status = CREATIVE_STATUSES.has(payload.status) ? payload.status : 'draft';
+  const status = payload.status ? normalizeCreativeStatus(payload.status) : 'draft';
   const channel = CHANNEL_SPECS[payload.targetChannel] ? payload.targetChannel : 'meta_fb';
   const specSnap = String(payload.channelSpecSnapshot || getChannelSpecSummary([channel])).trim().slice(0, 260);
 
@@ -1836,14 +1838,14 @@ function createProductCreative(d, productId, payload = {}) {
 function updateProductCreative(d, creativeId, payload = {}) {
   const row = d.prepare('SELECT * FROM product_test_creatives WHERE id = ?').get(String(creativeId));
   if (!row) {
-    const err = new Error('创意记录不存在');
+    const err = new Error('素材记录不存在');
     err.status = 404;
     throw err;
   }
   const ts = nowIso();
   const title = payload.title != null ? String(payload.title).trim().slice(0, 120) : row.title;
   if (!title) {
-    const err = new Error('创意标题不能为空');
+    const err = new Error('素材名称不能为空');
     err.status = 400;
     throw err;
   }
@@ -1853,12 +1855,18 @@ function updateProductCreative(d, creativeId, payload = {}) {
     : (payload.targetChannel && payload.targetChannel !== row.target_channel
       ? getChannelSpecSummary([nextChannel])
       : (row.channel_spec_snapshot || ''));
+  const nextStatus = payload.status != null
+    ? normalizeCreativeStatus(payload.status)
+    : normalizeCreativeStatus(row.status);
+  const nextPerfTier = payload.perfTier !== undefined && PERF_TIERS.has(String(payload.perfTier))
+    ? String(payload.perfTier)
+    : (row.perf_tier || '');
 
   d.prepare(`
     UPDATE product_test_creatives SET
       title = ?, creative_type = ?, angle = ?, hook = ?, primary_copy = ?,
       headline = ?, cta = ?, visual_direction = ?, image_prompt = ?, image_url = ?,
-      target_channel = ?, channel_spec_snapshot = ?, status = ?, score = ?, updated_at = ?
+      target_channel = ?, channel_spec_snapshot = ?, status = ?, perf_tier = ?, score = ?, updated_at = ?
     WHERE id = ?
   `).run(
     title,
@@ -1873,7 +1881,8 @@ function updateProductCreative(d, creativeId, payload = {}) {
     payload.imageUrl != null ? String(payload.imageUrl).trim().slice(0, 500) : row.image_url,
     nextChannel,
     nextSpecSnap,
-    payload.status && CREATIVE_STATUSES.has(payload.status) ? payload.status : row.status,
+    nextStatus,
+    nextPerfTier,
     payload.score != null ? Math.round(clampNum(payload.score, 1, 100, row.score)) : Number(row.score),
     ts,
     row.id
@@ -2026,7 +2035,7 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
   const specGuidesText = activeSpecs.map((sp) => sp.promptGuide).join('\n');
   const allCtas = [...new Set(activeSpecs.reduce((acc, sp) => acc.concat(sp.ctaOptions || []), []))];
 
-  const targetAudience = String(opts.targetAudience || (latestItem && latestItem.target_audience) || `台湾 ${m.genderLabel} 穿搭与网购人群`).trim();
+  const targetAudience = `台湾 ${m.genderLabel} 穿搭与网购人群`;
   const instruction = String(opts.instruction || '').trim().slice(0, 300);
   const withImage = opts.withImage !== false;
 
@@ -2034,18 +2043,10 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     .all(pid)
     .map((r) => `${r.angle || ''}：${r.title}`);
 
-  const testGoalsHint = [];
-  if (latestItem) {
-    if (toOptionalNum(latestItem.target_cpa)) testGoalsHint.push(`目标CPA ≤ NT$${toOptionalNum(latestItem.target_cpa)}`);
-    if (toOptionalNum(latestItem.target_roas)) testGoalsHint.push(`目标ROAS ≥ ${toOptionalNum(latestItem.target_roas)}`);
-    if (toOptionalNum(latestItem.target_ctr)) testGoalsHint.push(`目标CTR ≥ ${toOptionalNum(latestItem.target_ctr)}%`);
-    if (latestItem.scale_rule) testGoalsHint.push(`放量规则：${latestItem.scale_rule}`);
-  }
-
   const systemPrompt = [
-    '你是资深台湾跨境电商爆款广告投放创意总监，严格依据所选投放渠道的标准素材规范（版位比例、字数上限、安全区、合规与 CTA 标准），直接产出「可直接复制上线投放」的成品广告文案与商业广告生图提示词。',
-    '核心要求：primaryCopy 必须是真正面向消费者、可直接粘贴至 Facebook/Instagram/TikTok/Google/LINE 广告后台投放的成品广告正文（自然分段、真实利益点与行动引导，不要写内部策划提纲或“建议写xxx”）；imagePrompt 必须是可直接用于 AI 生成商业广告图的高质量英文摄影提示词，严格保持参考商品的真实款式、颜色与材质细节，画面干净无乱码文字与水印。',
-    '每条素材必须完整输出：创意名称(title)、形式(creativeType)、切入角度(angle)、开场钩子(hook)、短标题(headline)与 CTA(cta)、成品广告正文或分镜脚本(primaryCopy)、视觉构图(visualDirection)、英文广告生图提示词(imagePrompt)及所属投放渠道(targetChannel)。',
+    '你是资深台湾跨境电商广告创意策划，严格依据所选投放渠道的标准素材规范（画幅比例、字数上限、安全区、合规与 CTA 标准），为待测商品产出高质量「候选素材」（文案、开场钩子、脚本与可选配图提示词；最终成品图与成品视频将在广告流转阶段统一合成）。',
+    '核心要求：primaryCopy 必须自然贴合渠道字数规范与台湾消费者阅读习惯（含真实卖点与行动引导，不要写内部提纲）；imagePrompt 必须是高质量英文商品摄影提示词，严格保持参考商品的真实款式、颜色与材质细节，画面干净无乱码文字与水印。',
+    '每条候选素材必须完整输出：创意名称(title)、形式(creativeType)、切入角度(angle)、开场钩子(hook)、短标题(headline)与 CTA(cta)、候选正文或分镜脚本(primaryCopy)、视觉构图(visualDirection)、英文配图提示词(imagePrompt)及所属投放渠道(targetChannel)。',
     '必须只输出合法 JSON，不要附带任何额外解释。'
   ].join('\n');
 
@@ -2054,14 +2055,13 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     `商品类目：${m.catText}｜性别定位：${m.genderLabel}｜季节：${m.season}`,
     `售价：NT$${m.sellPrice}（原价 NT$${m.listPrice}，预估毛利率 ${m.grossMarginPct}%）｜库存：${m.totalStock}`,
     product.description ? `商品卖点简介：${String(product.description).replace(/<[^>]+>/g, ' ').trim().slice(0, 220)}` : '',
-    `第二步已选投放渠道：${activeSpecs.map((s) => `${s.label}(${s.key})`).join('、')}`,
-    '以下为系统自动联动的渠道标准素材规范，请严格遵守：',
+    `目标投放渠道：${activeSpecs.map((s) => `${s.label}(${s.key})`).join('、')}`,
+    '以下为所选渠道的标准素材规范，请严格遵守：',
     specGuidesText,
-    `目标受众：${targetAudience}`,
-    testGoalsHint.length ? `测试目标参考：${testGoalsHint.join('；')}` : '',
-    `创意类型偏好：${creativeType === 'mixed' ? '多样化组合（在 image_ad / carousel / short_video / ugc_review 中按渠道推荐形式搭配）' : CREATIVE_TYPES[creativeType]}`,
-    `生成条数：严格生成 ${count} 条角度互不重复的可直接投放测试广告素材${targetChannels.length > 1 ? `（请合理分配至所选渠道：${targetChannels.join(', ')}）` : ''}`,
-    existingTitles.length ? `该商品创意库已有创意（请避开重复角度）：${existingTitles.join('；')}` : '',
+    `参考受众：${targetAudience}`,
+    `素材形式偏好：${creativeType === 'mixed' ? '多样化组合（在 image_ad / carousel / short_video / ugc_review 中按渠道推荐形式搭配）' : CREATIVE_TYPES[creativeType]}`,
+    `生成条数：严格生成 ${count} 条角度互不重复的候选素材${targetChannels.length > 1 ? `（请合理分配至所选渠道：${targetChannels.join(', ')}）` : ''}`,
+    existingTitles.length ? `该商品创意库已有候选素材（请避开重复角度）：${existingTitles.join('；')}` : '',
     instruction ? `运营附加要求：${instruction}` : '',
     '',
     '请严格输出以下 JSON：',
@@ -2069,15 +2069,15 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     '  "creatives": [',
     '    {',
     `      "targetChannel": "${targetChannels.join('|')}",`,
-    '      "title": "创意名称（10-24字）",',
+    '      "title": "素材名称（10-24字）",',
     '      "creativeType": "image_ad|carousel|short_video|ugc_review",',
     '      "angle": "切入角度（如 痛点解决/场景穿搭/材质细节/UGC种草/限时促销）",',
     '      "hook": "开场钩子（直接放首行或前3秒抓人卖点，15-45字）",',
-    '      "primaryCopy": "可直接投放的成品广告正文（严格贴合对应渠道的字数与合规规范；仅短视频类型可附分秒口播脚本）",',
-    '      "headline": "可直接投放的广告短标题（严格不超过对应渠道标题字数规范）",',
+    '      "primaryCopy": "候选广告正文（严格贴合对应渠道的字数与合规规范；仅短视频类型可附分秒口播脚本）",',
+    '      "headline": "候选短标题（严格不超过对应渠道标题字数规范）",',
     `      "cta": "${allCtas.join('|') || '立即選購'}",`,
-    '      "visualDirection": "广告视觉构图/画幅比例/安全区与画面重点说明（30-120字，需体现所选渠道画幅与合规要求）",',
-    '      "imagePrompt": "Ready-to-run commercial fashion advertising photography prompt in English, strictly preserving the exact reference product shape, color, fabric and details, following target channel composition and lighting, clean studio or lifestyle backdrop, zero garbled text or watermarks",',
+    '      "visualDirection": "视觉构图/画幅比例/安全区与画面重点说明（30-120字，需体现所选渠道画幅与合规要求）",',
+    '      "imagePrompt": "Clean commercial fashion photography prompt in English, strictly preserving the exact reference product shape, color, fabric and details, following target channel composition and lighting, clean studio or lifestyle backdrop, zero garbled text or watermarks",',
     '      "score": 75到98整数',
     '    }',
     '  ]',

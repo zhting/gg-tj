@@ -1341,7 +1341,7 @@ async function handleApi(req, res, urlObj) {
           return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, data.packages.length);
         }
 
-        // 2. Grok Bot 轮询 Jason 后台专属拍板台下发的启用/预算与关停指令
+        // 2. Grok Bot 轮询后台拍板台下发的启用/预算/出价/受众与关停指令
         if (method === 'GET' && pathname === '/api/external/ad-packages/commands') {
           const data = adAutomation.listPendingCommandsForGrok(db.getDb());
           return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, data.commands.length);
@@ -3252,7 +3252,8 @@ async function handleApi(req, res, urlObj) {
       }
       const body = await readBody(req);
       const settings = adAutomation.saveAdAutomationSettings(db.getDb(), body || {});
-      return sendJson(res, 200, { ok: true, settings });
+      const boot = adAutomation.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ok: true, ...boot, settings });
     }
 
     if (method === 'POST' && (pathname === '/api/ad-automation/extract-from-tests' || pathname === '/api/ad-automation/products/enroll')) {
@@ -3301,6 +3302,19 @@ async function handleApi(req, res, urlObj) {
       );
       const boot = adAutomation.getAdAutomationBootstrap(db.getDb(), db);
       return sendJson(res, 200, { ...resGen, ...boot });
+    }
+
+    const adProdPerfRulesMatch = pathname.match(/^\/api\/ad-automation\/products\/(\d+)\/perf-rules$/);
+    if (adProdPerfRulesMatch && method === 'PUT') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权修改投放考核规则与评级' });
+      }
+      const body = await readBody(req);
+      const resRules = adAutomation.updateProductPerfRulesAndTier(
+        db.getDb(), db, Number(adProdPerfRulesMatch[1]), body || {}, adminSession.displayName || adminSession.username
+      );
+      const boot = adAutomation.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resRules, ...boot });
     }
 
     const adProdMatch = pathname.match(/^\/api\/ad-automation\/products\/(\d+)$/);
@@ -3352,7 +3366,7 @@ async function handleApi(req, res, urlObj) {
     const adPkgBossApproveMatch = pathname.match(/^\/api\/ad-automation\/packages\/([^/]+)\/boss-approve$/);
     if (adPkgBossApproveMatch && method === 'POST') {
       if (adminSession.role === 'viewer') {
-        return sendJson(res, 403, { ok: false, error: '只读账号无权执行 Jason 拍板预算启用' });
+        return sendJson(res, 403, { ok: false, error: '只读账号无权执行拍板预算启用' });
       }
       const body = await readBody(req);
       const resBoss = adAutomation.bossApproveAndEnqueueActivation(
