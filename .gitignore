@@ -8,5 +8,7 @@ data/*.db
 data/*.db-*
 data/gght-reco-state.json.gz*
 data/nanobot/
+data/generated/
 .nanobot-venv/
-
+__pycache__/
+*.pyc

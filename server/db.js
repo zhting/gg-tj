@@ -943,6 +943,11 @@ function initSchema(d) {
   ensureCol('products', 'visual_image_hash', "TEXT DEFAULT ''");
   ensureCol('products', 'visual_provider', "TEXT DEFAULT ''");
   ensureCol('products', 'visual_updated_at', "TEXT DEFAULT ''");
+  ensureCol('products', 'title_zh_tw', "TEXT DEFAULT ''");
+  ensureCol('products', 'selling_points_json', "TEXT DEFAULT '[]'");
+  ensureCol('products', 'landing_page_url', "TEXT DEFAULT ''");
+  ensureCol('products', 'brand_logo_key', "TEXT DEFAULT 'default'");
+  ensureCol('products', 'ad_readiness_status', "TEXT DEFAULT 'incomplete'");
   ensureCol('product_skus', 'attr_val_id_3', 'INTEGER');
   ensureCol('product_skus', 'attr_val_3', "TEXT DEFAULT ''");
   ensureCol('product_skus', 'weight', 'REAL');
@@ -1215,6 +1220,13 @@ function upsertProductsBatch(products, opts = {}) {
     try { d.exec('ROLLBACK'); } catch (e) {}
     throw err;
   }
+  if (savedIds.length && productTest && typeof productTest.scanSyncedProductsForAdAlerts === 'function') {
+    try {
+      productTest.scanSyncedProductsForAdAlerts(d, savedIds);
+    } catch (scanErr) {
+      console.warn('[AD ALERT SCAN] skipped:', scanErr && scanErr.message ? scanErr.message : scanErr);
+    }
+  }
   return { savedIds, failed };
 }
 
@@ -1470,6 +1482,11 @@ function hydrateProductRow(row, skusByPid, opts = {}) {
     adTags: light ? [] : safeJsonParse(row.ad_tags_json, []),
     weight: row.weight != null ? Number(row.weight) : null,
     title: row.title,
+    titleZhTw: row.title_zh_tw || '',
+    sellingPoints: safeJsonParse(row.selling_points_json, []),
+    landingPageUrl: row.landing_page_url || '',
+    brandLogoKey: row.brand_logo_key || 'default',
+    adReadinessStatus: row.ad_readiness_status || 'incomplete',
     originalTitle: light ? '' : row.original_title,
     description: light ? '' : row.description,
     keywords: light ? '' : row.keywords,
@@ -3183,7 +3200,12 @@ const DEFAULT_AI_SCENES = {
   img_model_photo: { label: '模特管理 · AI 生成模特头像', desc: '按人口统计与身材条件生成模特形象照片', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
   product_test_select: { label: '蜗牛pro · AI 测款选品与参数推荐', desc: '从商品库筛选适合测款的商品集，智能推荐测试预算、周期、受众与止损线', type: 'chat', model: 'gpt-4o-mini', temperature: 0.5, enabled: true },
   product_test_creative: { label: '蜗牛pro · AI 商品测试创意生成', desc: '手动触发为单个待测商品生成多角度广告文案、Hook、脚本与生图 Prompt', type: 'chat', model: 'gpt-4o-mini', temperature: 0.8, enabled: true },
-  product_test_image: { label: '蜗牛pro · AI 广告测试创意图', desc: '手动触发基于商品实拍参考图生成测试广告主视觉配图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true }
+  product_test_image: { label: '蜗牛pro · AI 广告测试创意图', desc: '手动触发基于商品实拍参考图生成测试广告主视觉配图', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+  ad_copy_zhtw: { label: '广告流转 · 繁中文案组与卖点提炼', desc: '按需产出 2–3 组台湾繁体中文直投文案（主文案+标题+CTA）及商品结构化卖点', type: 'chat', model: 'gpt-4o-mini', temperature: 0.7, enabled: true },
+  ad_image_bg: { label: '广告流转 · 三比例独立构图广告底图', desc: '锚定蜗牛购原图分别生成 4:5 / 1:1 / 9:16 独立构图商业广告底图（随后合成文字与 LOGO）', type: 'image', model: 'gpt-image-1', temperature: null, enabled: true },
+  ad_video_gen: { label: '广告流转 · 9:16 产品动态视频生成', desc: '以蜗牛购原图为首帧锚点生成 9:16 竖屏动态底片（确保前 2 秒清晰看清产品）', type: 'video', model: 'kling-v1-6', temperature: null, enabled: true },
+  ad_tts_zhtw: { label: '广告流转 · 台湾繁中口播旁白 (TTS)', desc: '为 9:16 成品视频调用中转站 /audio/speech 生成台湾繁中自然旁白音轨', type: 'audio', model: 'tts-1', temperature: null, enabled: true },
+  ad_vlm_inspect: { label: '广告流转 · 后台四项视觉回检 (VLM)', desc: '多模态比对原图一致性、画面无乱字伪 LOGO、前 2 秒产品清晰度（不过检自动重生）', type: 'chat', model: 'gpt-4o-mini', temperature: 0.2, enabled: true }
 };
 
 const ALLOWED_REF_IMAGE_MODES = new Set(['auto', 'edits', 'chat', 'generations']);
@@ -3212,7 +3234,7 @@ function getAiRelayConfig(includeKey = false) {
   const scenes = {};
   for (const [k, def] of Object.entries(DEFAULT_AI_SCENES)) {
     const ov = (saved.scenes && saved.scenes[k]) || {};
-    const fallbackModel = def.type === 'embedding'
+    const fallbackModel = (def.type === 'embedding' || def.type === 'video' || def.type === 'audio')
       ? def.model
       : (def.type === 'image' ? defaultImageModel : defaultModel);
     scenes[k] = {
@@ -3272,7 +3294,7 @@ function updateAiRelayConfig(payload) {
   const inScenes = payload.scenes || {};
   for (const [k, def] of Object.entries(DEFAULT_AI_SCENES)) {
     const p = inScenes[k] || prevScenes[k] || {};
-    const fallbackModel = def.type === 'embedding'
+    const fallbackModel = (def.type === 'embedding' || def.type === 'video' || def.type === 'audio')
       ? def.model
       : (def.type === 'image' ? next.defaultImageModel : next.defaultModel);
     next.scenes[k] = {

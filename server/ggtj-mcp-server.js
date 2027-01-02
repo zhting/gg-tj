@@ -190,6 +190,22 @@ const TOOLS = [
       },
       required: ['action']
     }
+  },
+  {
+    name: 'ad_automation_overview',
+    description: '获取「蜗牛pro → 线下产品广告自动化流转」全局状态机统计（待检/可投放/已建广告/投放中/已暂停）、未解决系统报警（广告拒审/产品缺货/价格异动）及按产品 ID 汇总的 7 日 ROAS 赚钱/烧钱盈亏看板。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'ad_automation_packages',
+    description: '按状态（pending_review 待检 / ready 可投放 / ad_created 已建广告 / delivering 投放中 / paused_void 已暂停作废）或产品 ID 查询成品广告交付包明细。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['all', 'pending_review', 'ready', 'ad_created', 'delivering', 'paused_void'], default: 'all' },
+        productId: { type: 'integer', description: '可选：按唯一产品 ID 精确筛选' }
+      }
+    }
   }
 ];
 
@@ -540,6 +556,44 @@ async function executeTool(name, args = {}) {
         };
       }
       throw new Error('未知操作类型: ' + action);
+    }
+
+    case 'ad_automation_overview': {
+      const boot = await callInternalApi('/api/ad-automation/bootstrap');
+      return {
+        summary: boot.summary,
+        closedLoopInsight: (boot.meta && boot.meta.closedLoopInsight) || null,
+        openAlerts: (boot.alerts || []).filter((a) => a.status === 'open'),
+        productPerformance: (boot.productPerformance || []).slice(0, 20)
+      };
+    }
+
+    case 'ad_automation_packages': {
+      const boot = await callInternalApi('/api/ad-automation/bootstrap');
+      let list = Array.isArray(boot.packages) ? boot.packages : [];
+      if (args.status && args.status !== 'all') {
+        list = list.filter((p) => p.status === args.status);
+      }
+      if (args.productId) {
+        list = list.filter((p) => Number(p.productId) === Number(args.productId));
+      }
+      return {
+        total: list.length,
+        packages: list.slice(0, 25).map((p) => ({
+          packageCode: p.packageCode,
+          productId: p.productId,
+          titleZhTw: p.titleZhTw,
+          deliveryFormat: p.deliveryFormatLabel,
+          packageType: p.packageTypeLabel,
+          status: p.status,
+          statusLabel: p.statusLabel,
+          precheckPassed: p.precheckPassed,
+          precheckIssues: p.precheckIssues,
+          metaCampaignId: p.metaCampaignId,
+          approvedDailyBudget: p.approvedDailyBudget,
+          metrics: p.metrics
+        }))
+      };
     }
 
     default:

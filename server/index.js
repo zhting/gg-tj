@@ -15,6 +15,7 @@ const gghtReco = require('./gght-reco-engine');
 const nanobotManager = require('./nanobot-manager');
 const nanobotProxy = require('./nanobot-proxy');
 const productTest = require('./product-test');
+const adCompositor = require('./ad-compositor');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
@@ -50,7 +51,9 @@ const MIME_MAP = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
-  '.mp4': 'video/mp4'
+  '.mp4': 'video/mp4',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav'
 };
 
 function sendJson(res, status, data, extraHeaders) {
@@ -937,9 +940,9 @@ function buildShopBootstrapPayload(visitorId) {
   };
 }
 
-function serveGeneratedFile(cleanPath, res) {
+function serveGeneratedFile(cleanPath, res, req) {
   const filename = path.basename(cleanPath);
-  if (!/^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp)$/i.test(filename)) {
+  if (!/^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp|mp4|mp3|wav)$/i.test(filename)) {
     sendJson(res, 403, { error: 'Forbidden' });
     return;
   }
@@ -954,15 +957,38 @@ function serveGeneratedFile(cleanPath, res) {
       return;
     }
     const ext = path.extname(resolved).toLowerCase();
+    const contentType = MIME_MAP[ext] || 'application/octet-stream';
+    const rangeHeader = req && req.headers && req.headers.range;
+    if (rangeHeader && (ext === '.mp4' || ext === '.mp3' || ext === '.wav')) {
+      const m = String(rangeHeader).match(/bytes=(\d*)-(\d*)/);
+      if (m) {
+        const total = stat.size;
+        const start = m[1] ? parseInt(m[1], 10) : 0;
+        const end = m[2] ? Math.min(total - 1, parseInt(m[2], 10)) : total - 1;
+        if (start >= 0 && start <= end && end < total) {
+          res.writeHead(206, {
+            'Content-Range': `bytes ${start}-${end}/${total}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': end - start + 1,
+            'Content-Type': contentType,
+            'Cache-Control': 'public, max-age=86400'
+          });
+          fs.createReadStream(resolved, { start, end }).pipe(res);
+          return;
+        }
+      }
+    }
     res.writeHead(200, {
-      'Content-Type': MIME_MAP[ext] || 'image/png',
+      'Content-Type': contentType,
+      'Content-Length': stat.size,
+      'Accept-Ranges': 'bytes',
       'Cache-Control': 'public, max-age=86400'
     });
     fs.createReadStream(resolved).pipe(res);
   });
 }
 
-function serveStatic(reqPath, res) {
+function serveStatic(reqPath, res, req) {
   let cleanPath = decodeURIComponent(reqPath.split('?')[0]);
   if (cleanPath === '/favicon.ico') {
     res.writeHead(204);
@@ -970,7 +996,7 @@ function serveStatic(reqPath, res) {
     return;
   }
   if (cleanPath.startsWith('/generated/')) {
-    serveGeneratedFile(cleanPath, res);
+    serveGeneratedFile(cleanPath, res, req);
     return;
   }
   if (cleanPath === '/') cleanPath = '/index.html';
@@ -1274,6 +1300,97 @@ async function handleApi(req, res, urlObj) {
       }
     }
 
+    /* ---------- 对外开放接口：供 Grok Bot 取「可投放」广告包、同步拍板指令与按产品 ID 回传数据（HMAC-SHA256 鉴权） ---------- */
+    if (pathname === '/api/external/ad-packages' || pathname.startsWith('/api/external/ad-packages/')) {
+      const t0 = Date.now();
+      const rawIp = String(req.headers['x-forwarded-for'] || (req.socket && req.socket.remoteAddress) || '').split(',')[0].trim();
+      const queryStr = urlObj.search ? urlObj.search.slice(1) : '';
+      const replyGrok = (status, code, errCode, message, body, appKeyVal, resultCount) => {
+        db.addOpenApiLog({
+          appKey: appKeyVal || '',
+          method,
+          path: pathname,
+          queryStr,
+          statusCode: status,
+          errCode: code === 0 ? '' : String(errCode || message || ''),
+          resultCount: resultCount || 0,
+          latencyMs: Date.now() - t0,
+          ip: rawIp
+        });
+        return sendJson(res, status, {
+          code,
+          errCode,
+          message,
+          body: body !== undefined ? body : null
+        });
+      };
+
+      const openCfg = db.getOpenApiConfig(true);
+      const authRes = openApi.verifyExternalAuth(req, openCfg);
+      if (!authRes.ok) {
+        return replyGrok(authRes.status, 1, authRes.status, authRes.message, null, authRes.appKey || '', 0);
+      }
+
+      const baseUrl = openApi.resolvePublicBaseUrl(req, openCfg);
+      try {
+        // 1. Grok Bot 只拉取 status = 'ready' (可投放) 的成品交付包
+        if (method === 'GET' && (pathname === '/api/external/ad-packages/ready' || pathname === '/api/external/ad-packages')) {
+          const data = productTest.listReadyPackagesForGrok(db.getDb(), baseUrl, query);
+          return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, data.packages.length);
+        }
+
+        // 2. Grok Bot 轮询 Jason 后台专属拍板台下发的启用/预算与关停指令
+        if (method === 'GET' && pathname === '/api/external/ad-packages/commands') {
+          const data = productTest.listPendingCommandsForGrok(db.getDb());
+          return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, data.commands.length);
+        }
+
+        // 3. Grok Bot 执行拍板指令后回执
+        const cmdAckMatch = pathname.match(/^\/api\/external\/ad-packages\/commands\/([^/]+)\/ack$/);
+        if (method === 'POST' && cmdAckMatch) {
+          const body = await readBody(req);
+          const data = productTest.ackCommandByGrok(db.getDb(), db, decodeURIComponent(cmdAckMatch[1]), body || {});
+          return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, 1);
+        }
+
+        // 4. STEP 7：按 product_id 回传 6 项投放成效指标（花费/曝光/点击/下单/购买金额/7日ROAS）
+        if (method === 'POST' && pathname === '/api/external/ad-packages/metrics') {
+          const body = await readBody(req);
+          const data = productTest.ingestMetricsByProductId(db.getDb(), db, body || {});
+          return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, data.upsertedCount);
+        }
+
+        // 5. STEP 7：异常即时回告（广告被拒审等，不等日报当场写入系统报警）
+        if (method === 'POST' && pathname === '/api/external/ad-packages/alerts') {
+          const body = await readBody(req);
+          const data = productTest.ingestExternalAlert(db.getDb(), db, body || {});
+          return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, 1);
+        }
+
+        // 6. Grok Bot 建广告前幂等领用加锁
+        const claimMatch = pathname.match(/^\/api\/external\/ad-packages\/([^/]+)\/claim$/);
+        if (method === 'POST' && claimMatch) {
+          const body = await readBody(req);
+          const data = productTest.claimReadyPackageForGrok(db.getDb(), decodeURIComponent(claimMatch[1]), body || {});
+          return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, 1);
+        }
+
+        // 7. STEP 5：Grok Bot 在 Meta 建好暂停状态广告后回填 Meta 广告 ID
+        const metaCreatedMatch = pathname.match(/^\/api\/external\/ad-packages\/([^/]+)\/meta-created$/);
+        if (method === 'POST' && metaCreatedMatch) {
+          const body = await readBody(req);
+          const data = productTest.reportMetaAdCreatedByGrok(db.getDb(), db, decodeURIComponent(metaCreatedMatch[1]), body || {});
+          return replyGrok(200, 0, 0, 'OK', data, authRes.appKey, 1);
+        }
+
+        return replyGrok(404, 1, 404, 'ENDPOINT_NOT_FOUND', null, authRes.appKey, 0);
+      } catch (err) {
+        const status = err && err.status ? err.status : 500;
+        const errCode = (err && err.errCode) || status;
+        return replyGrok(status, 1, errCode, (err && err.message) || 'GROK_API_ERROR', null, authRes.appKey, 0);
+      }
+    }
+
     /* ---------- 以下所有接口均需管理端登录鉴权（或本机回环受限 MCP 内部令牌） ---------- */
     let adminSession = getAdminSessionFromReq(req);
     if (!adminSession && nanobotManager.verifyInternalMcpToken(req)) {
@@ -1281,6 +1398,7 @@ async function handleApi(req, res, urlObj) {
         pathname.startsWith('/api/internal/mcp/') ||
         pathname.startsWith('/api/raw-data/') ||
         pathname.startsWith('/api/gght-reco/') ||
+        pathname.startsWith('/api/ad-automation/') ||
         pathname === '/api/products' ||
         pathname === '/api/paired-sets' ||
         pathname === '/api/orders' ||
@@ -1307,6 +1425,7 @@ async function handleApi(req, res, urlObj) {
         ok: true,
         productStats: db.getProductStats(),
         pairedSets: { total: pairedSets.length, approved: approvedSets, pending: pendingSets },
+        adAutomation: db.getProductTestSummary(),
         shopOrders: {
           orderCount: analytics.orderCount,
           bundleOrderCount: analytics.bundleOrderCount,
@@ -1703,6 +1822,22 @@ async function handleApi(req, res, urlObj) {
             latencyMs: embRes.latencyMs || (Date.now() - t0),
             content: embRes.ok ? `Embedding 连通正常（向量维度：${dim}）` : '',
             error: embRes.error || ''
+          });
+        }
+        if (scene.type === 'audio') {
+          const ttsRes = await ai.callTtsScene(cfg, sceneKey, prompt || '門市嚴選現貨直發，點擊下方立即選購', `test_${sceneKey}`);
+          clearTimeout(timer);
+          return sendJson(res, 200, {
+            ...ttsRes,
+            content: ttsRes.ok ? `TTS 语音合成正常（${ttsRes.audioUrl}）` : ''
+          });
+        }
+        if (scene.type === 'video') {
+          const vidRes = await ai.callVideoScene(cfg, sceneKey, prompt || '9:16 vertical studio product showcase video', `test_${sceneKey}`);
+          clearTimeout(timer);
+          return sendJson(res, 200, {
+            ...vidRes,
+            content: vidRes.ok ? `视频生成正常（${vidRes.videoUrl}）` : ''
           });
         }
         const resp = await fetch(`${cfg.baseUrl}/chat/completions`, {
@@ -2929,153 +3064,226 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true, settings, sync, status });
     }
 
-    /* ---------- 蜗牛pro · 商品测试与商品专属创意库接口 ---------- */
+    /* ---------- 蜗牛pro · 线下产品广告自动化流转中心（原地升级替换商品测试接口） ---------- */
     if (method === 'GET' && pathname === '/api/product-tests/channel-specs') {
       return sendJson(res, 200, { ok: true, channelSpecs: productTest.CHANNEL_SPECS });
     }
     if (method === 'GET' && pathname === '/api/product-tests/sets') {
-      const data = productTest.listTestSets(db.getDb(), db, {
-        kw: query.kw || '',
-        status: query.status || '',
-        source: query.source || ''
+      const data = productTest.listTestSets(db.getDb(), db);
+      return sendJson(res, 200, { ok: true, ...data });
+    }
+
+    if (method === 'GET' && pathname === '/api/ad-automation/alerts/open') {
+      const data = productTest.listOpenAlertsSummary(db.getDb(), Number(query.limit) || 25);
+      return sendJson(res, 200, { ok: true, ...data });
+    }
+
+    if (method === 'GET' && pathname === '/api/ad-automation/bootstrap') {
+      const data = productTest.getAdAutomationBootstrap(db.getDb(), db, query);
+      const mediaCaps = await adCompositor.checkMediaEnvCapabilities();
+      return sendJson(res, 200, {
+        ok: true,
+        mediaCaps,
+        openApiConfig: db.getOpenApiConfig(false),
+        ...data
       });
-      return sendJson(res, 200, { ok: true, ...data });
     }
-    if (method === 'POST' && pathname === '/api/product-tests/sets') {
+
+    if (method === 'PUT' && pathname === '/api/ad-automation/settings') {
       if (adminSession.role === 'viewer') {
-        return sendJson(res, 403, { ok: false, error: '只读账号无权创建商品测试集' });
+        return sendJson(res, 403, { ok: false, error: '只读账号无权修改流转与预检规则配置' });
       }
       const body = await readBody(req);
-      const created = productTest.createManualTestSet(db.getDb(), db, body || {}, adminSession.username);
-      const data = productTest.listTestSets(db.getDb(), db);
-      return sendJson(res, 200, { ok: true, ...created, ...data });
+      const settings = productTest.saveAdAutomationSettings(db.getDb(), body || {});
+      return sendJson(res, 200, { ok: true, settings });
     }
-    if (method === 'POST' && pathname === '/api/product-tests/sets/ai-create') {
+
+    if (method === 'POST' && pathname === '/api/ad-automation/products/enroll') {
       if (adminSession.role === 'viewer') {
-        return sendJson(res, 403, { ok: false, error: '只读账号无权执行 AI 选品建集' });
+        return sendJson(res, 403, { ok: false, error: '只读账号无权导入建档产品' });
+      }
+      const body = await readBody(req);
+      const resEnroll = await productTest.enrollProductsIntoAdFlow(db.getDb(), db, woniugou, body || {}, adminSession.username);
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resEnroll, ...boot });
+    }
+
+    const adProdPolishMatch = pathname.match(/^\/api\/ad-automation\/products\/(\d+)\/ai-polish$/);
+    if (adProdPolishMatch && method === 'POST') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权执行 AI 繁中提炼' });
+      }
+      const aiConfig = db.getAiRelayConfig(true);
+      const resPol = await productTest.aiPolishProductArchive(db.getDb(), db, ai, aiConfig, Number(adProdPolishMatch[1]));
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resPol, ...boot });
+    }
+
+    const adProdGenMatch = pathname.match(/^\/api\/ad-automation\/products\/(\d+)\/generate-package$/);
+    if (adProdGenMatch && method === 'POST') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权触发按需生成广告包' });
       }
       const body = await readBody(req);
       const aiConfig = db.getAiRelayConfig(true);
-      const result = await productTest.aiSelectTestProducts(db.getDb(), db, ai, aiConfig, body || {}, adminSession.username);
-      const data = productTest.listTestSets(db.getDb(), db);
-      return sendJson(res, 200, { ...result, ...data });
+      const resGen = await productTest.generateAndAssemblePackage(
+        db.getDb(), db, woniugou, ai, aiConfig, Number(adProdGenMatch[1]), body || {}, adminSession.username
+      );
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resGen, ...boot });
     }
-    const ptSetItemsMatch = pathname.match(/^\/api\/product-tests\/sets\/([^/]+)\/items$/);
-    if (ptSetItemsMatch && method === 'POST') {
-      if (adminSession.role === 'viewer') {
-        return sendJson(res, 403, { ok: false, error: '只读账号无权添加测试商品' });
-      }
-      const body = await readBody(req);
-      const added = productTest.addItemsToTestSet(db.getDb(), db, decodeURIComponent(ptSetItemsMatch[1]), body || {});
-      const data = productTest.listTestSets(db.getDb(), db);
-      return sendJson(res, 200, { ok: true, ...added, ...data });
-    }
-    const ptSetMatch = pathname.match(/^\/api\/product-tests\/sets\/([^/]+)$/);
-    if (ptSetMatch) {
-      const setId = decodeURIComponent(ptSetMatch[1]);
+
+    const adProdMatch = pathname.match(/^\/api\/ad-automation\/products\/(\d+)$/);
+    if (adProdMatch) {
+      const pid = Number(adProdMatch[1]);
       if (method === 'PUT') {
         if (adminSession.role === 'viewer') {
-          return sendJson(res, 403, { ok: false, error: '只读账号无权修改测试集' });
+          return sendJson(res, 403, { ok: false, error: '只读账号无权修改产品建档与投放形式' });
         }
         const body = await readBody(req);
-        productTest.updateTestSet(db.getDb(), setId, body || {});
-        const data = productTest.listTestSets(db.getDb(), db);
-        return sendJson(res, 200, { ok: true, id: setId, ...data });
+        const upd = productTest.updateFlowProductArchive(db.getDb(), db, pid, body || {});
+        const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+        return sendJson(res, 200, { ...upd, ...boot });
       }
       if (method === 'DELETE') {
         if (adminSession.role === 'viewer') {
-          return sendJson(res, 403, { ok: false, error: '只读账号无权删除测试集' });
+          return sendJson(res, 403, { ok: false, error: '只读账号无权移除建档产品' });
         }
-        productTest.deleteTestSet(db.getDb(), setId);
-        const data = productTest.listTestSets(db.getDb(), db);
-        return sendJson(res, 200, { ok: true, id: setId, ...data });
+        const del = productTest.removeFlowProduct(db.getDb(), pid);
+        const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+        return sendJson(res, 200, { ...del, ...boot });
       }
     }
-    if (method === 'POST' && pathname === '/api/product-tests/items/bulk-update') {
+
+    const adPkgPrecheckMatch = pathname.match(/^\/api\/ad-automation\/packages\/([^/]+)\/precheck$/);
+    if (adPkgPrecheckMatch && method === 'POST') {
       if (adminSession.role === 'viewer') {
-        return sendJson(res, 403, { ok: false, error: '只读账号无权批量修改测试配置' });
+        return sendJson(res, 403, { ok: false, error: '只读账号无权执行规则预检' });
       }
       const body = await readBody(req);
-      const resBulk = productTest.bulkUpdateTestItems(db.getDb(), db, body || {});
-      const data = productTest.listTestSets(db.getDb(), db);
-      return sendJson(res, 200, { ...resBulk, ...data });
+      const resPre = await productTest.runRulePrecheck(db.getDb(), db, woniugou, decodeURIComponent(adPkgPrecheckMatch[1]), {
+        syncLivePrice: body && body.syncLivePrice !== false
+      });
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resPre, ...boot });
     }
-    if (method === 'POST' && pathname === '/api/product-tests/items/bulk-delete') {
+
+    const adPkgCopyMatch = pathname.match(/^\/api\/ad-automation\/packages\/([^/]+)\/copy$/);
+    if (adPkgCopyMatch && method === 'PUT') {
       if (adminSession.role === 'viewer') {
-        return sendJson(res, 403, { ok: false, error: '只读账号无权移除测试商品' });
+        return sendJson(res, 403, { ok: false, error: '只读账号无权修正广告包文案' });
       }
       const body = await readBody(req);
-      const resDel = productTest.deleteTestItems(db.getDb(), (body && body.ids) || []);
-      const data = productTest.listTestSets(db.getDb(), db);
-      return sendJson(res, 200, { ...resDel, ...data });
+      const resUpd = await productTest.updatePackageCopyAndRerunPrecheck(db.getDb(), db, woniugou, decodeURIComponent(adPkgCopyMatch[1]), body || {});
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resUpd, ...boot });
     }
-    const ptItemMatch = pathname.match(/^\/api\/product-tests\/items\/([^/]+)$/);
-    if (ptItemMatch && method === 'PUT') {
+
+    const adPkgBossApproveMatch = pathname.match(/^\/api\/ad-automation\/packages\/([^/]+)\/boss-approve$/);
+    if (adPkgBossApproveMatch && method === 'POST') {
       if (adminSession.role === 'viewer') {
-        return sendJson(res, 403, { ok: false, error: '只读账号无权修改商品测试参数' });
+        return sendJson(res, 403, { ok: false, error: '只读账号无权执行 Jason 拍板预算启用' });
       }
       const body = await readBody(req);
-      productTest.updateTestItem(db.getDb(), db, decodeURIComponent(ptItemMatch[1]), body || {});
-      const data = productTest.listTestSets(db.getDb(), db);
-      return sendJson(res, 200, { ok: true, ...data });
+      const resBoss = productTest.bossApproveAndEnqueueActivation(
+        db.getDb(), db, decodeURIComponent(adPkgBossApproveMatch[1]), body || {}, adminSession.displayName || adminSession.username
+      );
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resBoss, ...boot });
     }
-    const ptProdCreativeAiMatch = pathname.match(/^\/api\/product-tests\/products\/(\d+)\/creatives\/ai-generate$/);
-    if (ptProdCreativeAiMatch && method === 'POST') {
+
+    const adPkgPauseMatch = pathname.match(/^\/api\/ad-automation\/packages\/([^/]+)\/pause-void$/);
+    if (adPkgPauseMatch && method === 'POST') {
       if (adminSession.role === 'viewer') {
-        return sendJson(res, 403, { ok: false, error: '只读账号无权触发 AI 创意生成' });
+        return sendJson(res, 403, { ok: false, error: '只读账号无权暂停或作废广告包' });
       }
       const body = await readBody(req);
-      const aiConfig = db.getAiRelayConfig(true);
-      const resGen = await productTest.generateCreativesForProduct(db.getDb(), db, ai, aiConfig, Number(ptProdCreativeAiMatch[1]), body || {});
-      return sendJson(res, 200, { ...resGen, summary: db.getProductTestSummary() });
+      const resPause = productTest.pauseOrVoidPackage(
+        db.getDb(), db, decodeURIComponent(adPkgPauseMatch[1]), body || {}, adminSession.displayName || adminSession.username
+      );
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resPause, ...boot });
     }
-    const ptProdCreativesMatch = pathname.match(/^\/api\/product-tests\/products\/(\d+)\/creatives$/);
-    if (ptProdCreativesMatch) {
-      const pid = Number(ptProdCreativesMatch[1]);
-      if (method === 'GET') {
-        const resList = productTest.listProductCreatives(db.getDb(), db, pid, {
-          testItemId: query.testItemId || ''
+
+    const adPkgDetailMatch = pathname.match(/^\/api\/ad-automation\/packages\/([^/]+)$/);
+    if (adPkgDetailMatch && method === 'GET') {
+      const pkg = productTest.getAdPackageDetail(db.getDb(), db, decodeURIComponent(adPkgDetailMatch[1]));
+      if (!pkg) return sendJson(res, 404, { ok: false, error: '广告交付包不存在' });
+      return sendJson(res, 200, { ok: true, package: pkg });
+    }
+
+    if (method === 'POST' && pathname === '/api/ad-automation/sampling-batches') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权发起批次抽检' });
+      }
+      const body = await readBody(req);
+      const resBatch = productTest.createSamplingBatch(db.getDb(), body || {}, adminSession.username);
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resBatch, ...boot });
+    }
+
+    const adBatchReviewMatch = pathname.match(/^\/api\/ad-automation\/sampling-batches\/([^/]+)\/review$/);
+    if (adBatchReviewMatch && method === 'POST') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权审批抽检批次' });
+      }
+      const body = await readBody(req);
+      const resRev = productTest.reviewSamplingBatch(db.getDb(), db, decodeURIComponent(adBatchReviewMatch[1]), body || {}, adminSession.username);
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resRev, ...boot });
+    }
+
+    const adAlertResolveMatch = pathname.match(/^\/api\/ad-automation\/alerts\/([^/]+)\/resolve$/);
+    if (adAlertResolveMatch && method === 'POST') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权处置系统报警' });
+      }
+      const body = await readBody(req);
+      const resAlt = productTest.resolveAdAlert(db.getDb(), db, decodeURIComponent(adAlertResolveMatch[1]), body || {}, adminSession.username);
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ...resAlt, ...boot });
+    }
+
+    // 管理端内置 Grok Bot 联调演练动作（模拟外部 Grok Bot 取包建暂停广告 / 领拍板指令开启 / 回传成效 / 触发异常报警）
+    if (method === 'POST' && pathname === '/api/ad-automation/grok-simulate') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权执行联调模拟' });
+      }
+      const body = await readBody(req);
+      const act = String(body.action || '');
+      let simResult = null;
+      if (act === 'create_meta_paused') {
+        const claim = productTest.claimReadyPackageForGrok(db.getDb(), body.packageId, { agentId: 'grok_bot_sim' });
+        const suffix = Date.now().toString().slice(-6);
+        simResult = productTest.reportMetaAdCreatedByGrok(db.getDb(), db, body.packageId, {
+          claimToken: claim.claimToken,
+          metaCampaignId: body.metaCampaignId || `120210${suffix}01`,
+          metaAdsetId: body.metaAdsetId || `120210${suffix}02`,
+          metaAdIds: body.metaAdIds || [`120210${suffix}03`, `120210${suffix}04`],
+          effectiveStatus: body.effectiveStatus || 'PAUSED'
         });
-        return sendJson(res, 200, { ok: true, ...resList });
-      }
-      if (method === 'POST') {
-        if (adminSession.role === 'viewer') {
-          return sendJson(res, 403, { ok: false, error: '只读账号无权新增创意' });
+      } else if (act === 'ack_all_commands') {
+        const pending = productTest.listPendingCommandsForGrok(db.getDb());
+        const acked = [];
+        for (const cmd of pending.commands) {
+          acked.push(productTest.ackCommandByGrok(db.getDb(), db, cmd.commandId, {
+            success: true,
+            detail: `Grok Bot 已在 Meta 同步${cmd.commandType === 'ACTIVATE' ? `预算 ${cmd.currency} ${cmd.dailyBudget}/日并切换 ACTIVE` : '切换 PAUSED 暂停'}`
+          }));
         }
-        const body = await readBody(req);
-        const created = productTest.createProductCreative(db.getDb(), pid, body || {});
-        const resList = productTest.listProductCreatives(db.getDb(), db, pid);
-        return sendJson(res, 200, { ok: true, creative: created, ...resList, summary: db.getProductTestSummary() });
+        simResult = { ackedCount: acked.length, acked };
+      } else if (act === 'push_metrics') {
+        simResult = productTest.ingestMetricsByProductId(db.getDb(), db, body);
+      } else if (act === 'trigger_alert') {
+        simResult = productTest.ingestExternalAlert(db.getDb(), db, body);
+      } else if (act === 'scan_stock') {
+        const flowPids = db.getDb().prepare('SELECT product_id FROM ad_flow_products').all().map((r) => Number(r.product_id));
+        simResult = productTest.scanSyncedProductsForAdAlerts(db.getDb(), flowPids);
+      } else {
+        return sendJson(res, 400, { ok: false, error: `未知联调动作: ${act}` });
       }
-    }
-    const ptCreativeImgMatch = pathname.match(/^\/api\/product-tests\/creatives\/([^/]+)\/generate-image$/);
-    if (ptCreativeImgMatch && method === 'POST') {
-      if (adminSession.role === 'viewer') {
-        return sendJson(res, 403, { ok: false, error: '只读账号无权触发 AI 生图' });
-      }
-      const body = await readBody(req);
-      const aiConfig = db.getAiRelayConfig(true);
-      const resImg = await productTest.generateCreativeImage(db.getDb(), db, ai, aiConfig, decodeURIComponent(ptCreativeImgMatch[1]), body || {});
-      return sendJson(res, 200, resImg);
-    }
-    const ptCreativeMatch = pathname.match(/^\/api\/product-tests\/creatives\/([^/]+)$/);
-    if (ptCreativeMatch) {
-      const cid = decodeURIComponent(ptCreativeMatch[1]);
-      if (method === 'PUT') {
-        if (adminSession.role === 'viewer') {
-          return sendJson(res, 403, { ok: false, error: '只读账号无权修改创意' });
-        }
-        const body = await readBody(req);
-        const updated = productTest.updateProductCreative(db.getDb(), cid, body || {});
-        return sendJson(res, 200, { ok: true, creative: updated, summary: db.getProductTestSummary() });
-      }
-      if (method === 'DELETE') {
-        if (adminSession.role === 'viewer') {
-          return sendJson(res, 403, { ok: false, error: '只读账号无权删除创意' });
-        }
-        const delRes = productTest.deleteProductCreative(db.getDb(), cid);
-        return sendJson(res, 200, { ...delRes, summary: db.getProductTestSummary() });
-      }
+      const boot = productTest.getAdAutomationBootstrap(db.getDb(), db);
+      return sendJson(res, 200, { ok: true, simResult, ...boot });
     }
 
     if (method === 'POST' && pathname === '/api/admin/reset') {
@@ -3102,7 +3310,7 @@ const server = http.createServer((req, res) => {
     nanobotProxy.proxyNanobotHttp(req, res, urlObj, getAdminSessionFromReq(req));
     return;
   }
-  serveStatic(urlObj.pathname, res);
+  serveStatic(urlObj.pathname, res, req);
 });
 
 server.on('upgrade', (req, socket, head) => {
