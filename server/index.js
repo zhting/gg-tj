@@ -2454,10 +2454,36 @@ async function handleApi(req, res, urlObj) {
 
     if (method === 'GET' && pathname === '/api/woniugou/products') {
       const cfg = db.getWoniugouConfig(true);
-      const dict = db.getDictionaries().dictionaries;
-      const result = await woniugou.listProducts(cfg, query, dict.category_tree);
-      const content = Array.isArray(result && result.content) ? result.content : [];
-      const pulledMap = db.getPulledIdMap(content.map((x) => x && x.id));
+      const dictWrap = db.getDictionaries();
+      const dict = (dictWrap && dictWrap.dictionaries) || {};
+      let result = null;
+      try {
+        result = await woniugou.listProducts(cfg, query, dict.category_tree);
+      } catch (err) {
+        const st = Number((err && err.status) || 0);
+        // 仅对上游 5xx / 网络波动 / 超时降级返回本地已同步商品库，避免页面加载偶发 500；4xx 鉴权/参数错误仍原样透传
+        if (st >= 400 && st < 500 && st !== 408 && st !== 429) {
+          throw err;
+        }
+        console.warn(`[WONIUGOU DEGRADED] GET /api/woniugou/products fallback to local DB: ${(err && err.message) || err}`);
+        const reqPage = Math.max(1, Math.floor(Number(query.page) || 1));
+        const reqSize = Math.max(1, Math.min(100, Math.floor(Number(query.pageSize || query.size) || 20)));
+        const kw = String(query.title || query.productId || query.ids || query.outerProductId || '').trim();
+        const localRes = db.listProducts({ page: reqPage, pageSize: reqSize, kw, source: 'woniugou' });
+        const localItems = Array.isArray(localRes && localRes.items) ? localRes.items : [];
+        result = {
+          mode: 'fallback_local',
+          degraded: true,
+          warning: `蜗牛购接口临时波动（${(err && err.message) || '上游响应异常'}），已自动降级展示本地已入库商品`,
+          page: reqPage,
+          pageSize: reqSize,
+          total: Number((localRes && localRes.total) || localItems.length),
+          totalElements: Number((localRes && localRes.total) || localItems.length),
+          content: localItems
+        };
+      }
+      const content = (Array.isArray(result && result.content) ? result.content : []).filter((x) => x && x.id != null);
+      const pulledMap = db.getPulledIdMap(content.map((x) => x.id));
       result.content = content.map((item) => Object.assign({}, item, {
         isPulled: Boolean(pulledMap[Number(item.id)]),
         pulledAt: pulledMap[Number(item.id)] || ''
@@ -3156,6 +3182,31 @@ async function handleApi(req, res, urlObj) {
       const data = productTest.listTestSets(db.getDb(), db);
       return sendJson(res, 200, { ok: true, ...data });
     }
+    const ptProdBriefAiMatch = pathname.match(/^\/api\/product-tests\/products\/(\d+)\/selling-brief\/ai-extract$/);
+    if (ptProdBriefAiMatch && method === 'POST') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权触发 AI 卖点提炼' });
+      }
+      const body = await readBody(req);
+      const aiConfig = db.getAiRelayConfig(true);
+      const actor = adminSession.displayName || adminSession.username;
+      const resBrief = await productTest.aiExtractProductSellingBrief(
+        db.getDb(), db, ai, aiConfig, Number(ptProdBriefAiMatch[1]), body || {}, actor
+      );
+      return sendJson(res, 200, resBrief);
+    }
+    const ptProdBriefMatch = pathname.match(/^\/api\/product-tests\/products\/(\d+)\/selling-brief$/);
+    if (ptProdBriefMatch && method === 'PUT') {
+      if (adminSession.role === 'viewer') {
+        return sendJson(res, 403, { ok: false, error: '只读账号无权编辑或确认卖点信息' });
+      }
+      const body = await readBody(req);
+      const actor = adminSession.displayName || adminSession.username;
+      const resBrief = productTest.saveProductSellingBrief(
+        db.getDb(), db, Number(ptProdBriefMatch[1]), body || {}, actor
+      );
+      return sendJson(res, 200, resBrief);
+    }
     const ptProdCreativeAiMatch = pathname.match(/^\/api\/product-tests\/products\/(\d+)\/creatives\/ai-generate$/);
     if (ptProdCreativeAiMatch && method === 'POST') {
       if (adminSession.role === 'viewer') {
@@ -3270,16 +3321,20 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ...resBatch, ...boot });
     }
 
-    const adMatReadyMatch = pathname.match(/^\/api\/ad-automation\/materials\/([^/]+)\/bot-ready$/);
+    const adMatReadyMatch = pathname.match(/^\/api\/ad-automation\/materials\/([^/]+)\/(bot-ready|status)$/);
     if (adMatReadyMatch && method === 'POST') {
       if (adminSession.role === 'viewer') {
-        return sendJson(res, 403, { ok: false, error: '只读账号无权变更素材 Bot 取用状态' });
+        return sendJson(res, 403, { ok: false, error: '只读账号无权变更素材流转状态' });
       }
       const body = await readBody(req);
       const actor = adminSession.displayName || adminSession.username;
-      const resReady = adAutomation.setAdFlowMaterialBotReady(
-        db.getDb(), db, decodeURIComponent(adMatReadyMatch[1]), body || {}, actor
-      );
+      const resReady = adMatReadyMatch[2] === 'status'
+        ? adAutomation.setAdFlowMaterialStatus(
+            db.getDb(), db, decodeURIComponent(adMatReadyMatch[1]), body || {}, actor
+          )
+        : adAutomation.setAdFlowMaterialBotReady(
+            db.getDb(), db, decodeURIComponent(adMatReadyMatch[1]), body || {}, actor
+          );
       const boot = adAutomation.getAdAutomationBootstrap(db.getDb(), db);
       return sendJson(res, 200, { ...resReady, ...boot });
     }

@@ -140,6 +140,11 @@ const CREATIVE_TYPES = {
 };
 // 仅保留单条独立生成类型（去掉「综合多样」）
 const GENERATION_CREATIVE_TYPES = ['image_ad', 'carousel', 'short_video'];
+const GENERATION_BASIS_LABELS = {
+  images_only: '只取源头原图',
+  images_and_brief: '源头原图 + 已确认卖点信息',
+  brief_only: '只取已确认卖点信息（不取原图）'
+};
 
 const ITEM_STATUSES = new Set(['pending', 'testing', 'passed', 'paused', 'eliminated']);
 const SET_STATUSES = new Set(['draft', 'testing', 'completed', 'archived']);
@@ -395,6 +400,32 @@ function initProductTestSchema(d) {
   if (!crCols.some((c) => c.name === 'format_options_json')) {
     d.exec("ALTER TABLE product_test_creatives ADD COLUMN format_options_json TEXT NOT NULL DEFAULT '{}'");
   }
+  if (!crCols.some((c) => c.name === 'generation_basis')) {
+    d.exec("ALTER TABLE product_test_creatives ADD COLUMN generation_basis TEXT NOT NULL DEFAULT 'images_and_brief'");
+  }
+  if (!crCols.some((c) => c.name === 'brief_snapshot')) {
+    d.exec("ALTER TABLE product_test_creatives ADD COLUMN brief_snapshot TEXT NOT NULL DEFAULT ''");
+  }
+  if (!crCols.some((c) => c.name === 'carousel_slides_json')) {
+    d.exec("ALTER TABLE product_test_creatives ADD COLUMN carousel_slides_json TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS product_selling_briefs (
+      product_id INTEGER PRIMARY KEY,
+      status TEXT NOT NULL DEFAULT 'draft',
+      content TEXT NOT NULL DEFAULT '',
+      sections_json TEXT NOT NULL DEFAULT '{}',
+      source_images_json TEXT NOT NULL DEFAULT '[]',
+      ai_mode TEXT NOT NULL DEFAULT '',
+      ai_model TEXT NOT NULL DEFAULT '',
+      confirmed_by TEXT NOT NULL DEFAULT '',
+      confirmed_at TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+  `);
+
   // 将历史 testing/winner 归并到三档可用状态(approved)，同时在 perf_tier 保留投放评级以便④投放数据回路承接
   d.exec(`
     UPDATE product_test_creatives
@@ -714,8 +745,24 @@ function hydrateTestItemRow(row, productsById, creativeStatsByPid) {
 
 const AD_MATERIAL_PREP_LABELS = {
   pending_review: '待整理微调',
-  bot_ready: '可供 Bot 取用'
+  bot_ready: '可供 Bot 取用',
+  draft_created: '已建草稿',
+  running: '投放中',
+  paused_review: '已暂停/复盘'
 };
+
+function inferAspectRatioFromTexts(texts, allowedSet, fallback) {
+  const joined = (Array.isArray(texts) ? texts : [texts]).filter(Boolean).join(' ');
+  if (joined) {
+    const direct = joined.match(/\b(1\.91:1|16:9|9:16|4:5|1:1)\b/);
+    if (direct && allowedSet.has(direct[1])) return direct[1];
+    if (/1080\s*[×xX*]\s*1080|1200\s*[×xX*]\s*1200|方图|方形|正方形/.test(joined) && allowedSet.has('1:1')) return '1:1';
+    if (/1080\s*[×xX*]\s*1350|960\s*[×xX*]\s*1200/.test(joined) && allowedSet.has('4:5')) return '4:5';
+    if (/1080\s*[×xX*]\s*1920/.test(joined) && allowedSet.has('9:16')) return '9:16';
+    if (/1200\s*[×xX*]\s*628/.test(joined) && allowedSet.has('1.91:1')) return '1.91:1';
+  }
+  return fallback;
+}
 
 function parseCreativeCodeNum(code) {
   const m = String(code || '').match(/(\d+)/);
@@ -850,14 +897,21 @@ function normalizeSourceImages(rawList, productOriginalImages) {
   return out.slice(0, 12);
 }
 
-function normalizeFormatOptions(creativeType, rawOpts, channelKey) {
+function normalizeGenerationBasis(raw, sourceImagesCount) {
+  const s = String(raw || '').trim();
+  if (s === 'images_only' || s === 'images_and_brief' || s === 'brief_only') return s;
+  return sourceImagesCount > 0 ? 'images_and_brief' : 'brief_only';
+}
+
+function normalizeFormatOptions(creativeType, rawOpts, channelKey, hintTexts) {
   const o = (rawOpts && typeof rawOpts === 'object') ? rawOpts : {};
-  const sp = CHANNEL_SPECS[channelKey] || CHANNEL_SPECS.meta_fb;
-  const defaultRatio = (sp.aspectRatios && sp.aspectRatios[0] ? String(sp.aspectRatios[0]).split('(')[0].trim() : '1:1');
 
   if (creativeType === 'carousel') {
     const allowed = new Set(['1:1', '4:5']);
-    const ratio = allowed.has(String(o.aspectRatio || '')) ? String(o.aspectRatio) : '1:1';
+    const explicit = String(o.aspectRatio || '').trim();
+    const ratio = allowed.has(explicit)
+      ? explicit
+      : inferAspectRatioFromTexts(hintTexts, allowed, '1:1');
     return {
       carouselCount: Math.round(clampNum(o.carouselCount != null ? o.carouselCount : 4, 2, 10, 4)),
       aspectRatio: ratio,
@@ -866,24 +920,86 @@ function normalizeFormatOptions(creativeType, rawOpts, channelKey) {
   }
   if (creativeType === 'short_video') {
     const allowed = new Set(['9:16', '4:5', '1:1', '16:9']);
-    const ratio = allowed.has(String(o.aspectRatio || '')) ? String(o.aspectRatio) : '9:16';
+    const explicit = String(o.aspectRatio || '').trim();
+    const ratio = allowed.has(explicit)
+      ? explicit
+      : inferAspectRatioFromTexts(hintTexts, allowed, '9:16');
     return {
       durationSec: Math.round(clampNum(o.durationSec != null ? o.durationSec : 15, 5, 90, 15)),
       aspectRatio: ratio,
+      first3sHook: String(o.first3sHook || '').trim().slice(0, 160),
       pacing: String(o.pacing || '快节奏种草').trim().slice(0, 40),
       audioStyle: String(o.audioStyle || '繁中大字字幕 + 口播旁白').trim().slice(0, 50),
       sceneNote: String(o.sceneNote || '').trim().slice(0, 240)
     };
   }
-  // image_ad (单图标准)
-  const allowedSingle = new Set(['1:1', '4:5', '9:16', '1.91:1']);
-  const ratio = allowedSingle.has(String(o.aspectRatio || ''))
-    ? String(o.aspectRatio)
-    : (allowedSingle.has(defaultRatio) ? defaultRatio : '4:5');
+  // image_ad (单图标准：Facebook 默认 4:5，支持 1:1 / 4:5 / 9:16 / 1.91:1)
+  const allowedSingle = new Set(['4:5', '1:1', '9:16', '1.91:1']);
+  const explicit = String(o.aspectRatio || '').trim();
+  const ratio = allowedSingle.has(explicit)
+    ? explicit
+    : inferAspectRatioFromTexts(hintTexts, allowedSingle, '4:5');
   return {
     aspectRatio: ratio,
     styleNote: String(o.styleNote || '').trim().slice(0, 160)
   };
+}
+
+function parseBriefSellingLines(briefContent, sectionsObj) {
+  const out = [];
+  const push = (raw) => {
+    const s = String(raw || '')
+      .replace(/^[\s\-•·●▪︎✔✅★☆\d.、)）]+/, '')
+      .replace(/^【[^】]+】\s*/, '')
+      .trim();
+    if (!s || s.length < 3) return;
+    if (out.includes(s)) return;
+    out.push(s.slice(0, 120));
+  };
+  if (sectionsObj && Array.isArray(sectionsObj.sellingPoints)) {
+    sectionsObj.sellingPoints.forEach(push);
+  }
+  const text = String(briefContent || '').trim();
+  if (text) {
+    // 优先提取【核心卖点】段，再补其他有效行
+    const spMatch = text.match(/【核心卖点】([\s\S]*?)(?=【|$)/);
+    if (spMatch && spMatch[1]) {
+      spMatch[1].split(/\r?\n/).forEach(push);
+    }
+    if (out.length < 4) {
+      text.split(/\r?\n/).forEach((line) => {
+        if (/^【[^】]+】\s*$/.test(line.trim())) return;
+        push(line);
+      });
+    }
+  }
+  return out.slice(0, 12);
+}
+
+function normalizeCarouselSlides(rawSlides, count, sourceImages, fallbackPoints) {
+  const targetCount = Math.round(clampNum(count != null ? count : 4, 2, 10, 4));
+  const arr = Array.isArray(rawSlides) ? rawSlides : [];
+  const imgs = Array.isArray(sourceImages) ? sourceImages : [];
+  const pts = Array.isArray(fallbackPoints) ? fallbackPoints : [];
+  const out = [];
+  for (let i = 0; i < targetCount; i++) {
+    const item = (arr[i] && typeof arr[i] === 'object') ? arr[i] : {};
+    const fallbackImg = imgs.length ? imgs[i % imgs.length] : null;
+    const imgUrl = String(item.imageUrl !== undefined ? item.imageUrl : (fallbackImg ? fallbackImg.url : '')).trim().slice(0, 500);
+    const matchedImg = imgs.find((x) => x.url === imgUrl) || (imgUrl ? fallbackImg : null);
+    const srcLabel = String(item.sourceImageLabel || (matchedImg ? matchedImg.label : '')).trim().slice(0, 40);
+    const sp = String(item.sellingPoint || item.copy || pts[i % Math.max(1, pts.length)] || '').trim().slice(0, 200);
+    const hl = String(item.headline || '').trim().slice(0, 60);
+    out.push({
+      index: i + 1,
+      imageUrl: imgUrl,
+      sourceImageLabel: srcLabel,
+      sellingPoint: sp,
+      headline: hl,
+      copy: String(item.copy || sp).trim().slice(0, 240)
+    });
+  }
+  return out;
 }
 
 function loadAdFlowLinkageMap(d) {
@@ -901,7 +1017,8 @@ function loadAdFlowLinkageMap(d) {
 
       for (const mr of matRows) {
         const pid = Number(mr.product_id);
-        const prepStatus = mr.prep_status === 'bot_ready' ? 'bot_ready' : 'pending_review';
+        const rawSt = String(mr.prep_status || 'pending_review');
+        const prepStatus = AD_MATERIAL_PREP_LABELS[rawSt] ? rawSt : 'pending_review';
         const prepLabel = AD_MATERIAL_PREP_LABELS[prepStatus] || '待整理微调';
         const fetchCount = Number(mr.bot_fetch_count) || 0;
         const info = {
@@ -927,7 +1044,7 @@ function loadAdFlowLinkageMap(d) {
         if (mr.creative_id) byPid[pid].sentCreativeIds.push(String(mr.creative_id));
         if (mr.creative_code) byPid[pid].sentCreativeCodes.push(String(mr.creative_code));
         byPid[pid].sentCount++;
-        if (prepStatus === 'bot_ready') byPid[pid].botReadyCount++;
+        if (prepStatus !== 'pending_review') byPid[pid].botReadyCount++;
         if (fetchCount > 0) byPid[pid].botFetchedCount++;
       }
     }
@@ -1808,14 +1925,442 @@ function deleteTestItems(d, ids) {
 }
 
 /* ==========================================================
-   每款商品专属测试创意库（支持联动第二步渠道标准规范 + 手动触发 AI 生成）
+   商品卖点信息提炼与确认（小核心：先提炼 -> 人编辑确认 -> 再生成最终广告创意）
    ========================================================== */
+
+function formatSellingBriefText(sections) {
+  const s = sections || {};
+  const parts = [];
+  if (s.historyInfo) parts.push(`【历史与基础信息】\n${String(s.historyInfo).trim()}`);
+  if (s.designInfo) parts.push(`【设计亮点】\n${String(s.designInfo).trim()}`);
+  const spList = Array.isArray(s.sellingPoints) ? s.sellingPoints.filter(Boolean) : [];
+  if (spList.length) {
+    parts.push(`【核心卖点】\n${spList.map((p, i) => `${i + 1}. ${String(p).trim()}`).join('\n')}`);
+  }
+  if (s.materialInfo) parts.push(`【材料与质感】\n${String(s.materialInfo).trim()}`);
+  return parts.join('\n\n');
+}
+
+function hydrateSellingBriefRow(row, pid) {
+  if (!row) {
+    return {
+      exists: false,
+      productId: Number(pid),
+      status: 'empty',
+      content: '',
+      sections: {},
+      sellingPointLines: [],
+      sourceImages: [],
+      aiMode: '',
+      aiModel: '',
+      confirmedBy: '',
+      confirmedAt: '',
+      updatedBy: '',
+      updatedAt: ''
+    };
+  }
+  const sections = safeJsonParse(row.sections_json, {});
+  const sourceImages = safeJsonParse(row.source_images_json, []);
+  const status = row.status === 'confirmed' ? 'confirmed' : 'draft';
+  return {
+    exists: true,
+    productId: Number(row.product_id),
+    status,
+    content: row.content || '',
+    sections: (sections && typeof sections === 'object') ? sections : {},
+    sellingPointLines: parseBriefSellingLines(row.content || '', sections),
+    sourceImages: Array.isArray(sourceImages) ? sourceImages : [],
+    aiMode: row.ai_mode || '',
+    aiModel: row.ai_model || '',
+    confirmedBy: row.confirmed_by || '',
+    confirmedAt: row.confirmed_at || '',
+    updatedBy: row.updated_by || '',
+    updatedAt: row.updated_at || ''
+  };
+}
+
+function getProductSellingBrief(d, productId) {
+  const pid = Number(productId);
+  if (!Number.isInteger(pid) || pid <= 0) return hydrateSellingBriefRow(null, 0);
+  try {
+    const row = d.prepare('SELECT * FROM product_selling_briefs WHERE product_id = ?').get(pid);
+    return hydrateSellingBriefRow(row, pid);
+  } catch (e) {
+    return hydrateSellingBriefRow(null, pid);
+  }
+}
+
+function collectProductHistoricalContext(d, product, m) {
+  const pid = Number(product.id);
+  const histNotes = [];
+  try {
+    const items = d.prepare(`
+      SELECT i.selection_reason, i.note, s.code AS set_code, s.name AS set_name
+      FROM product_test_items i
+      JOIN product_test_sets s ON s.id = i.set_id
+      WHERE i.product_id = ?
+      ORDER BY i.updated_at DESC LIMIT 3
+    `).all(pid);
+    for (const it of items) {
+      const bits = [it.set_code ? `测试集 ${it.set_code}` : '', it.selection_reason, it.note].filter(Boolean);
+      if (bits.length) histNotes.push(bits.join('：'));
+    }
+  } catch (e) {}
+
+  try {
+    const hasMetrics = Boolean(d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ad_material_metrics'").get());
+    if (hasMetrics) {
+      const met = d.prepare(`
+        SELECT COUNT(*) AS cnt, COALESCE(SUM(spend),0) AS spend, COALESCE(SUM(orders_count),0) AS orders, COALESCE(SUM(purchase_value),0) AS rev
+        FROM ad_material_metrics WHERE product_id = ?
+      `).get(pid);
+      if (met && Number(met.cnt) > 0 && Number(met.spend) > 0) {
+        const roas = (Number(met.rev) / Number(met.spend)).toFixed(2);
+        histNotes.push(`历史广告回传：累计花费 NT$${Math.round(Number(met.spend))}、成交 ${Number(met.orders)} 单、ROAS ${roas}`);
+      }
+    }
+  } catch (e) {}
+
+  const skuColors = [];
+  const skuSizes = [];
+  if (Array.isArray(product.productSkus)) {
+    for (const sku of product.productSkus) {
+      const c = String((sku && (sku.color || sku.specName || sku.skuName)) || '').trim();
+      const sz = String((sku && sku.size) || '').trim();
+      if (c && !skuColors.includes(c) && skuColors.length < 8) skuColors.push(c);
+      if (sz && !skuSizes.includes(sz) && skuSizes.length < 8) skuSizes.push(sz);
+    }
+  }
+  const paramPairs = [];
+  if (Array.isArray(product.paramRows)) {
+    for (const kv of product.paramRows.slice(0, 10)) {
+      const k = String((kv && (kv.k || kv.key || kv.name)) || '').trim();
+      const v = String((kv && (kv.v || kv.value)) || '').trim();
+      if (k && v) paramPairs.push(`${k}：${v}`);
+    }
+  }
+  if (Array.isArray(product.productAttributes)) {
+    for (const a of product.productAttributes.slice(0, 10)) {
+      if (typeof a === 'string' && a.trim()) paramPairs.push(a.trim());
+      else if (a && (a.name || a.key) && (a.value || a.val)) paramPairs.push(`${a.name || a.key}：${a.value || a.val}`);
+    }
+  }
+  const rawDetailText = String(product.description || product.productDetailsHtml || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 600);
+
+  return { histNotes, skuColors, skuSizes, paramPairs, rawDetailText };
+}
+
+function buildRuleSellingBrief(d, product, m) {
+  const ctx = collectProductHistoricalContext(d, product, m);
+  const basePoints = extractProductSellingPoints(product, m);
+  const shortTitle = String(product.title || '').replace(/【[^】]*】/g, '').trim();
+  const priceLine = m.sellPrice > 0
+    ? `售价 NT$${m.sellPrice}${m.listPrice > m.sellPrice + 30 ? `（原价 NT$${m.listPrice}，现省 NT$${m.listPrice - m.sellPrice}）` : ''}，库存 ${m.totalStock} 件`
+    : `库存 ${m.totalStock} 件`;
+
+  const historyInfo = [
+    `定位：${m.catText || '服饰单品'}｜${m.genderLabel || '通用'}｜${m.season || '应季'}｜${priceLine}`,
+    ctx.skuColors.length ? `可选款式/色系：${ctx.skuColors.slice(0, 5).join(' / ')}` : '',
+    ctx.histNotes.length ? ctx.histNotes.join('；') : ''
+  ].filter(Boolean).join('；');
+
+  const designParts = [];
+  if (product.fitType && product.fitType !== 'regular') designParts.push(`版型：${product.fitType}`);
+  if (product.silhouette) designParts.push(`廓形：${product.silhouette}`);
+  if (Array.isArray(product.styleTags) && product.styleTags.length) designParts.push(`风格：${product.styleTags.slice(0, 4).join(' / ')}`);
+  ctx.paramPairs.filter((x) => /版型|设计|領|领|袖|廓形|长度|風格|风格|款式/.test(x)).forEach((x) => designParts.push(x));
+  const designInfo = designParts.length
+    ? designParts.slice(0, 4).join('；')
+    : `「${shortTitle.slice(0, 24)}」利落剪裁修饰身形比例，日常通勤、约会与周末穿搭皆易驾驭。`;
+
+  const matParts = [];
+  if (product.fabricSummary) matParts.push(product.fabricSummary);
+  ctx.paramPairs.filter((x) => /材质|材質|面料|成分|工艺|工藝|厚薄|彈性|弹性/.test(x)).forEach((x) => matParts.push(x));
+  const materialInfo = matParts.length
+    ? matParts.slice(0, 4).join('；')
+    : '精选亲肤耐穿面料，触感舒适不易起球变形，适合日常高频实穿。';
+
+  const sellingPoints = [];
+  const pushSp = (txt) => {
+    const clean = String(txt || '').trim();
+    if (!clean || clean.length < 4 || sellingPoints.includes(clean)) return;
+    if (sellingPoints.length < 6) sellingPoints.push(clean.slice(0, 90));
+  };
+  basePoints.forEach(pushSp);
+  pushSp(`主视觉显质感：${shortTitle.slice(0, 22)}上身修饰比例，百搭不挑人`);
+  pushSp(`面料与细节经得起近看：${materialInfo.slice(0, 48)}`);
+  pushSp(`日常多场景实穿：通勤、出游与叠穿轻松切换`);
+  pushSp(`价格与现货优势：${priceLine}，尺码齐全快速出货`);
+
+  const sections = { historyInfo, designInfo, sellingPoints, materialInfo };
+  return {
+    sections,
+    content: formatSellingBriefText(sections)
+  };
+}
+
+async function aiExtractProductSellingBrief(d, dbMod, aiMod, aiConfig, productId, opts = {}, actor = 'admin') {
+  const pid = Number(productId);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    const err = new Error('无效的商品 ID');
+    err.status = 400;
+    throw err;
+  }
+  const product = dbMod.getProductById(pid, { light: false });
+  if (!product) {
+    const err = new Error(`未在商品库中找到商品 #${pid}`);
+    err.status = 404;
+    throw err;
+  }
+
+  const m = resolveProductMetrics(product);
+  const allProductImages = collectProductOriginalImages(product);
+  const selectedImages = normalizeSourceImages(opts.sourceImages, allProductImages);
+  const histCtx = collectProductHistoricalContext(d, product, m);
+  const extraHint = String(opts.hint || '').trim().slice(0, 300);
+
+  let mode = 'rule';
+  let aiModel = '';
+  let notice = '';
+  let extracted = null;
+
+  if (aiMod && typeof aiMod.callChatScene === 'function' && aiConfig && aiConfig.enabled && aiConfig.apiKey) {
+    const systemPrompt = [
+      '你是资深台湾跨境电商商品策划专家，负责在做广告素材前先提炼清晰、真实、可直接复用的「商品卖点信息」文档。',
+      '请综合商品的历史信息、外观设计、核心卖点与材料质感，提炼出结构化、无虚构、无违禁夸大承诺的卖点信息（4-6 条独立可拆分的卖点，便于后续单图、轮播图逐张拆分及视频制作）。',
+      '只输出合法 JSON，不要附加任何解释。'
+    ].join('\n');
+
+    const userPrompt = [
+      `商品名称：${product.title}`,
+      `类目：${m.catText || '未分类'}｜性别：${m.genderLabel}｜季节：${m.season}`,
+      `售价：NT$${m.sellPrice}（原价 NT$${m.listPrice}）｜库存：${m.totalStock}`,
+      histCtx.skuColors.length ? `规格/颜色：${histCtx.skuColors.join('、')}` : '',
+      histCtx.paramPairs.length ? `商品属性与参数：\n- ${histCtx.paramPairs.join('\n- ')}` : '',
+      histCtx.rawDetailText ? `商品描述摘录：${histCtx.rawDetailText}` : '',
+      histCtx.histNotes.length ? `历史测款与投放记录：\n- ${histCtx.histNotes.join('\n- ')}` : '',
+      selectedImages.length ? `已勾选参考原图（共 ${selectedImages.length} 张）：${selectedImages.map((x) => `${x.label}(${x.tag})`).join('、')}` : '当前未勾选原图，请基于商品文字与历史信息提炼。',
+      extraHint ? `补充关注点：${extraHint}` : '',
+      '',
+      '请输出严格 JSON：',
+      '{',
+      '  "historyInfo": "历史信息、价格带、客群定位与现货优势（30-100字）",',
+      '  "designInfo": "版型、剪裁、视觉与设计亮点（30-120字）",',
+      '  "sellingPoints": ["卖点1（适合第1张图/主视觉）", "卖点2（版型/实穿）", "卖点3（面料/细节）", "卖点4（价格/现货/行动）"],',
+      '  "materialInfo": "材料成分、触感、工艺与保养亮点（25-100字）"',
+      '}'
+    ].filter(Boolean).join('\n');
+
+    const refSpecs = selectedImages.slice(0, 4).map((img) => ({
+      url: img.url,
+      label: `${img.label}(${img.tag}) · ${product.title}`
+    }));
+    const aiRes = (aiMod.callVisionChatScene && refSpecs.length)
+      ? await aiMod.callVisionChatScene(aiConfig, 'product_test_creative', userPrompt, systemPrompt, refSpecs)
+      : await aiMod.callChatScene(aiConfig, 'product_test_creative', userPrompt, systemPrompt);
+
+    if (aiRes && aiRes.ok && aiRes.mode === 'live' && aiRes.content) {
+      const parsed = aiMod.extractJsonFromText(aiRes.content);
+      if (parsed && typeof parsed === 'object') {
+        const spArr = Array.isArray(parsed.sellingPoints)
+          ? parsed.sellingPoints.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8)
+          : [];
+        const sections = {
+          historyInfo: String(parsed.historyInfo || '').trim().slice(0, 400),
+          designInfo: String(parsed.designInfo || '').trim().slice(0, 400),
+          sellingPoints: spArr,
+          materialInfo: String(parsed.materialInfo || '').trim().slice(0, 400)
+        };
+        const content = formatSellingBriefText(sections);
+        if (content.length >= 10) {
+          mode = 'live';
+          aiModel = aiRes.model || '';
+          extracted = { sections, content };
+        }
+      }
+      if (!extracted) notice = 'AI 返回卖点 JSON 解析失败，已回退从商品历史资料自动提炼草稿';
+    } else if (aiRes && aiRes.error) {
+      notice = `AI 中转调用失败（${aiRes.error}），已回退从商品历史资料提炼卖点草稿`;
+    }
+  } else {
+    notice = 'AI 中转未启用，已基于商品历史信息、属性与材质参数提炼结构化卖点草稿';
+  }
+
+  if (!extracted) {
+    extracted = buildRuleSellingBrief(d, product, m);
+  }
+
+  const ts = nowIso();
+  // 每次提炼写入为 draft（草稿），绝不自动确认，必须由素材人员审阅编辑后手动点「确认卖点信息」
+  d.prepare(`
+    INSERT INTO product_selling_briefs (
+      product_id, status, content, sections_json, source_images_json,
+      ai_mode, ai_model, confirmed_by, confirmed_at, updated_by, updated_at
+    ) VALUES (?, 'draft', ?, ?, ?, ?, ?, '', '', ?, ?)
+    ON CONFLICT(product_id) DO UPDATE SET
+      status = 'draft',
+      content = excluded.content,
+      sections_json = excluded.sections_json,
+      source_images_json = excluded.source_images_json,
+      ai_mode = excluded.ai_mode,
+      ai_model = excluded.ai_model,
+      confirmed_by = '',
+      confirmed_at = '',
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `).run(
+    pid,
+    extracted.content.slice(0, 4000),
+    JSON.stringify(extracted.sections || {}),
+    JSON.stringify(selectedImages),
+    mode,
+    aiModel,
+    String(actor || 'admin'),
+    ts
+  );
+
+  dbMod.addSyncLog(
+    'AI 提炼商品卖点信息',
+    mode,
+    `#${pid} ${String(product.title || '').slice(0, 24)}`,
+    1,
+    'ok',
+    notice || `已提炼商品卖点草稿（参考原图 ${selectedImages.length} 张），待人工编辑确认`
+  );
+
+  return {
+    ok: true,
+    mode,
+    aiModel,
+    notice,
+    sellingBrief: getProductSellingBrief(d, pid)
+  };
+}
+
+function saveProductSellingBrief(d, dbMod, productId, payload = {}, actor = 'admin') {
+  const pid = Number(productId);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    const err = new Error('无效的商品 ID');
+    err.status = 400;
+    throw err;
+  }
+  const existing = d.prepare('SELECT * FROM product_selling_briefs WHERE product_id = ?').get(pid);
+  const content = payload.content !== undefined
+    ? String(payload.content || '').trim().slice(0, 4000)
+    : String((existing && existing.content) || '').trim();
+  const wantConfirm = Boolean(payload.confirm);
+  if (wantConfirm && content.length < 6) {
+    const err = new Error('请先提炼或填写完整的卖点信息（至少 6 个字），再点击确认');
+    err.status = 400;
+    throw err;
+  }
+
+  const ts = nowIso();
+  const nextStatus = wantConfirm ? 'confirmed' : 'draft';
+  const confirmedBy = wantConfirm ? String(actor || 'admin') : '';
+  const confirmedAt = wantConfirm ? ts : '';
+
+  const curSections = existing ? safeJsonParse(existing.sections_json, {}) : {};
+  const nextSections = (payload.sections && typeof payload.sections === 'object')
+    ? payload.sections
+    : Object.assign({}, curSections, { sellingPoints: parseBriefSellingLines(content, null) });
+
+  const product = dbMod && typeof dbMod.getProductById === 'function' ? dbMod.getProductById(pid, { light: false }) : null;
+  const allImgs = product ? collectProductOriginalImages(product) : [];
+  const nextSourceImgs = payload.sourceImages !== undefined
+    ? normalizeSourceImages(payload.sourceImages, allImgs)
+    : (existing ? safeJsonParse(existing.source_images_json, []) : []);
+
+  d.prepare(`
+    INSERT INTO product_selling_briefs (
+      product_id, status, content, sections_json, source_images_json,
+      ai_mode, ai_model, confirmed_by, confirmed_at, updated_by, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(product_id) DO UPDATE SET
+      status = excluded.status,
+      content = excluded.content,
+      sections_json = excluded.sections_json,
+      source_images_json = excluded.source_images_json,
+      confirmed_by = excluded.confirmed_by,
+      confirmed_at = excluded.confirmed_at,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `).run(
+    pid,
+    nextStatus,
+    content,
+    JSON.stringify(nextSections),
+    JSON.stringify(nextSourceImgs),
+    existing ? (existing.ai_mode || 'manual') : 'manual',
+    existing ? (existing.ai_model || '') : '',
+    confirmedBy,
+    confirmedAt,
+    String(actor || 'admin'),
+    ts
+  );
+
+  return {
+    ok: true,
+    sellingBrief: getProductSellingBrief(d, pid),
+    notice: wantConfirm
+      ? '卖点信息已确认，现在可在右侧按 Facebook 格式生成最终广告创意'
+      : '已保存卖点草稿（需点击「确认卖点信息」后才可生成最终广告创意）'
+  };
+}
+
+/* ==========================================================
+   每款商品专属测试创意库（确认卖点信息后 -> 生成单图 / 轮播图 / 视频）
+   ========================================================== */
+
+function parseLegacyCarouselSlidesFromCopy(primaryCopy, count, sourceImages) {
+  const lines = String(primaryCopy || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const slideLines = lines.filter((l) => /^【第\s*\d+\s*张/.test(l) || /^第\s*\d+\s*张/.test(l));
+  const srcLines = slideLines.length ? slideLines : lines;
+  const target = Math.max(2, Math.min(10, Number(count) || (slideLines.length || 4)));
+  const imgs = Array.isArray(sourceImages) ? sourceImages : [];
+  const out = [];
+  for (let i = 0; i < target; i++) {
+    const raw = String(srcLines[i] || '').replace(/^【第\s*\d+\s*张[^】]*】\s*/, '').replace(/^\(依据[^)]+\)\s*/, '').trim();
+    const img = imgs.length ? imgs[i % imgs.length] : null;
+    out.push({
+      index: i + 1,
+      imageUrl: img ? img.url : '',
+      sourceImageLabel: img ? img.label : '',
+      sellingPoint: raw,
+      headline: '',
+      copy: raw
+    });
+  }
+  return out;
+}
 
 function hydrateCreativeRow(r) {
   const cType = r.creative_type || 'image_ad';
   const ch = r.target_channel || 'meta_fb';
   const rawSourceImgs = safeJsonParse(r.source_images_json, []);
+  const sourceImages = Array.isArray(rawSourceImgs) ? rawSourceImgs : [];
   const rawFmtOpts = safeJsonParse(r.format_options_json, {});
+  const formatOptions = normalizeFormatOptions(cType, rawFmtOpts, ch, [
+    r.visual_direction,
+    r.image_prompt,
+    r.title,
+    r.channel_spec_snapshot
+  ]);
+  const isImageLike = cType === 'image_ad' || cType === 'carousel';
+  const genBasis = normalizeGenerationBasis(r.generation_basis, sourceImages.length);
+  const rawSlides = safeJsonParse(r.carousel_slides_json, []);
+  let carouselSlides = [];
+  if (cType === 'carousel') {
+    if (Array.isArray(rawSlides) && rawSlides.length) {
+      carouselSlides = normalizeCarouselSlides(rawSlides, formatOptions.carouselCount || rawSlides.length, sourceImages, []);
+    } else if (r.primary_copy) {
+      carouselSlides = parseLegacyCarouselSlidesFromCopy(r.primary_copy, formatOptions.carouselCount || 4, sourceImages);
+    }
+  }
   return {
     id: r.id,
     productId: Number(r.product_id),
@@ -1825,15 +2370,20 @@ function hydrateCreativeRow(r) {
     creativeType: cType,
     creativeTypeLabel: CREATIVE_TYPES[cType] || cType,
     angle: r.angle || '',
-    hook: r.hook || '',
+    // 图片类（单图、轮播图）不再单独展示/返回开场钩子
+    hook: isImageLike ? '' : (r.hook || formatOptions.first3sHook || ''),
     primaryCopy: r.primary_copy || '',
     headline: r.headline || '',
     cta: r.cta || '立即選購',
     visualDirection: r.visual_direction || '',
     imagePrompt: r.image_prompt || '',
     imageUrl: r.image_url || '',
-    sourceImages: Array.isArray(rawSourceImgs) ? rawSourceImgs : [],
-    formatOptions: normalizeFormatOptions(cType, rawFmtOpts, ch),
+    sourceImages,
+    formatOptions,
+    generationBasis: genBasis,
+    generationBasisLabel: GENERATION_BASIS_LABELS[genBasis] || genBasis,
+    briefSnapshot: r.brief_snapshot || '',
+    carouselSlides,
     targetChannel: ch,
     channelSpecSnapshot: r.channel_spec_snapshot || '',
     status: normalizeCreativeStatus(r.status),
@@ -1858,6 +2408,7 @@ function listProductCreatives(d, dbMod, productId, opts = {}) {
   const m = p ? resolveProductMetrics(p) : null;
   const originalImages = p ? collectProductOriginalImages(p) : [];
   const sellingPoints = p ? extractProductSellingPoints(p, m) : [];
+  const sellingBrief = getProductSellingBrief(d, pid);
   const rows = d.prepare('SELECT * FROM product_test_creatives WHERE product_id = ?').all(pid);
   const linkage = loadAdFlowLinkageMap(d);
   const creatives = rows.map((r) => {
@@ -1885,6 +2436,7 @@ function listProductCreatives(d, dbMod, productId, opts = {}) {
   return {
     productId: pid,
     adFlowStatus: linkage.byPid[pid] || { inAdFlow: false, sentCount: 0, sentCreativeIds: [], sentCreativeCodes: [], botReadyCount: 0, botFetchedCount: 0 },
+    sellingBrief,
     product: p
       ? {
           id: p.id,
@@ -1934,19 +2486,27 @@ function createProductCreative(d, productId, payload = {}) {
   const id = genId('ptc');
   const code = nextCreativeCode(d);
   const cType = CREATIVE_TYPES[payload.creativeType] ? payload.creativeType : 'image_ad';
+  const isImageLike = cType === 'image_ad' || cType === 'carousel';
   const status = payload.status ? normalizeCreativeStatus(payload.status) : 'draft';
   const channel = CHANNEL_SPECS[payload.targetChannel] ? payload.targetChannel : 'meta_fb';
   const specSnap = String(payload.channelSpecSnapshot || getChannelSpecSummary([channel])).trim().slice(0, 260);
   const sourceImages = normalizeSourceImages(payload.sourceImages, payload.allProductImages || []);
   const formatOptions = normalizeFormatOptions(cType, payload.formatOptions, channel);
+  const genBasis = normalizeGenerationBasis(payload.generationBasis, sourceImages.length);
+  const briefSnapshot = String(payload.briefSnapshot || '').trim().slice(0, 4000);
+  const carouselSlides = cType === 'carousel'
+    ? normalizeCarouselSlides(payload.carouselSlides, formatOptions.carouselCount, sourceImages, [])
+    : [];
+  const cleanHook = isImageLike ? '' : String(payload.hook || formatOptions.first3sHook || '').trim().slice(0, 200);
 
   d.prepare(`
     INSERT INTO product_test_creatives (
       id, product_id, test_item_id, code, title, creative_type, angle, hook, primary_copy,
-      headline, cta, visual_direction, image_prompt, image_url, source_images_json, format_options_json,
+      headline, cta, visual_direction, image_prompt, image_url,
+      source_images_json, format_options_json, generation_basis, brief_snapshot, carousel_slides_json,
       target_channel, channel_spec_snapshot, status,
       source, ai_mode, ai_model, score, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     pid,
@@ -1955,7 +2515,7 @@ function createProductCreative(d, productId, payload = {}) {
     title,
     cType,
     String(payload.angle || '').trim().slice(0, 60),
-    String(payload.hook || '').trim().slice(0, 200),
+    cleanHook,
     String(payload.primaryCopy || '').trim().slice(0, 1500),
     String(payload.headline || '').trim().slice(0, 120),
     String(payload.cta || (CHANNEL_SPECS[channel] && CHANNEL_SPECS[channel].ctaOptions[0]) || '立即選購').trim().slice(0, 40),
@@ -1964,6 +2524,9 @@ function createProductCreative(d, productId, payload = {}) {
     String(payload.imageUrl || '').trim().slice(0, 500),
     JSON.stringify(sourceImages),
     JSON.stringify(formatOptions),
+    genBasis,
+    briefSnapshot,
+    JSON.stringify(carouselSlides),
     channel,
     specSnap,
     status,
@@ -1993,6 +2556,7 @@ function updateProductCreative(d, creativeId, payload = {}) {
     throw err;
   }
   const nextType = payload.creativeType && CREATIVE_TYPES[payload.creativeType] ? payload.creativeType : row.creative_type;
+  const isImageLike = nextType === 'image_ad' || nextType === 'carousel';
   const nextChannel = payload.targetChannel && CHANNEL_SPECS[payload.targetChannel] ? payload.targetChannel : row.target_channel;
   const nextSpecSnap = payload.channelSpecSnapshot !== undefined
     ? String(payload.channelSpecSnapshot || '').trim().slice(0, 260)
@@ -2011,19 +2575,27 @@ function updateProductCreative(d, creativeId, payload = {}) {
   const nextFormatOptions = payload.formatOptions !== undefined
     ? normalizeFormatOptions(nextType, payload.formatOptions, nextChannel)
     : normalizeFormatOptions(nextType, safeJsonParse(row.format_options_json, {}), nextChannel);
+  const nextCarouselSlides = nextType === 'carousel'
+    ? (payload.carouselSlides !== undefined
+      ? normalizeCarouselSlides(payload.carouselSlides, nextFormatOptions.carouselCount, nextSourceImages, [])
+      : safeJsonParse(row.carousel_slides_json, []))
+    : [];
+  const nextHook = isImageLike
+    ? ''
+    : (payload.hook != null ? String(payload.hook).trim().slice(0, 200) : (nextFormatOptions.first3sHook || row.hook || ''));
 
   d.prepare(`
     UPDATE product_test_creatives SET
       title = ?, creative_type = ?, angle = ?, hook = ?, primary_copy = ?,
       headline = ?, cta = ?, visual_direction = ?, image_prompt = ?, image_url = ?,
-      source_images_json = ?, format_options_json = ?,
+      source_images_json = ?, format_options_json = ?, carousel_slides_json = ?,
       target_channel = ?, channel_spec_snapshot = ?, status = ?, perf_tier = ?, score = ?, updated_at = ?
     WHERE id = ?
   `).run(
     title,
     nextType,
     payload.angle != null ? String(payload.angle).trim().slice(0, 60) : row.angle,
-    payload.hook != null ? String(payload.hook).trim().slice(0, 200) : row.hook,
+    nextHook,
     payload.primaryCopy != null ? String(payload.primaryCopy).trim().slice(0, 1500) : row.primary_copy,
     payload.headline != null ? String(payload.headline).trim().slice(0, 120) : row.headline,
     payload.cta != null ? String(payload.cta).trim().slice(0, 40) : row.cta,
@@ -2032,6 +2604,7 @@ function updateProductCreative(d, creativeId, payload = {}) {
     payload.imageUrl != null ? String(payload.imageUrl).trim().slice(0, 500) : row.image_url,
     JSON.stringify(nextSourceImages),
     JSON.stringify(nextFormatOptions),
+    JSON.stringify(nextCarouselSlides),
     nextChannel,
     nextSpecSnap,
     nextStatus,
@@ -2060,84 +2633,118 @@ function buildFallbackSingleCreative(product, m, opts = {}) {
   const cType = GENERATION_CREATIVE_TYPES.includes(opts.creativeType) ? opts.creativeType : 'image_ad';
   const fmtOpts = normalizeFormatOptions(cType, opts.formatOptions, chKey);
   const sourceImages = Array.isArray(opts.sourceImages) ? opts.sourceImages : [];
-  const sellingPoints = Array.isArray(opts.sellingPoints) ? opts.sellingPoints : [];
-  const imgLabels = sourceImages.map((x) => `${x.label}(${x.tag})`).join('、') || '商品主图';
-  const shortTitle = String((product && product.title) || '人气推荐单品').replace(/【[^】]*】/g, '').trim().slice(0, 22);
+  const genBasis = normalizeGenerationBasis(opts.generationBasis, sourceImages.length);
+  const briefLines = Array.isArray(opts.briefLines) ? opts.briefLines : [];
+  const useBrief = genBasis !== 'images_only';
+  const imgLabels = sourceImages.map((x) => `${x.label}(${x.tag})`).join('、');
+  const basisNote = genBasis === 'images_only'
+    ? `仅依据原图（${imgLabels || '已选原图'}）`
+    : (genBasis === 'brief_only'
+      ? '仅依据已确认卖点信息（不取原图）'
+      : `依据原图（${imgLabels || '已选原图'}）+ 已确认卖点信息`);
+
+  const shortTitle = String((product && product.title) || '人气推荐单品').replace(/【[^】]*】/g, '').trim().slice(0, 20);
   const priceTag = m.sellPrice > 0 ? `NT$${m.sellPrice}` : '限时特惠价';
   const saveTag = m.listPrice > m.sellPrice + 30 ? `现省 NT$${m.listPrice - m.sellPrice}` : '现货直发';
-  const topPoints = sellingPoints.slice(0, 2).join('、') || '版型实穿百搭、亲肤舒适';
+  const topBriefPoints = useBrief && briefLines.length
+    ? briefLines.slice(0, 2).join('；')
+    : '实拍质感出众、版型修饰比例';
   const customHint = String(opts.instruction || '').trim();
   const cta = (spec.ctaOptions && spec.ctaOptions[0]) || '立即選購';
+  const primaryMax = (spec.copyRules && spec.copyRules.primaryMaxChars) || 125;
+  const headMax = (spec.copyRules && spec.copyRules.headlineMaxChars) || 40;
 
   if (cType === 'carousel') {
     const cardCount = fmtOpts.carouselCount || 4;
-    const slides = [];
-    for (let i = 0; i < cardCount; i++) {
-      const refImg = sourceImages[i % Math.max(1, sourceImages.length)];
-      const refHint = refImg ? `依据${refImg.label}` : '依据所选原图';
-      if (i === 0) slides.push(`【第 1 张 · 首图钩子】(${refHint}) ${shortTitle} 核心上身卖点：${topPoints}`);
-      else if (i === cardCount - 1) slides.push(`【第 ${i + 1} 张 · 行动收口】(${refHint}) 限时价 ${priceTag}（${saveTag}），点击「${cta}」锁定现货尺码`);
-      else slides.push(`【第 ${i + 1} 张 · 卖点细节】(${refHint}) 放大呈现面料质感、剪裁与日常百搭场景${customHint ? `（重点：${customHint}）` : ''}`);
+    const defaultPts = useBrief && briefLines.length
+      ? briefLines
+      : [
+          `主视觉上身实拍：${shortTitle} 自然修饰比例`,
+          '细节近景展示：车线质感与剪裁经得起放大看',
+          '多场景百搭实穿：通勤、约会与日常轻松驾驭',
+          `限时 ${priceTag}（${saveTag}），点击「${cta}」锁定尺码`
+        ];
+    const slides = normalizeCarouselSlides(opts.carouselSlides, cardCount, genBasis === 'brief_only' ? [] : sourceImages, defaultPts);
+    for (let i = 0; i < slides.length; i++) {
+      if (!slides[i].headline) {
+        slides[i].headline = `${shortTitle.slice(0, 10)} · 卖点 ${i + 1}`.slice(0, headMax);
+      }
+      if (!slides[i].copy) slides[i].copy = slides[i].sellingPoint;
     }
+    const leadCopy = `${shortTitle} ${cardCount} 组卖点逐张拆解：${topBriefPoints}。${customHint ? `${customHint}。` : ''}现享 ${priceTag}（${saveTag}），右滑看每张细节并点击「${cta}」！`.slice(0, primaryMax);
     return {
       creativeType: 'carousel',
       angle: `轮播 ${cardCount} 图 · 卖点逐张拆解`,
-      title: `${cardCount} 张轮播 · ${shortTitle.slice(0, 12)}卖点实拍`,
-      hook: `左滑看实拍！这件「${shortTitle.slice(0, 12)}」为什么回头率这么高？`,
-      primaryCopy: `${slides.join('\n')}${fmtOpts.slidePlan ? `\n【轮播节奏补充】${fmtOpts.slidePlan}` : ''}${customHint ? `\n【补充说明】${customHint}` : ''}`,
-      headline: `${shortTitle.slice(0, 12)} · ${cardCount}图实拍 ${priceTag}`.slice(0, spec.copyRules.headlineMaxChars || 40),
+      title: `${cardCount} 张轮播 · ${shortTitle.slice(0, 12)}`,
+      hook: '', // 图片类去掉单独开场钩子
+      primaryCopy: leadCopy,
+      headline: `${shortTitle.slice(0, 14)} · ${cardCount}图实拍 ${priceTag}`.slice(0, headMax),
       cta,
-      visualDirection: `【${spec.label} · 轮播 ${cardCount} 张 · ${fmtOpts.aspectRatio}】依据${imgLabels}依次编排 ${cardCount} 张连贯卡片，首张强视觉钩子，中段细节与上身对比，尾张突出 ${priceTag} 与行动指引。`,
-      imagePrompt: `Clean ${fmtOpts.aspectRatio} commercial fashion carousel cover photo for ${shortTitle}, faithful to the selected reference product image color, texture and silhouette, bright natural studio lighting, clean neutral backdrop, zero garbled text`,
+      visualDirection: `【${spec.label} · 轮播 ${cardCount} 张 · ${fmtOpts.aspectRatio}】${basisNote}。每张卡片下方对应一条独立卖点，风格统一清晰。`,
+      imagePrompt: `Clean ${fmtOpts.aspectRatio} commercial fashion carousel hero photo for ${shortTitle}, bright natural studio lighting, clean neutral backdrop, zero garbled text`,
       targetChannel: chKey,
       channelSpecSnapshot: getChannelSpecSummary([chKey]),
-      sourceImages,
+      sourceImages: genBasis === 'brief_only' ? [] : sourceImages,
       formatOptions: fmtOpts,
-      score: 86
+      generationBasis: genBasis,
+      carouselSlides: slides,
+      score: 87
     };
   }
 
   if (cType === 'short_video') {
     const dur = fmtOpts.durationSec || 15;
     const midEnd = Math.max(6, Math.round(dur * 0.72));
+    const first3s = fmtOpts.first3sHook;
+    const openLine = first3s
+      ? `【0-3秒 · 前三秒呈现】${first3s}`
+      : `【0-3秒 · 画面开场】近景展示「${shortTitle.slice(0, 14)}」核心上身与面料亮点（${basisNote}）`;
     const scriptBody = [
-      `【0-3秒 · 开场钩子】画面特写商品主体（依据${imgLabels}）＋大字字幕：「${shortTitle.slice(0, 12)} 一穿显比例！」`,
-      `【4-${midEnd}秒 · 核心卖点与实穿】${fmtOpts.pacing}，重点展示：${topPoints}${customHint ? `；补充强调：${customHint}` : ''}${fmtOpts.sceneNote ? `；画面设定：${fmtOpts.sceneNote}` : ''}`,
-      `【${midEnd + 1}-${dur}秒 · 价格与行动收口】${fmtOpts.audioStyle}引导：现享 ${priceTag}（${saveTag}），点击下方「${cta}」趁尺码齐全入手！`
+      openLine,
+      `【4-${midEnd}秒 · 核心卖点与实穿】${fmtOpts.pacing}，重点呈现：${topBriefPoints}${customHint ? `；补充：${customHint}` : ''}${fmtOpts.sceneNote ? `；画面：${fmtOpts.sceneNote}` : ''}`,
+      `【${midEnd + 1}-${dur}秒 · 价格与行动收口】${fmtOpts.audioStyle}：现享 ${priceTag}（${saveTag}），点击「${cta}」入手！`
     ].join('\n');
     return {
       creativeType: 'short_video',
       angle: `${dur}秒短视频 · ${fmtOpts.pacing}`,
-      title: `${dur}s 视频脚本 · ${shortTitle.slice(0, 12)}实穿种草`,
-      hook: `前 3 秒看细节！这件「${shortTitle.slice(0, 12)}」穿出门直接显瘦显气质`,
+      title: `${dur}s 视频 · ${shortTitle.slice(0, 12)}`,
+      hook: first3s || '',
       primaryCopy: scriptBody,
-      headline: `${shortTitle.slice(0, 12)} · ${priceTag} 实穿实测`.slice(0, spec.copyRules.headlineMaxChars || 40),
+      headline: `${shortTitle.slice(0, 14)} · ${priceTag}`.slice(0, headMax),
       cta,
-      visualDirection: `【${spec.label} · 视频 ${dur}s · ${fmtOpts.aspectRatio} · ${fmtOpts.pacing} · ${fmtOpts.audioStyle}】依据${imgLabels}制作分镜，前 3 秒明确呈现商品主体与大字钩子，预留渠道 UI 安全区。`,
-      imagePrompt: `Dynamic ${fmtOpts.aspectRatio} fashion short-video keyframe for ${shortTitle}, faithful to selected reference product images, natural daylight lifestyle styling, clean subject focus, high-end social commerce aesthetic, no garbled text`,
+      visualDirection: `【${spec.label} · 视频 ${dur}s · ${fmtOpts.aspectRatio} · ${fmtOpts.pacing} · ${fmtOpts.audioStyle}】${basisNote}${first3s ? `；前三秒重点：${first3s}` : ''}。`,
+      imagePrompt: `Dynamic ${fmtOpts.aspectRatio} fashion short-video keyframe for ${shortTitle}, natural daylight lifestyle styling, clean subject focus, no garbled text`,
       targetChannel: chKey,
       channelSpecSnapshot: getChannelSpecSummary([chKey]),
-      sourceImages,
+      sourceImages: genBasis === 'brief_only' ? [] : sourceImages,
       formatOptions: fmtOpts,
-      score: 87
+      generationBasis: genBasis,
+      carouselSlides: [],
+      score: 88
     };
   }
 
-  // image_ad (单图标准)
+  // image_ad (单图标准：默认 4:5，无单独开场钩子)
+  const singleCopy = genBasis === 'images_only'
+    ? `实拍直出「${shortTitle}」，保留原版色泽与剪裁质感。${customHint ? `${customHint}。` : ''}现享 ${priceTag}（${saveTag}），点击「${cta}」查看尺码！`.slice(0, primaryMax)
+    : `${shortTitle}：${topBriefPoints}。${customHint ? `${customHint}。` : ''}现享 ${priceTag}（${saveTag}），点击「${cta}」立即挑选！`.slice(0, primaryMax);
+
   return {
     creativeType: 'image_ad',
-    angle: '单图直给 · 核心卖点转化',
-    title: `单图主打 · ${shortTitle.slice(0, 12)}核心卖点`,
-    hook: `还在找百搭又显瘦的款？这件「${shortTitle.slice(0, 13)}」实穿度直接拉满！`,
-    primaryCopy: `${shortTitle}精选卖点：${topPoints}。${customHint ? `${customHint}。` : ''}现在限时 ${priceTag}（${saveTag}），点击下方「${cta}」挑选你的尺码！`,
-    headline: `${shortTitle.slice(0, 14)} · ${priceTag}`.slice(0, spec.copyRules.headlineMaxChars || 40),
+    angle: genBasis === 'images_only' ? '单图原图视觉直出' : '单图核心卖点转化',
+    title: `单图 ${fmtOpts.aspectRatio} · ${shortTitle.slice(0, 12)}`,
+    hook: '', // 图片类去掉单独开场钩子
+    primaryCopy: singleCopy,
+    headline: `${shortTitle.slice(0, 16)} · ${priceTag}`.slice(0, headMax),
     cta,
-    visualDirection: `【${spec.label} · 单图标准 ${fmtOpts.aspectRatio}】依据${imgLabels}保持商品原版颜色与廓形，主体占画面 60%+，画面干净少叠字（<20%），突出质感与核心利益点${fmtOpts.styleNote ? `（风格：${fmtOpts.styleNote}）` : ''}。`,
-    imagePrompt: `Clean ${fmtOpts.aspectRatio} e-commerce single-image hero ad photo for ${shortTitle}, faithful to the selected reference product image color, texture and silhouette, bright natural studio lighting, clean minimal backdrop${fmtOpts.styleNote ? `, ${fmtOpts.styleNote}` : ''}, no garbled text or watermarks`,
+    visualDirection: `【${spec.label} · 单图标准 ${fmtOpts.aspectRatio}】${basisNote}。主体清晰占比 60%+，图面文字 <20%，画面干净高级${fmtOpts.styleNote ? `（风格：${fmtOpts.styleNote}）` : ''}。`,
+    imagePrompt: `Clean ${fmtOpts.aspectRatio} Facebook feed e-commerce hero ad photo for ${shortTitle}, ${genBasis === 'brief_only' ? `highlighting ${topBriefPoints}` : 'faithful to the selected reference product image color, texture and silhouette'}, bright natural studio lighting, clean minimal backdrop${fmtOpts.styleNote ? `, ${fmtOpts.styleNote}` : ''}, no garbled text or watermarks`,
     targetChannel: chKey,
     channelSpecSnapshot: getChannelSpecSummary([chKey]),
-    sourceImages,
+    sourceImages: genBasis === 'brief_only' ? [] : sourceImages,
     formatOptions: fmtOpts,
+    generationBasis: genBasis,
+    carouselSlides: [],
     score: 88
   };
 }
@@ -2156,11 +2763,21 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     throw err;
   }
 
+  // 硬门禁：未确认卖点信息前，绝不生成最终广告创意
+  const brief = getProductSellingBrief(d, pid);
+  if (!brief || brief.status !== 'confirmed' || !String(brief.content || '').trim()) {
+    const err = new Error('卖点信息尚未确认：请先在左侧点击「AI 提炼卖点信息」、编辑并点击「确认卖点信息」后，再生成最终广告创意');
+    err.status = 400;
+    err.errCode = 'SELLING_BRIEF_UNCONFIRMED';
+    throw err;
+  }
+
   const m = resolveProductMetrics(product);
   const allProductImages = collectProductOriginalImages(product);
-  const sellingPoints = extractProductSellingPoints(product, m);
+  const briefLines = brief.sellingPointLines && brief.sellingPointLines.length
+    ? brief.sellingPointLines
+    : parseBriefSellingLines(brief.content, brief.sections);
 
-  // 每次仅独立生成 1 条候选素材（去掉「综合多样」与批量混排）
   const rawType = String(opts.creativeType || 'image_ad').trim();
   const creativeType = GENERATION_CREATIVE_TYPES.includes(rawType) ? rawType : 'image_ad';
   const latestItem = opts.testItemId
@@ -2180,42 +2797,62 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
   }
   const spec = CHANNEL_SPECS[targetChannel] || CHANNEL_SPECS.meta_fb;
 
-  // 依据人选择的原始图片
-  let sourceImages = normalizeSourceImages(opts.sourceImages, allProductImages);
-  if (!sourceImages.length && allProductImages.length) {
-    sourceImages = [allProductImages[0]];
+  // 三种生成依据（原图非必须）
+  const rawSelectedImages = normalizeSourceImages(opts.sourceImages, allProductImages);
+  const generationBasis = normalizeGenerationBasis(opts.generationBasis, rawSelectedImages.length);
+  let sourceImages = generationBasis === 'brief_only' ? [] : rawSelectedImages;
+  if ((generationBasis === 'images_only' || generationBasis === 'images_and_brief') && !sourceImages.length) {
+    const err = new Error('当前生成依据包含「源头原图」，请先在左侧勾选至少 1 张商品原图，或改选「只取已确认卖点信息（不取原图）」');
+    err.status = 400;
+    err.errCode = 'SOURCE_IMAGES_REQUIRED';
+    throw err;
   }
+
   const formatOptions = normalizeFormatOptions(creativeType, opts.formatOptions, targetChannel);
   const instruction = String(opts.instruction || '').trim().slice(0, 400);
   const withImage = Boolean(opts.withImage);
+  const useBriefInPrompt = generationBasis !== 'images_only';
+  const inputCarouselSlides = creativeType === 'carousel'
+    ? normalizeCarouselSlides(opts.carouselSlides, formatOptions.carouselCount, sourceImages, useBriefInPrompt ? briefLines : [])
+    : [];
 
   const existingTitles = d.prepare('SELECT title, angle FROM product_test_creatives WHERE product_id = ? ORDER BY created_at DESC LIMIT 8')
     .all(pid)
     .map((r) => `${r.angle || ''}：${r.title}`);
 
   const typeSpecificRequirement = creativeType === 'carousel'
-    ? `素材形式：轮播图（严格规划 ${formatOptions.carouselCount} 张轮播卡片，画幅 ${formatOptions.aspectRatio}；primaryCopy 按「第 1 张」到「第 ${formatOptions.carouselCount} 张」逐张写明文案与画面重点${formatOptions.slidePlan ? `；轮播补充：${formatOptions.slidePlan}` : ''}）`
+    ? [
+        `素材形式：轮播图（严格规划 ${formatOptions.carouselCount} 张轮播卡片，画幅 ${formatOptions.aspectRatio}，不单独输出开场钩子）。`,
+        '请将已确认卖点拆分到每一张卡片，并在 JSON 的 carouselSlides 数组中逐张输出每张图的 sellingPoint（30-70字）与 headline（≤30字）；primaryCopy 为总览正文（≤125字）。',
+        inputCarouselSlides.length ? `参考各张图规划：\n${inputCarouselSlides.map((s) => `第 ${s.index} 张(${s.sourceImageLabel || '无原图'})：${s.sellingPoint || '待提炼'}`).join('\n')}` : ''
+      ].filter(Boolean).join('\n')
     : (creativeType === 'short_video'
-      ? `素材形式：视频（时长严格为 ${formatOptions.durationSec} 秒，画幅 ${formatOptions.aspectRatio}，节奏风格：${formatOptions.pacing}，字幕与旁白设定：${formatOptions.audioStyle}${formatOptions.sceneNote ? `，画面/脚本设定：${formatOptions.sceneNote}` : ''}；primaryCopy 输出完整按秒分段视频脚本与口播字幕）`
-      : `素材形式：单图（按单图标准制作，画幅 ${formatOptions.aspectRatio}${formatOptions.styleNote ? `，画面风格：${formatOptions.styleNote}` : ''}；primaryCopy 输出自然流畅的台湾繁中信息流主文案）`);
+      ? [
+          `素材形式：视频（时长 ${formatOptions.durationSec} 秒，画幅 ${formatOptions.aspectRatio}，节奏：${formatOptions.pacing}，字幕/旁白：${formatOptions.audioStyle}${formatOptions.sceneNote ? `，镜头设定：${formatOptions.sceneNote}` : ''}）。`,
+          formatOptions.first3sHook ? `前三秒必须按以下设定呈现：${formatOptions.first3sHook}` : '前三秒呈现未指定，请自然设计前 3 秒商品主体与画面亮点。',
+          'primaryCopy 输出完整按秒分段视频脚本。'
+        ].join('\n')
+      : `素材形式：单图（按 Facebook 单图标准制作，画幅 ${formatOptions.aspectRatio}${formatOptions.styleNote ? `，风格：${formatOptions.styleNote}` : ''}；不单独输出开场钩子；primaryCopy 控制在 125 字内、headline 控制在 40 字内）。`);
 
   const systemPrompt = [
-    '你是资深台湾跨境电商广告创意策划，严格依据所选投放渠道的标准素材规范（画幅比例、字数上限、安全区、合规与 CTA 标准）以及用户选定的商品原始图片，每次精准产出 1 条高质量候选素材。',
-    '核心要求：必须基于用户选定的原始图片与商品真实卖点撰写，严禁虚构不存在的款式、颜色或夸大违禁承诺；primaryCopy 贴合台湾消费者阅读习惯；imagePrompt 为高质量英文商品视觉摄影提示词，忠实保留所选原图的款式、颜色与材质细节，画面干净无乱码文字与水印。',
-    '必须只输出合法 JSON，不要附带任何额外解释。'
+    '你是资深台湾跨境电商 Facebook 广告创意策划，严格遵循 Facebook 广告格式规范（正文 ≤125 字、短标题 ≤40 字、单图默认 4:5、轮播默认 1:1 4 张、视频默认 9:16 15 秒）。',
+    '单图与轮播图严禁输出单独的 hook 字段（留空字符串）；仅视频可保留可选的 first3sHook/hook。',
+    '只输出合法 JSON，不要附带任何额外解释。'
   ].join('\n');
 
   const userPrompt = [
     `商品名称：${product.title}`,
-    `商品类目：${m.catText}｜性别定位：${m.genderLabel}｜季节：${m.season}`,
     `售价：NT$${m.sellPrice}（原价 NT$${m.listPrice}）｜库存：${m.totalStock}`,
-    sellingPoints.length ? `商品卖点信息：\n- ${sellingPoints.join('\n- ')}` : '',
     `投放渠道：${spec.label} (${spec.key})`,
     `渠道规范：${spec.promptGuide}`,
-    `选定依据的原图（共 ${sourceImages.length} 张）：${sourceImages.map((img) => `${img.label}（${img.tag}）`).join('、') || '商品主图'}`,
+    `本次生成依据：${GENERATION_BASIS_LABELS[generationBasis]}`,
+    sourceImages.length
+      ? `所选源头原图（共 ${sourceImages.length} 张）：${sourceImages.map((img) => `${img.label}（${img.tag}）`).join('、')}`
+      : '本次不取源头原图（纯按已确认卖点信息生成）',
+    useBriefInPrompt ? `已确认的商品卖点信息（核心参考）：\n${brief.content}` : '本次仅依据所选源头原图视觉特征生成，不强行套用长卖点文本。',
     typeSpecificRequirement,
-    existingTitles.length ? `已有候选素材（请提供新切入角度避免重复）：${existingTitles.join('；')}` : '',
-    instruction ? `用户补充要求：${instruction}` : '',
+    existingTitles.length ? `已有候选素材（请避免角度重复）：${existingTitles.join('；')}` : '',
+    instruction ? `补充要求：${instruction}` : '',
     '',
     '请严格输出以下 JSON（creatives 数组严格包含 1 条素材）：',
     '{',
@@ -2223,15 +2860,18 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     '    {',
     `      "targetChannel": "${targetChannel}",`,
     `      "creativeType": "${creativeType}",`,
-    '      "title": "素材名称（10-24字）",',
+    '      "title": "素材名称（8-24字）",',
     '      "angle": "切入角度",',
-    '      "hook": "开场钩子（15-45字）",',
-    '      "primaryCopy": "主文案正文（轮播按张分段，视频按秒分镜）",',
-    '      "headline": "短标题（严格不超过渠道标题字数规范）",',
+    creativeType === 'short_video' ? '      "hook": "前三秒呈现设定（如未填可简短总结前3秒）",' : '      "hook": "",',
+    '      "primaryCopy": "Facebook 主文案（正文建议 ≤125 字；视频为按秒分镜脚本）",',
+    '      "headline": "短标题（≤40 字）",',
     `      "cta": "${(spec.ctaOptions || ['立即選購']).join('|')}",`,
-    '      "visualDirection": "结合所选原图与设定参数的视觉构图说明（30-140字）",',
-    '      "imagePrompt": "Clean commercial fashion photography prompt in English faithful to the selected reference product images, zero garbled text or watermarks",',
-    '      "score": 80到98整数',
+    '      "visualDirection": "画面构图或拍摄说明（30-140字）",',
+    '      "imagePrompt": "Clean commercial fashion ad photography prompt in English, no garbled text or watermarks",',
+    creativeType === 'carousel'
+      ? '      "carouselSlides": [{"index": 1, "sellingPoint": "第1张图下方展示的卖点文案", "headline": "卡片短标题"}],'
+      : '      "carouselSlides": [],',
+    '      "score": 82到98整数',
     '    }',
     '  ]',
     '}'
@@ -2257,11 +2897,21 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
         const it = list[0];
         mode = 'live';
         aiModel = aiRes.model || '';
+        const aiSlides = creativeType === 'carousel'
+          ? normalizeCarouselSlides(
+              Array.isArray(it.carouselSlides) && it.carouselSlides.length
+                ? it.carouselSlides.map((s, idx) => Object.assign({}, inputCarouselSlides[idx] || {}, s))
+                : inputCarouselSlides,
+              formatOptions.carouselCount,
+              sourceImages,
+              useBriefInPrompt ? briefLines : []
+            )
+          : [];
         generatedDraft = {
           title: String(it.title || `AI ${CREATIVE_TYPES[creativeType]}候选`).trim().slice(0, 120),
           creativeType,
           angle: String(it.angle || '卖点切入').trim().slice(0, 60),
-          hook: String(it.hook || '').trim().slice(0, 200),
+          hook: creativeType === 'short_video' ? String(formatOptions.first3sHook || it.hook || '').trim().slice(0, 200) : '',
           primaryCopy: String(it.primaryCopy || '').trim().slice(0, 1500),
           headline: String(it.headline || product.title).trim().slice(0, 120),
           cta: String(it.cta || (spec.ctaOptions && spec.ctaOptions[0]) || '立即選購').trim().slice(0, 40),
@@ -2271,16 +2921,19 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
           channelSpecSnapshot: getChannelSpecSummary([targetChannel]),
           sourceImages,
           formatOptions,
+          generationBasis,
+          briefSnapshot: useBriefInPrompt ? brief.content : '',
+          carouselSlides: aiSlides,
           score: Math.round(clampNum(it.score, 60, 99, 86))
         };
       } else {
-        notice = 'AI 返回 JSON 解析失败，已回退按渠道与原图规范生成的结构化候选模板';
+        notice = 'AI 返回 JSON 解析失败，已回退按 Facebook 规范与已确认卖点生成的结构化创意';
       }
     } else if (aiRes && aiRes.error) {
-      notice = `AI 中转调用失败（${aiRes.error}），已回退按渠道与原图规范生成的结构化候选模板`;
+      notice = `AI 中转调用失败（${aiRes.error}），已回退按 Facebook 规范生成的结构化创意`;
     }
   } else {
-    notice = `AI 中转未启用，已按 ${spec.label} 规范与所选原图生成 1 条结构化候选模板`;
+    notice = `AI 中转未启用，已按 ${spec.label} 格式（${GENERATION_BASIS_LABELS[generationBasis]}）生成 1 条结构化广告创意`;
   }
 
   if (!generatedDraft) {
@@ -2288,23 +2941,28 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
       channel: targetChannel,
       creativeType,
       sourceImages,
-      sellingPoints,
+      generationBasis,
+      briefLines,
+      carouselSlides: inputCarouselSlides,
       formatOptions,
       instruction
     });
+    generatedDraft.briefSnapshot = useBriefInPrompt ? brief.content : '';
   }
 
-  // 可选：同步 AI 生成参考图（仅在用户明确勾选时由人触发）
+  // 可选：同步 AI 生成广告图（单图/轮播由人点击触发，遵守三种生成依据）
   let imageGeneratedCount = 0;
   let imageWarn = '';
-  if (withImage && aiMod && typeof aiMod.callImageScene === 'function' && aiConfig && aiConfig.enabled && aiConfig.apiKey) {
-    const refSpecs = sourceImages.slice(0, 3).map((img) => ({
-      url: img.url,
-      label: `${img.label} · ${product.title}`
-    }));
+  if (withImage && creativeType !== 'short_video' && aiMod && typeof aiMod.callImageScene === 'function' && aiConfig && aiConfig.enabled && aiConfig.apiKey) {
+    const refSpecs = generationBasis === 'brief_only'
+      ? []
+      : sourceImages.slice(0, 3).map((img) => ({
+          url: img.url,
+          label: `${img.label} · ${product.title}`
+        }));
     const basePrompt = generatedDraft.imagePrompt
-      || `Clean high-conversion fashion e-commerce ad photo for ${product.title}, faithful to the selected reference product images, soft studio lighting`;
-    const imgPrompt = `${basePrompt}. Ad channel spec: ${spec.label} (${formatOptions.aspectRatio || spec.aspectRatios[0]}), clean visual hierarchy, no garbled watermark text.`;
+      || `Clean high-conversion Facebook fashion e-commerce ad photo for ${product.title}, soft studio lighting`;
+    const imgPrompt = `${basePrompt}. Target Facebook format: ${formatOptions.aspectRatio || '4:5'}, clean visual hierarchy, no garbled text or watermarks.`;
     try {
       const imgRes = await aiMod.callImageScene(aiConfig, 'product_test_image', imgPrompt, 'pt_creative', {
         size: spec.imageSize || '1024x1024',
@@ -2319,8 +2977,8 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
     } catch (e) {
       imageWarn = e.message || 'AI 生图失败';
     }
-  } else if (withImage && (!aiConfig || !aiConfig.enabled || !aiConfig.apiKey)) {
-    imageWarn = 'AI 中转未启用，跳过 AI 生图，已保留生图 Prompt';
+  } else if (withImage && creativeType !== 'short_video' && (!aiConfig || !aiConfig.enabled || !aiConfig.apiKey)) {
+    imageWarn = 'AI 中转未启用，跳过 AI 出图，已保留生图 Prompt';
   }
 
   const saved = createProductCreative(d, pid, Object.assign({}, generatedDraft, {
@@ -2333,12 +2991,12 @@ async function generateCreativesForProduct(d, dbMod, aiMod, aiConfig, productId,
 
   const combinedNotice = [notice, imageWarn].filter(Boolean).join('；');
   dbMod.addSyncLog(
-    'AI 生成单条候选素材',
+    'AI 生成最终广告创意',
     mode,
     `#${pid} ${saved.code} (${CREATIVE_TYPES[creativeType]})`,
     1,
     'ok',
-    combinedNotice || `按 ${spec.label} 规范依据 ${sourceImages.map((x) => x.label).join('、') || '原图'} 生成 1 条「${CREATIVE_TYPES[creativeType]}」候选素材`
+    combinedNotice || `按 ${spec.label} 格式（${GENERATION_BASIS_LABELS[generationBasis]}）生成 1 条「${CREATIVE_TYPES[creativeType]}」创意`
   );
 
   return {
@@ -2373,17 +3031,21 @@ async function generateCreativeImage(d, dbMod, aiMod, aiConfig, creativeId, opts
   }
   const sp = CHANNEL_SPECS[row.target_channel] || CHANNEL_SPECS.meta_fb;
   const savedSourceImgs = safeJsonParse(row.source_images_json, []);
-  let refSpecs = Array.isArray(savedSourceImgs) && savedSourceImgs.length
-    ? savedSourceImgs.slice(0, 3).map((img) => ({ url: img.url, label: `${img.label || '原图'} · ${product.title}` })).filter((x) => x.url)
-    : [];
-  if (!refSpecs.length) {
-    const refUrl = aiMod.resolveProductRefImageUrl ? aiMod.resolveProductRefImageUrl(product) : resolveProductMetrics(product).mainImage;
-    if (refUrl) refSpecs = [{ url: refUrl, label: product.title }];
+  const genBasis = normalizeGenerationBasis(row.generation_basis, Array.isArray(savedSourceImgs) ? savedSourceImgs.length : 0);
+  let refSpecs = [];
+  if (genBasis !== 'brief_only') {
+    refSpecs = Array.isArray(savedSourceImgs) && savedSourceImgs.length
+      ? savedSourceImgs.slice(0, 3).map((img) => ({ url: img.url, label: `${img.label || '原图'} · ${product.title}` })).filter((x) => x.url)
+      : [];
+    if (!refSpecs.length) {
+      const refUrl = aiMod.resolveProductRefImageUrl ? aiMod.resolveProductRefImageUrl(product) : resolveProductMetrics(product).mainImage;
+      if (refUrl) refSpecs = [{ url: refUrl, label: product.title }];
+    }
   }
   const fmtOpts = normalizeFormatOptions(row.creative_type, safeJsonParse(row.format_options_json, {}), row.target_channel);
   const rawPrompt = String(opts.prompt || row.image_prompt || '').trim()
-    || `High-conversion commercial fashion advertising visual for ${product.title}. Visual direction: ${row.visual_direction || row.hook || 'clean studio lighting'}. Strictly preserve the exact garment/product color, pattern, silhouette and details from the selected reference images. Clean editorial background, no garbled text.`;
-  const prompt = `${rawPrompt} Target channel visual spec: ${sp.label} (${fmtOpts.aspectRatio || sp.aspectRatios[0]}).`;
+    || `High-conversion Facebook fashion advertising visual for ${product.title}. Visual direction: ${row.visual_direction || row.primary_copy || 'clean studio lighting'}. ${genBasis === 'brief_only' ? 'Follow confirmed selling points cleanly.' : 'Strictly preserve the exact garment/product color, pattern, silhouette and details from the selected reference images.'} Clean editorial background, no garbled text.`;
+  const prompt = `${rawPrompt} Target channel visual spec: ${sp.label} (${fmtOpts.aspectRatio || '4:5'}).`;
 
   const imgRes = await aiMod.callImageScene(aiConfig, 'product_test_image', prompt, 'pt_creative', {
     size: opts.size || sp.imageSize || '1024x1024',
@@ -2398,7 +3060,7 @@ async function generateCreativeImage(d, dbMod, aiMod, aiConfig, creativeId, opts
     imageUrl: imgRes.imageUrl,
     imagePrompt: rawPrompt
   });
-  dbMod.addSyncLog('AI 生成测试创意图', 'live', `${row.code} (#${row.product_id})`, 1, 'ok', `渠道 ${sp.label} · 模型 ${imgRes.model || ''}，协议 ${imgRes.protocol || 'default'}`);
+  dbMod.addSyncLog('AI 生成测试创意图', 'live', `${row.code} (#${row.product_id})`, 1, 'ok', `渠道 ${sp.label} · 依据 ${GENERATION_BASIS_LABELS[genBasis]} · 模型 ${imgRes.model || ''}`);
   return {
     ok: true,
     creative: updated,
@@ -2415,12 +3077,16 @@ module.exports = {
   BID_STRATEGY_LABELS,
   CREATIVE_TYPES,
   GENERATION_CREATIVE_TYPES,
+  GENERATION_BASIS_LABELS,
   normalizeChannels,
   getChannelSpecSummary,
   collectProductOriginalImages,
   extractProductSellingPoints,
   normalizeSourceImages,
+  normalizeGenerationBasis,
   normalizeFormatOptions,
+  parseBriefSellingLines,
+  normalizeCarouselSlides,
   initProductTestSchema,
   computeSmartTestConfig,
   getProductTestSummary,
@@ -2433,6 +3099,9 @@ module.exports = {
   updateTestItem,
   bulkUpdateTestItems,
   deleteTestItems,
+  getProductSellingBrief,
+  aiExtractProductSellingBrief,
+  saveProductSellingBrief,
   listProductCreatives,
   createProductCreative,
   updateProductCreative,

@@ -1742,6 +1742,28 @@
     return s;
   }
 
+  var GEN_BASIS_META = {
+    images_only: {
+      key: 'images_only',
+      label: '只取源头原图',
+      shortLabel: '只取原图',
+      desc: '仅依据左侧所选原图生成'
+    },
+    images_and_brief: {
+      key: 'images_and_brief',
+      label: '源头原图 + 卖点信息',
+      shortLabel: '原图 + 卖点',
+      desc: '结合所选原图与已确认卖点生成'
+    },
+    brief_only: {
+      key: 'brief_only',
+      label: '只取已确认卖点（不取原图）',
+      shortLabel: '仅凭卖点',
+      desc: '不取原图，纯按已确认卖点生成'
+    }
+  };
+  var GEN_BASIS_KEYS = ['images_only', 'images_and_brief', 'brief_only'];
+
   function resolveDrawerChannel(cd) {
     var ch = (cd && cd.genOpts && cd.genOpts.channel) || '';
     if (CHANNEL_LABELS[ch]) return ch;
@@ -1766,6 +1788,73 @@
     return allImgs.filter(function (img) { return !!map[img.url]; });
   }
 
+  function isBriefConfirmed(cd) {
+    if (!cd || !cd.sellingBrief) return false;
+    return cd.sellingBrief.status === 'confirmed' && !cd.briefDirty && String(cd.briefDraftText || '').trim().length >= 6;
+  }
+
+  function parseBriefLinesClient(text) {
+    var out = [];
+    function push(raw) {
+      var s = String(raw || '')
+        .replace(/^[\s\-•·●▪︎✔✅★☆\d.、)）]+/, '')
+        .replace(/^【[^】]+】\s*/, '')
+        .trim();
+      if (!s || s.length < 3) return;
+      if (out.indexOf(s) >= 0) return;
+      out.push(s.slice(0, 120));
+    }
+    var str = String(text || '').trim();
+    if (!str) return out;
+    var spMatch = str.match(/【核心卖点】([\s\S]*?)(?=【|$)/);
+    if (spMatch && spMatch[1]) {
+      spMatch[1].split(/\r?\n/).forEach(push);
+    }
+    if (out.length < 4) {
+      str.split(/\r?\n/).forEach(function (line) {
+        if (/^【[^】]+】\s*$/.test(line.trim())) return;
+        push(line);
+      });
+    }
+    return out.slice(0, 12);
+  }
+
+  function syncCarouselDraftSlides(cd, opts) {
+    if (!cd || !cd.genOpts) return [];
+    var g = cd.genOpts;
+    var count = Math.max(2, Math.min(10, Math.round(Number(g.carouselCount) || 4)));
+    var basis = g.generationBasis || 'images_and_brief';
+    var selImgs = basis === 'brief_only' ? [] : getDrawerSelectedSourceImages(cd);
+    var briefPts = parseBriefLinesClient(cd.briefDraftText || (cd.sellingBrief && cd.sellingBrief.content) || '');
+    var prev = Array.isArray(g.carouselSlides) ? g.carouselSlides : [];
+    var forceRefillPoints = !!(opts && opts.forceRefillPoints);
+    var next = [];
+    for (var i = 0; i < count; i++) {
+      var old = prev[i] || {};
+      var chosenUrl = '';
+      var chosenLbl = '';
+      if (basis !== 'brief_only' && selImgs.length) {
+        var keepOldImg = old.imageUrl && selImgs.some(function (x) { return x.url === old.imageUrl; });
+        var targetImg = keepOldImg
+          ? selImgs.find(function (x) { return x.url === old.imageUrl; })
+          : selImgs[i % selImgs.length];
+        chosenUrl = targetImg ? targetImg.url : '';
+        chosenLbl = targetImg ? targetImg.label : '';
+      }
+      var spText = (!forceRefillPoints && old.sellingPoint !== undefined && old.sellingPoint !== '')
+        ? old.sellingPoint
+        : (basis === 'images_only' ? '' : (briefPts[i] || briefPts[i % Math.max(1, briefPts.length)] || ''));
+      next.push({
+        index: i + 1,
+        imageUrl: chosenUrl,
+        sourceImageLabel: chosenLbl,
+        sellingPoint: spText
+      });
+    }
+    g.carouselSlides = next;
+    return next;
+  }
+
   function buildFormatOptionsFromGenOpts(genOpts) {
     var g = genOpts || {};
     var cType = GEN_TYPE_KEYS.indexOf(g.creativeType) > -1 ? g.creativeType : 'image_ad';
@@ -1782,6 +1871,7 @@
       return {
         durationSec: dur,
         aspectRatio: g.videoRatio || '9:16',
+        first3sHook: String(g.videoFirst3s || '').trim(),
         pacing: g.videoPacing || '快节奏种草',
         audioStyle: g.videoAudio || '繁中大字字幕 + 口播旁白',
         sceneNote: String(g.videoSceneNote || '').trim()
@@ -1796,7 +1886,7 @@
   function formatCreativeSpecTag(c) {
     var fo = (c && c.formatOptions && typeof c.formatOptions === 'object') ? c.formatOptions : {};
     if (c.creativeType === 'carousel') {
-      return '轮播 ' + (Number(fo.carouselCount) || 4) + ' 张' + (fo.aspectRatio ? (' · ' + fo.aspectRatio) : '');
+      return '轮播 ' + (Number(fo.carouselCount) || 4) + ' 张' + (fo.aspectRatio ? (' · ' + fo.aspectRatio) : ' · 1:1');
     }
     if (c.creativeType === 'short_video') {
       var parts = ['视频 ' + (Number(fo.durationSec) || 15) + 's'];
@@ -1804,13 +1894,18 @@
       if (fo.pacing) parts.push(fo.pacing);
       return parts.join(' · ');
     }
-    return '单图' + (fo.aspectRatio ? (' · ' + fo.aspectRatio) : '');
+    return '单图' + (fo.aspectRatio ? (' · ' + fo.aspectRatio) : ' · 4:5');
   }
 
   function syncCreativeGenOptsFromDom() {
     var cd = state.creativeDrawer;
     if (!cd || !cd.genOpts) return;
     var g = cd.genOpts;
+    var briefEl = document.getElementById('ptcr_brief_content');
+    if (briefEl) cd.briefDraftText = briefEl.value;
+    var hintEl = document.getElementById('ptcr_brief_hint');
+    if (hintEl) cd.briefHint = hintEl.value;
+
     var chEl = document.getElementById('ptcr_gen_ch');
     var instEl = document.getElementById('ptcr_gen_inst');
     var imgEl = document.getElementById('ptcr_gen_img');
@@ -1818,9 +1913,9 @@
     var sStyleEl = document.getElementById('ptcr_gen_single_style');
     var cCntEl = document.getElementById('ptcr_gen_car_cnt');
     var cRatioEl = document.getElementById('ptcr_gen_car_ratio');
-    var cPlanEl = document.getElementById('ptcr_gen_car_plan');
     var vDurEl = document.getElementById('ptcr_gen_vid_dur');
     var vRatioEl = document.getElementById('ptcr_gen_vid_ratio');
+    var vFirst3sEl = document.getElementById('ptcr_gen_vid_first3s');
     var vPacingEl = document.getElementById('ptcr_gen_vid_pacing');
     var vAudioEl = document.getElementById('ptcr_gen_vid_audio');
     var vSceneEl = document.getElementById('ptcr_gen_vid_scene');
@@ -1832,24 +1927,45 @@
     if (sStyleEl) g.singleStyle = sStyleEl.value;
     if (cCntEl) g.carouselCount = Math.max(2, Math.min(10, Math.round(Number(cCntEl.value) || 4)));
     if (cRatioEl) g.carouselRatio = cRatioEl.value || '1:1';
-    if (cPlanEl) g.carouselSlidePlan = cPlanEl.value;
     if (vDurEl) g.videoDuration = Math.max(5, Math.min(90, Math.round(Number(vDurEl.value) || 15)));
     if (vRatioEl) g.videoRatio = vRatioEl.value || '9:16';
+    if (vFirst3sEl) g.videoFirst3s = vFirst3sEl.value;
     if (vPacingEl) g.videoPacing = vPacingEl.value || '快节奏种草';
     if (vAudioEl) g.videoAudio = vAudioEl.value || '繁中大字字幕 + 口播旁白';
     if (vSceneEl) g.videoSceneNote = vSceneEl.value;
+
+    // 同步轮播图逐张卖点编辑框
+    var slideAreas = document.querySelectorAll('[data-ptcr-slide-sp]');
+    if (slideAreas && slideAreas.length && Array.isArray(g.carouselSlides)) {
+      for (var i = 0; i < slideAreas.length; i++) {
+        var idx = Number(slideAreas[i].getAttribute('data-ptcr-slide-sp'));
+        if (g.carouselSlides[idx]) g.carouselSlides[idx].sellingPoint = slideAreas[i].value;
+      }
+    }
+    var slideImgSels = document.querySelectorAll('[data-ptcr-slide-img]');
+    if (slideImgSels && slideImgSels.length && Array.isArray(g.carouselSlides)) {
+      var selImgs = getDrawerSelectedSourceImages(cd);
+      for (var j = 0; j < slideImgSels.length; j++) {
+        var sIdx = Number(slideImgSels[j].getAttribute('data-ptcr-slide-img'));
+        var u = slideImgSels[j].value || '';
+        if (g.carouselSlides[sIdx]) {
+          var foundImg = selImgs.find(function (x) { return x.url === u; });
+          g.carouselSlides[sIdx].imageUrl = u;
+          g.carouselSlides[sIdx].sourceImageLabel = foundImg ? foundImg.label : '';
+        }
+      }
+    }
   }
 
   function renderCreativeSpecQuickPills(chKeys) {
     var specs = getSpecsMap();
     var keys = normalizeChannels(chKeys);
     var firstSp = specs[keys[0]] || DEFAULT_CHANNEL_SPECS[keys[0]] || DEFAULT_CHANNEL_SPECS.meta_fb;
-    var ratioShort = (firstSp.aspectRatios || []).slice(0, 2).map(function (r) {
-      return String(r || '').split('(')[0].trim();
-    }).filter(Boolean).join(' / ');
     var primaryMax = (firstSp.copyRules && firstSp.copyRules.primaryMaxChars) || 125;
     var headlineMax = (firstSp.copyRules && firstSp.copyRules.headlineMaxChars) || 40;
-    return (ratioShort ? '<span class="ptcr-spec-pill">' + esc(ratioShort) + '</span>' : '') +
+    return '<span class="ptcr-spec-pill">单图 4:5 / 1:1 / 9:16</span>' +
+      '<span class="ptcr-spec-pill">轮播 1:1 / 4:5 · 默认 4 张</span>' +
+      '<span class="ptcr-spec-pill">视频 9:16 · 默认 15s</span>' +
       '<span class="ptcr-spec-pill tnum">正文 ≤ ' + primaryMax + '字</span>' +
       '<span class="ptcr-spec-pill tnum">标题 ≤ ' + headlineMax + '字</span>';
   }
@@ -1863,11 +1979,6 @@
     var targetChs = [activeCh];
     var pillsEl = document.getElementById('ptcr_spec_pills');
     if (pillsEl) pillsEl.innerHTML = renderCreativeSpecQuickPills(targetChs);
-    var refSpecEl = document.getElementById('ptcr_ref_ch_spec');
-    if (refSpecEl) {
-      var sp = (getSpecsMap()[activeCh]) || DEFAULT_CHANNEL_SPECS[activeCh] || DEFAULT_CHANNEL_SPECS.meta_fb;
-      refSpecEl.textContent = sp.label + '：比例 ' + (sp.aspectRatios || []).slice(0, 2).join(' / ') + ' · 正文 ≤ ' + ((sp.copyRules && sp.copyRules.primaryMaxChars) || 125) + '字 · 标题 ≤ ' + ((sp.copyRules && sp.copyRules.headlineMaxChars) || 40) + '字';
-    }
     var chLblEl = document.getElementById('ptcr_spec_ch_lbl');
     if (chLblEl) chLblEl.textContent = CHANNEL_LABELS[activeCh] || activeCh;
     var box = document.getElementById('ptcr_linked_specs');
@@ -1894,14 +2005,40 @@
       if (stFilter !== 'all' && stKey !== stFilter) return false;
       if (typeFilter !== 'all' && c.creativeType !== typeFilter) return false;
       if (kw) {
+        var slideTxt = Array.isArray(c.carouselSlides)
+          ? c.carouselSlides.map(function (s) { return (s.sellingPoint || '') + ' ' + (s.headline || ''); }).join(' ')
+          : '';
         var hay = [
-          c.code, c.title, c.angle, c.hook, c.primaryCopy, c.headline, c.cta,
-          c.visualDirection, CHANNEL_LABELS[c.targetChannel] || c.targetChannel
+          c.code, c.title, c.angle, c.primaryCopy, c.headline, c.cta,
+          c.visualDirection, slideTxt, CHANNEL_LABELS[c.targetChannel] || c.targetChannel
         ].join(' ').toLowerCase();
         if (hay.indexOf(kw) < 0) return false;
       }
       return true;
     });
+  }
+
+  function getCreativeCarouselSlides(c) {
+    if (!c || c.creativeType !== 'carousel') return [];
+    if (Array.isArray(c.carouselSlides) && c.carouselSlides.length) return c.carouselSlides;
+    // 兼容历史轮播数据（如 CR-1016），自动按行解析以便把卖点展示在对应图片下方
+    var fo = (c.formatOptions && typeof c.formatOptions === 'object') ? c.formatOptions : {};
+    var cnt = Math.max(2, Math.min(10, Number(fo.carouselCount) || 4));
+    var imgs = Array.isArray(c.sourceImages) ? c.sourceImages : [];
+    var lines = String(c.primaryCopy || '').split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+    var out = [];
+    for (var i = 0; i < cnt; i++) {
+      var img = imgs.length ? imgs[i % imgs.length] : null;
+      var txt = String(lines[i] || '').replace(/^【第\s*\d+\s*张[^】]*】\s*/, '').replace(/^\(依据[^)]+\)\s*/, '').trim();
+      out.push({
+        index: i + 1,
+        imageUrl: img ? img.url : (c.imageUrl || ''),
+        sourceImageLabel: img ? img.label : '',
+        sellingPoint: txt || ('第 ' + (i + 1) + ' 张卖点'),
+        headline: ''
+      });
+    }
+    return out;
   }
 
   function renderCreativeCardsHtml(cd, writable, visibleCr, allCr) {
@@ -1916,35 +2053,39 @@
       if (allCr.length && hasFilter) {
         return '<div class="ptcr-empty">' +
           '<div class="ptcr-empty-ico">' + ico('search', 'lg') + '</div>' +
-          '<div class="ptcr-empty-t">当前筛选条件下暂无匹配候选素材</div>' +
+          '<div class="ptcr-empty-t">当前筛选条件下暂无匹配创意</div>' +
           '<p class="ptcr-empty-s">可尝试切换状态分组、形式或清空搜索关键词</p>' +
           '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-clear-filter">重置筛选条件</button>' +
         '</div>';
       }
+      var briefOk = isBriefConfirmed(cd);
       return '<div class="ptcr-empty">' +
         '<div class="ptcr-empty-ico is-ai">' + ico('sparkles', 'lg') + '</div>' +
-        '<div class="ptcr-empty-t">该商品暂未生成候选素材</div>' +
-        '<p class="ptcr-empty-s">在左侧先查看商品文字信息并勾选原始图片，再选择渠道（默认 Facebook）及单图 / 轮播图 / 视频类型，逐条生成候选素材；确认可用后再由人点击送入广告自动化流转。</p>' +
-        (writable
-          ? '<button type="button" class="btn btn-primary btn-sm" data-act="pt-cr-ai-gen"' + (cd.generating ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (cd.generating ? ' 生成中…' : ' AI 生成 1 条候选素材') + '</button>'
-          : '') +
+        '<div class="ptcr-empty-t">该商品暂未生成广告创意</div>' +
+        '<p class="ptcr-empty-s">' +
+          (briefOk
+            ? '卖点信息已确认，请在上方选择生成依据（只取原图 / 原图+卖点 / 只取卖点）及单图、轮播图或视频格式，点击生成。'
+            : '请先在左侧选择原图（可选）并点击「AI 提炼卖点信息」，审阅编辑后点击「确认卖点信息」，再在此生成 Facebook 格式广告创意。') +
+        '</p>' +
       '</div>';
     }
 
     var specs = getSpecsMap();
     return '<div class="ptcr-feed">' +
       visibleCr.map(function (c) {
+        var isImageLike = c.creativeType === 'image_ad' || c.creativeType === 'carousel';
         var isEditing = cd.editingId === c.id;
         if (isEditing) {
           var eFo = (c.formatOptions && typeof c.formatOptions === 'object') ? c.formatOptions : {};
+          var eSlides = c.creativeType === 'carousel' ? getCreativeCarouselSlides(c) : [];
           return '<div class="ptcr-card is-editing">' +
             '<div class="ptcr-edit-hd">' +
-              '<div class="ptcr-edit-hl"><span class="ptcr-code tnum">' + esc(c.code) + '</span><strong>编辑候选素材</strong></div>' +
+              '<div class="ptcr-edit-hl"><span class="ptcr-code tnum">' + esc(c.code) + '</span><strong>编辑广告创意</strong></div>' +
               '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-cancel-edit">取消编辑</button>' +
             '</div>' +
             '<div class="form-grid-3">' +
-              '<div class="f-row"><label>素材名称 *</label><input class="inp" id="ptcr_e_title" value="' + esc(c.title) + '"></div>' +
-              '<div class="f-row"><label>素材类型</label><select class="sel" id="ptcr_e_type">' +
+              '<div class="f-row"><label>创意名称 *</label><input class="inp" id="ptcr_e_title" value="' + esc(c.title) + '"></div>' +
+              '<div class="f-row"><label>素材形式</label><select class="sel" id="ptcr_e_type">' +
                 GEN_TYPE_KEYS.map(function (k) { return '<option value="' + k + '"' + (c.creativeType === k ? ' selected' : '') + '>' + CREATIVE_TYPE_LABELS[k] + '</option>'; }).join('') +
               '</select></div>' +
               '<div class="f-row"><label>切入角度</label><input class="inp" id="ptcr_e_angle" value="' + esc(c.angle || '') + '"></div>' +
@@ -1953,13 +2094,29 @@
               '<div class="f-row"><label>适用渠道</label><select class="sel" id="ptcr_e_ch">' +
                 CHANNEL_KEYS.map(function (k) { return '<option value="' + k + '"' + ((c.targetChannel || 'meta_fb') === k ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + '</option>'; }).join('') +
               '</select></div>' +
-              '<div class="f-row"><label>开场钩子 (Hook)</label><input class="inp" id="ptcr_e_hook" value="' + esc(c.hook || '') + '"></div>' +
-              '<div class="f-row"><label>短标题 & CTA</label><div style="display:flex;gap:6px"><input class="inp" id="ptcr_e_headline" value="' + esc(c.headline || '') + '" style="flex:1"><input class="inp" id="ptcr_e_cta" value="' + esc(c.cta || '立即選購') + '" style="width:92px"></div></div>' +
+              (isImageLike
+                ? '<div class="f-row"><label>短标题 (≤40字)</label><input class="inp" id="ptcr_e_headline" value="' + esc(c.headline || '') + '"></div>' +
+                  '<div class="f-row"><label>CTA 按钮</label><input class="inp" id="ptcr_e_cta" value="' + esc(c.cta || '立即選購') + '"></div>'
+                : '<div class="f-row"><label>前三秒呈现设定（选填）</label><input class="inp" id="ptcr_e_hook" value="' + esc(eFo.first3sHook || c.hook || '') + '" placeholder="选填：前 3 秒重点展示画面或文案"></div>' +
+                  '<div class="f-row"><label>短标题 & CTA</label><div style="display:flex;gap:6px"><input class="inp" id="ptcr_e_headline" value="' + esc(c.headline || '') + '" style="flex:1"><input class="inp" id="ptcr_e_cta" value="' + esc(c.cta || '立即選購') + '" style="width:92px"></div></div>') +
             '</div>' +
             (c.creativeType === 'carousel'
               ? '<div class="form-grid-2">' +
                   '<div class="f-row"><label>轮播张数（默认 4 张）</label><input class="inp tnum" type="number" min="2" max="10" id="ptcr_e_car_cnt" value="' + esc(eFo.carouselCount || 4) + '"></div>' +
-                  '<div class="f-row"><label>轮播画幅比例</label><select class="sel" id="ptcr_e_ratio"><option value="1:1"' + (eFo.aspectRatio === '1:1' ? ' selected' : '') + '>1:1</option><option value="4:5"' + (eFo.aspectRatio === '4:5' ? ' selected' : '') + '>4:5</option></select></div>' +
+                  '<div class="f-row"><label>轮播画幅比例</label><select class="sel" id="ptcr_e_ratio"><option value="1:1"' + ((eFo.aspectRatio || '1:1') === '1:1' ? ' selected' : '') + '>1:1 方形</option><option value="4:5"' + (eFo.aspectRatio === '4:5' ? ' selected' : '') + '>4:5 竖版</option></select></div>' +
+                '</div>' +
+                '<div class="f-row"><label>每张图对应卖点（显示在对应图片下方）</label>' +
+                  '<div class="ptcr-car-edit-grid">' +
+                    eSlides.map(function (sl, sIdx) {
+                      return '<div class="ptcr-car-edit-card">' +
+                        '<div class="ptcr-car-edit-img">' +
+                          (sl.imageUrl ? '<img src="' + esc(sl.imageUrl) + '" alt="">' : '<span class="ptcr-car-noimg">第 ' + (sIdx + 1) + ' 张</span>') +
+                          '<span class="ptcr-car-idx tnum">第 ' + (sIdx + 1) + ' 张</span>' +
+                        '</div>' +
+                        '<textarea class="inp" rows="2" data-ptcr-e-slide="' + sIdx + '">' + esc(sl.sellingPoint || '') + '</textarea>' +
+                      '</div>';
+                    }).join('') +
+                  '</div>' +
                 '</div>'
               : (c.creativeType === 'short_video'
                 ? '<div class="form-grid-3">' +
@@ -1967,16 +2124,16 @@
                     '<div class="f-row"><label>视频画幅</label><select class="sel" id="ptcr_e_ratio">' +
                       ['9:16', '4:5', '1:1', '16:9'].map(function (r) { return '<option value="' + r + '"' + ((eFo.aspectRatio || '9:16') === r ? ' selected' : '') + '>' + r + '</option>'; }).join('') +
                     '</select></div>' +
-                    '<div class="f-row"><label>节奏与字幕设定</label><input class="inp" id="ptcr_e_vid_pacing" value="' + esc(eFo.pacing || '快节奏种草') + '"></div>' +
+                    '<div class="f-row"><label>节奏风格</label><input class="inp" id="ptcr_e_vid_pacing" value="' + esc(eFo.pacing || '快节奏种草') + '"></div>' +
                   '</div>'
                 : '<div class="f-row"><label>单图画幅比例</label><select class="sel" id="ptcr_e_ratio">' +
-                    ['4:5', '1:1', '9:16', '1.91:1'].map(function (r) { return '<option value="' + r + '"' + ((eFo.aspectRatio || '4:5') === r ? ' selected' : '') + '>' + r + '</option>'; }).join('') +
+                    ['4:5', '1:1', '9:16'].map(function (r) { return '<option value="' + r + '"' + ((eFo.aspectRatio || '4:5') === r ? ' selected' : '') + '>' + r + '</option>'; }).join('') +
                   '</select></div>')) +
-            '<div class="f-row"><label>候选文案或分镜脚本</label><textarea class="inp" id="ptcr_e_copy" rows="4">' + esc(c.primaryCopy || '') + '</textarea></div>' +
+            '<div class="f-row"><label>' + (c.creativeType === 'short_video' ? '视频脚本 / 分镜' : '广告正文（建议 ≤ 125 字）') + '</label><textarea class="inp" id="ptcr_e_copy" rows="4">' + esc(c.primaryCopy || '') + '</textarea></div>' +
             '<div class="f-row"><label>视觉构图 / 拍摄设定</label><textarea class="inp" id="ptcr_e_vis" rows="2">' + esc(c.visualDirection || '') + '</textarea></div>' +
             '<div class="form-grid-2">' +
-              '<div class="f-row"><label>参考配图链接 (URL)</label><input class="inp" id="ptcr_e_img" value="' + esc(c.imageUrl || '') + '" placeholder="留空或输入图片 URL"></div>' +
-              '<div class="f-row"><label>AI 配图 Prompt</label><input class="inp" id="ptcr_e_prompt" value="' + esc(c.imagePrompt || '') + '"></div>' +
+              '<div class="f-row"><label>广告图片链接 (URL)</label><input class="inp" id="ptcr_e_img" value="' + esc(c.imageUrl || '') + '" placeholder="留空或输入图片 URL"></div>' +
+              '<div class="f-row"><label>AI 生图 Prompt</label><input class="inp" id="ptcr_e_prompt" value="' + esc(c.imagePrompt || '') + '"></div>' +
             '</div>' +
             '<div class="ptcr-edit-ft">' +
               '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-cancel-edit">取消</button>' +
@@ -1995,9 +2152,11 @@
         var headlineMax = (chSpec.copyRules && chSpec.copyRules.headlineMaxChars) || 40;
         var copyLen = String(c.primaryCopy || '').trim().length;
         var headLen = String(c.headline || '').trim().length;
-        var isScriptType = c.creativeType === 'short_video' || c.creativeType === 'carousel';
+        var isVideoType = c.creativeType === 'short_video';
         var srcImgs = Array.isArray(c.sourceImages) ? c.sourceImages : [];
         var fo = (c.formatOptions && typeof c.formatOptions === 'object') ? c.formatOptions : {};
+        var basisKey = c.generationBasis || (srcImgs.length ? 'images_and_brief' : 'brief_only');
+        var basisLbl = (GEN_BASIS_META[basisKey] && GEN_BASIS_META[basisKey].shortLabel) || c.generationBasisLabel || '原图 + 卖点';
 
         var statusControl = writable
           ? '<select class="ptcr-status-sel is-' + esc(stKey) + '" data-pt-cr-status="' + esc(c.id) + '" title="切换素材状态（待确认 / 可用 / 淘汰；仅由人手动切换，不自动送入流转）">' +
@@ -2016,23 +2175,23 @@
           }
         }
 
-        // Per-creative manual send button (human-triggered ONLY after marking approved!)
         var sendOneBtn = '';
         if (writable && stKey === 'approved' && window.GG_AD_AUTOMATION) {
           if (c.inAdFlow) {
-            sendOneBtn = '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-send-one" data-id="' + esc(c.id) + '" data-pid="' + c.productId + '" title="已送入广告自动化流转，点击前往查看或更新">✓ 已送流转 · 查看</button>';
+            sendOneBtn = '<button type="button" class="btn btn-subtle btn-xs" data-act="pt-cr-send-one" data-id="' + esc(c.id) + '" data-pid="' + c.productId + '" title="已送入广告自动化流转，点击前往查看">✓ 已送流转 · 查看</button>';
           } else {
-            sendOneBtn = '<button type="button" class="btn btn-primary btn-xs" data-act="pt-cr-send-one" data-id="' + esc(c.id) + '" data-pid="' + c.productId + '" title="由人手动送入广告自动化流转供整理与 Bot 取用">送入广告流转 →</button>';
+            sendOneBtn = '<button type="button" class="btn btn-primary btn-xs" data-act="pt-cr-send-one" data-id="' + esc(c.id) + '" data-pid="' + c.productId + '" title="由人手动送入广告自动化流转">送入广告流转 →</button>';
           }
         }
 
         var metaParts = [
           '<span class="ptcr-meta-chip">' + esc(formatCreativeSpecTag(c)) + '</span>',
-          '<span class="ptcr-meta-chip">' + esc(CHANNEL_LABELS[chKey] || chKey) + '</span>'
+          '<span class="ptcr-meta-chip">' + esc(CHANNEL_LABELS[chKey] || chKey) + '</span>',
+          '<span class="ptcr-meta-chip is-basis">依据：' + esc(basisLbl) + '</span>'
         ];
-        if (c.angle) metaParts.push('<span class="ptcr-meta-angle">角度：' + esc(c.angle) + '</span>');
+        if (c.angle) metaParts.push('<span class="ptcr-meta-angle">' + esc(c.angle) + '</span>');
         if (perfMeta) {
-          metaParts.push('<span class="tag ' + perfMeta.cls + '" title="由广告数据回传标注">回传评级：' + esc(perfMeta.label) + '</span>');
+          metaParts.push('<span class="tag ' + perfMeta.cls + '">回传评级：' + esc(perfMeta.label) + '</span>');
         }
         if (c.inAdFlow) {
           metaParts.push('<span class="tag tag-ok">✓ 已送入流转' + (c.adMaterialPrepLabel ? (' · ' + esc(c.adMaterialPrepLabel)) : '') + (c.adMaterialBotFetchCount > 0 ? (' · Bot 已取 ' + c.adMaterialBotFetchCount + ' 次') : '') + '</span>');
@@ -2040,20 +2199,21 @@
         if (c.updatedAt) metaParts.push('<span class="ptcr-meta-time tnum">' + esc(fmtShortTime(c.updatedAt)) + '</span>');
 
         var srcImgsHtml = '<div class="ptcr-src-imgs">' +
-          '<span class="ptcr-src-imgs-lbl">依据原图：</span>' +
+          '<span class="ptcr-src-imgs-lbl">生成依据：</span>' +
+          '<span class="tag ' + (basisKey === 'brief_only' ? 'tag-blue' : 'tag-gray') + '">' + esc((GEN_BASIS_META[basisKey] && GEN_BASIS_META[basisKey].label) || basisLbl) + '</span>' +
           (srcImgs.length
             ? '<div class="ptcr-src-imgs-list">' +
                 srcImgs.map(function (si) {
                   return '<button type="button" class="ptcr-src-img-chip" data-act="zoom-look" data-url="' + esc(si.url) + '" data-key="' + esc(si.label || '原图') + '" data-title="' + esc((si.label || '原图') + (si.tag ? (' · ' + si.tag) : '')) + '" title="点击放大查看依据原图">' +
                     '<img src="' + esc(si.url) + '" alt="' + esc(si.label || '原图') + '">' +
-                    '<span class="tnum">' + esc(si.label || ('原图 #' + si.index)) + (si.tag ? (' · ' + esc(si.tag)) : '') + '</span>' +
+                    '<span class="tnum">' + esc(si.label || ('原图 #' + si.index)) + '</span>' +
                   '</button>';
                 }).join('') +
               '</div>'
-            : '<span class="pg-m">历史素材（未记录具体原图）</span>') +
+            : '<span class="pg-m">' + (basisKey === 'brief_only' ? '不取原图，纯凭已确认卖点生成' : '未记录具体原图') + '</span>') +
         '</div>';
 
-        var videoSettingHtml = c.creativeType === 'short_video'
+        var videoSettingHtml = isVideoType
           ? '<div class="ptcr-vid-meta tnum">' +
               '<span>时长：<b>' + (Number(fo.durationSec) || 15) + ' 秒</b></span>' +
               '<span>画幅：<b>' + esc(fo.aspectRatio || '9:16') + '</b></span>' +
@@ -2061,6 +2221,35 @@
               (fo.audioStyle ? '<span>字幕/配音：<b>' + esc(fo.audioStyle) + '</b></span>' : '') +
             '</div>'
           : '';
+
+        // 轮播图：卖点信息拆到每张图并直接展示在对应图片下方
+        var carouselGridHtml = '';
+        if (c.creativeType === 'carousel') {
+          var slides = getCreativeCarouselSlides(c);
+          carouselGridHtml = '<div class="ptcr-car-view">' +
+            '<div class="ptcr-car-view-hd">轮播图逐张卖点（共 ' + slides.length + ' 张 · 卖点信息对应在每张图下方）</div>' +
+            '<div class="ptcr-car-cards">' +
+              slides.map(function (sl, sIdx) {
+                var slImg = sl.imageUrl || (srcImgs[sIdx] && srcImgs[sIdx].url) || '';
+                return '<div class="ptcr-car-slide-card">' +
+                  '<div class="ptcr-car-slide-img">' +
+                    (slImg
+                      ? '<img src="' + esc(slImg) + '" alt="第 ' + (sIdx + 1) + ' 张" data-act="zoom-look" data-url="' + esc(slImg) + '" data-key="第 ' + (sIdx + 1) + ' 张" data-title="' + esc(c.code + ' · 第 ' + (sIdx + 1) + ' 张') + '">'
+                      : '<div class="ptcr-car-slide-ph"><span>第 ' + (sIdx + 1) + ' 张</span><em>仅凭卖点</em></div>') +
+                    '<span class="ptcr-car-idx tnum">第 ' + (sIdx + 1) + ' 张' + (sl.sourceImageLabel ? (' · ' + esc(sl.sourceImageLabel)) : '') + '</span>' +
+                  '</div>' +
+                  '<div class="ptcr-car-slide-bd">' +
+                    (sl.headline ? '<div class="ptcr-car-slide-hl">' + esc(sl.headline) + '</div>' : '') +
+                    '<div class="ptcr-car-slide-sp">' + esc(sl.sellingPoint || sl.copy || '—') + '</div>' +
+                  '</div>' +
+                '</div>';
+              }).join('') +
+            '</div>' +
+          '</div>';
+        }
+
+        // 视频：仅在设置了前三秒信息时显示「前三秒呈现设定」；单图与轮播图彻底不显示「开场钩子 · HOOK」
+        var videoFirst3sVal = isVideoType ? String(fo.first3sHook || c.hook || '').trim() : '';
 
         return '<article class="ptcr-card is-st-' + esc(stKey) + (stKey === 'rejected' ? ' is-off' : '') + '">' +
           '<div class="ptcr-card-hd">' +
@@ -2075,42 +2264,43 @@
           '<div class="ptcr-card-meta">' + metaParts.join('<span class="ptcr-meta-dot" aria-hidden="true">·</span>') + '</div>' +
           srcImgsHtml +
           videoSettingHtml +
+          carouselGridHtml +
           '<div class="ptcr-card-body">' +
             '<div class="ptcr-media">' +
               (c.imageUrl
                 ? '<div class="ptcr-media-frame">' +
-                    '<img src="' + esc(c.imageUrl) + '" alt="参考配图" title="点击放大查看配图" data-act="zoom-look" data-url="' + esc(c.imageUrl) + '" data-key="' + esc(c.code) + '" data-title="候选配图预览">' +
+                    '<img src="' + esc(c.imageUrl) + '" alt="广告图片" title="点击放大查看" data-act="zoom-look" data-url="' + esc(c.imageUrl) + '" data-key="' + esc(c.code) + '" data-title="广告图片预览">' +
                     '<span class="ptcr-media-zoom-pill">' + ico('eye', 'sm') + ' 点击放大</span>' +
                   '</div>' +
                   '<div class="ptcr-media-acts">' +
-                    '<button type="button" class="ptcr-media-btn" data-act="pt-cr-preview-ad" data-id="' + esc(c.id) + '" title="查看候选素材信息流模拟预览">' + ico('eye', 'sm') + ' 预览</button>' +
+                    '<button type="button" class="ptcr-media-btn" data-act="pt-cr-preview-ad" data-id="' + esc(c.id) + '" title="查看 Facebook 移动端版位预览">' + ico('eye', 'sm') + ' 版位预览</button>' +
                     (writable
-                      ? '<button type="button" class="ptcr-media-btn" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + ' title="手动触发 AI 重新生成参考配图">' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中' : ' 重生图') + '</button>'
+                      ? '<button type="button" class="ptcr-media-btn" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + ' title="手动触发 AI 重新生图">' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中' : ' 重生图') + '</button>'
                       : '') +
                   '</div>'
                 : '<div class="ptcr-media-empty">' +
                     (srcImgs[0] && srcImgs[0].url
                       ? '<img src="' + esc(srcImgs[0].url) + '" alt="原图" style="width:76px;height:76px;border-radius:8px;object-fit:cover;border:1px solid var(--border);margin-bottom:4px" data-act="zoom-look" data-url="' + esc(srcImgs[0].url) + '" data-key="' + esc(srcImgs[0].label || '原图') + '" data-title="依据原图">'
                       : '<span class="ptcr-media-empty-ico">' + ico('sparkles', 'sm') + '</span>') +
-                    '<span class="ptcr-media-empty-t">' + (srcImgs.length ? ('已关联 ' + srcImgs.length + ' 张原图') : '未另生成 AI 配图') + '</span>' +
-                    (writable
-                      ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中…' : ' 手动 AI 生图') + '</button>'
+                    '<span class="ptcr-media-empty-t">' + (srcImgs.length ? ('已关联 ' + srcImgs.length + ' 张原图') : (basisKey === 'brief_only' ? '纯卖点生图' : '未生成 AI 广告图')) + '</span>' +
+                    (writable && !isVideoType
+                      ? '<button type="button" class="btn btn-primary btn-xs" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中…' : ' AI 生图') + '</button>'
                       : '') +
                   '</div>') +
             '</div>' +
             '<div class="ptcr-copy-col">' +
-              (c.hook
+              (videoFirst3sVal
                 ? '<div class="ptcr-hook">' +
-                    '<div class="ptcr-field-lbl is-hook">开场钩子 · HOOK</div>' +
-                    '<div class="ptcr-hook-txt">' + esc(c.hook) + '</div>' +
+                    '<div class="ptcr-field-lbl is-hook">前三秒呈现设定（可选）</div>' +
+                    '<div class="ptcr-hook-txt">' + esc(videoFirst3sVal) + '</div>' +
                   '</div>'
                 : '') +
               (c.primaryCopy
                 ? '<div class="ptcr-script">' +
                     '<div class="ptcr-field-hd">' +
-                      '<span class="ptcr-field-lbl">' + (c.creativeType === 'short_video' ? '视频脚本 / 分镜' : (c.creativeType === 'carousel' ? ('轮播脚本（共 ' + (Number(fo.carouselCount) || 4) + ' 张）') : '候选文案正文')) + '</span>' +
-                      '<span class="ptcr-char-cnt tnum' + (!isScriptType && copyLen > primaryMax ? ' is-over' : '') + '">' +
-                        copyLen + (isScriptType ? ' 字' : (' / ' + primaryMax + ' 字')) +
+                      '<span class="ptcr-field-lbl">' + (isVideoType ? '视频脚本 / 分镜' : (c.creativeType === 'carousel' ? '轮播总览正文' : 'Facebook 广告正文')) + '</span>' +
+                      '<span class="ptcr-char-cnt tnum' + (!isVideoType && copyLen > primaryMax ? ' is-over' : '') + '">' +
+                        copyLen + (isVideoType ? ' 字' : (' / ' + primaryMax + ' 字')) +
                       '</span>' +
                     '</div>' +
                     '<div class="ptcr-script-txt">' + esc(c.primaryCopy).replace(/\n/g, '<br>') + '</div>' +
@@ -2120,7 +2310,7 @@
                 ? '<div class="ptcr-ad-bar">' +
                     '<div class="ptcr-ad-bar-l">' +
                       '<div class="ptcr-field-hd">' +
-                        '<span class="ptcr-field-lbl">候选短标题</span>' +
+                        '<span class="ptcr-field-lbl">短标题</span>' +
                         (c.headline
                           ? '<span class="ptcr-char-cnt tnum' + (headLen > headlineMax ? ' is-over' : '') + '">' + headLen + ' / ' + headlineMax + ' 字</span>'
                           : '') +
@@ -2135,9 +2325,6 @@
                     (c.visualDirection
                       ? '<div class="ptcr-vis-row"><b>视觉构图</b><span>' + esc(c.visualDirection) + '</span></div>'
                       : '') +
-                    (c.channelSpecSnapshot
-                      ? '<div class="ptcr-vis-spec" title="' + esc(c.channelSpecSnapshot) + '">渠道规范：' + esc(c.channelSpecSnapshot) + '</div>'
-                      : '') +
                   '</div>'
                 : '') +
             '</div>' +
@@ -2146,10 +2333,10 @@
             '<div class="ptcr-card-ft-l">' +
               quickStatusBtn +
               sendOneBtn +
-              '<button type="button" class="btn btn-ghost btn-xs ptcr-act-pv" data-act="pt-cr-preview-ad" data-id="' + esc(c.id) + '">' + ico('eye', 'sm') + ' 效果预览</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs ptcr-act-pv" data-act="pt-cr-preview-ad" data-id="' + esc(c.id) + '">' + ico('eye', 'sm') + ' 版位预览</button>' +
               '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-copy" data-id="' + esc(c.id) + '">' + ico('copy', 'sm') + ' 复制文案</button>' +
               (c.imageUrl
-                ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-download-img" data-id="' + esc(c.id) + '">' + ico('download', 'sm') + ' 下载配图</button>'
+                ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-download-img" data-id="' + esc(c.id) + '">' + ico('download', 'sm') + ' 下载图片</button>'
                 : '') +
               (writable
                 ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-edit" data-id="' + esc(c.id) + '">' + ico('edit', 'sm') + ' 编辑</button>'
@@ -2184,8 +2371,6 @@
     var initChannels = found ? itemChannels(found.item) : ['meta_fb'];
     var initChannel = CHANNEL_LABELS[initChannels[0]] ? initChannels[0] : 'meta_fb';
     var initProd = found ? found.item.product : null;
-    var initSelMap = {};
-    if (initProd && initProd.productImageUrl) initSelMap[initProd.productImageUrl] = true;
 
     state.adPreview = null;
     state.creativeDrawer = {
@@ -2201,6 +2386,13 @@
         channel: 'meta_fb',
         channels: ['meta_fb']
       },
+      // 卖点信息提炼与确认状态（绝不自动提炼，也不自动确认）
+      sellingBrief: { exists: false, productId: productId, status: 'empty', content: '', sellingPointLines: [], confirmedAt: '', confirmedBy: '' },
+      briefDraftText: '',
+      briefHint: '',
+      briefDirty: false,
+      briefExtracting: false,
+      briefSaving: false,
       creatives: [],
       loading: true,
       generating: false,
@@ -2208,25 +2400,27 @@
       statusFilter: 'all',
       typeFilter: 'all',
       kw: '',
-      sideTab: 'ai',
+      rightTab: 'ai', // 'ai' | 'manual'
       specExpanded: false,
       editingId: '',
       genOpts: {
         channel: initChannel,
-        creativeType: 'image_ad', // 默认单图，去掉「综合多样」
-        selectedImageUrls: initSelMap,
+        creativeType: 'image_ad',
+        generationBasis: 'brief_only', // 勾选原图后默认可切「原图 + 卖点」；未选原图时天然支持「只取已确认卖点」
+        selectedImageUrls: {},         // 原图非必选：打开时不强制勾选，由人自由勾选或保持不选
         singleRatio: '4:5',
         singleStyle: '',
-        carouselCount: 4, // 轮播图默认 4 张
+        carouselCount: 4,
         carouselRatio: '1:1',
-        carouselSlidePlan: '',
+        carouselSlides: [],
         videoDuration: 15,
         videoRatio: '9:16',
+        videoFirst3s: '',
         videoPacing: '快节奏种草',
         videoAudio: '繁中大字字幕 + 口播旁白',
         videoSceneNote: '',
         instruction: '',
-        withImage: false
+        withImage: true // 单图默认确认后 AI 出图
       }
     };
     renderCreativeDrawer({ forceNew: true });
@@ -2235,39 +2429,44 @@
       ensureOfflineLoaded();
       state.creativeDrawer.loading = false;
       state.creativeDrawer.creatives = (state.offlineCreatives[productId] || []).slice();
-      renderCreativeDrawer();
+      renderCreativeDrawer({ skipSync: true });
       return;
     }
 
     ctx.api.listProductCreatives(productId, itemId ? { testItemId: itemId } : undefined).then(function (res) {
       if (!state.creativeDrawer || state.creativeDrawer.productId !== productId) return;
-      state.creativeDrawer.loading = false;
+      var cdCur = state.creativeDrawer;
+      cdCur.loading = false;
       if (res.channelSpecs) state.channelSpecs = res.channelSpecs;
-      state.creativeDrawer.product = res.product || state.creativeDrawer.product;
-      state.creativeDrawer.testContext = res.testContext || state.creativeDrawer.testContext;
-      var linkedChs = (state.creativeDrawer.testContext && Array.isArray(state.creativeDrawer.testContext.channels) && state.creativeDrawer.testContext.channels.length)
-        ? state.creativeDrawer.testContext.channels
+      cdCur.product = res.product || cdCur.product;
+      cdCur.testContext = res.testContext || cdCur.testContext;
+      var linkedChs = (cdCur.testContext && Array.isArray(cdCur.testContext.channels) && cdCur.testContext.channels.length)
+        ? cdCur.testContext.channels
         : ['meta_fb'];
-      state.creativeDrawer.genOpts.channel = CHANNEL_LABELS[linkedChs[0]] ? linkedChs[0] : 'meta_fb';
+      cdCur.genOpts.channel = CHANNEL_LABELS[linkedChs[0]] ? linkedChs[0] : 'meta_fb';
 
-      // 初始化原图选择（默认选中原图 #1 以便快速开始，人可随时勾选增减）
-      var origImgs = getDrawerOriginalImages(state.creativeDrawer);
-      var curSel = state.creativeDrawer.genOpts.selectedImageUrls || {};
-      var hasValidSel = origImgs.some(function (img) { return !!curSel[img.url]; });
-      if (!hasValidSel && origImgs.length) {
-        var nextSel = {};
-        nextSel[origImgs[0].url] = true;
-        state.creativeDrawer.genOpts.selectedImageUrls = nextSel;
+      if (res.sellingBrief) {
+        cdCur.sellingBrief = res.sellingBrief;
+        cdCur.briefDraftText = res.sellingBrief.content || '';
+        cdCur.briefDirty = false;
+        // 恢复提炼时选过的原图（若之前选过）
+        if (Array.isArray(res.sellingBrief.sourceImages) && res.sellingBrief.sourceImages.length) {
+          var restored = {};
+          res.sellingBrief.sourceImages.forEach(function (img) { if (img && img.url) restored[img.url] = true; });
+          cdCur.genOpts.selectedImageUrls = restored;
+          cdCur.genOpts.generationBasis = 'images_and_brief';
+        }
       }
+      syncCarouselDraftSlides(cdCur);
 
-      state.creativeDrawer.adFlowStatus = res.adFlowStatus || { inAdFlow: false, sentCount: 0 };
-      state.creativeDrawer.creatives = Array.isArray(res.creatives) ? res.creatives : [];
+      cdCur.adFlowStatus = res.adFlowStatus || { inAdFlow: false, sentCount: 0 };
+      cdCur.creatives = Array.isArray(res.creatives) ? res.creatives : [];
       renderCreativeDrawer({ skipSync: true });
     }).catch(function (err) {
       if (!state.creativeDrawer) return;
       state.creativeDrawer.loading = false;
       renderCreativeDrawer({ skipSync: true });
-      ctx.toast('加载候选素材库失败：' + ((err && err.message) || ''));
+      ctx.toast('加载做素材工作台失败：' + ((err && err.message) || ''));
     });
   }
 
@@ -2285,9 +2484,11 @@
     var activeSp = specs[activeCh] || DEFAULT_CHANNEL_SPECS[activeCh] || DEFAULT_CHANNEL_SPECS.meta_fb;
     var origImgs = getDrawerOriginalImages(cd);
     var selImgs = getDrawerSelectedSourceImages(cd);
-    var sellingPoints = Array.isArray(p.sellingPoints) ? p.sellingPoints : [];
     var g = cd.genOpts;
     var curType = GEN_TYPE_KEYS.indexOf(g.creativeType) > -1 ? g.creativeType : 'image_ad';
+    var curBasis = GEN_BASIS_KEYS.indexOf(g.generationBasis) > -1 ? g.generationBasis : (selImgs.length ? 'images_and_brief' : 'brief_only');
+    var brief = cd.sellingBrief || { status: 'empty', content: '' };
+    var briefConfirmed = isBriefConfirmed(cd);
 
     var countByStatus = { draft: 0, approved: 0, rejected: 0 };
     allCr.forEach(function (c) {
@@ -2296,28 +2497,19 @@
     });
     var readyCount = countByStatus.approved;
 
-    // 1. 生成前上方：商品文字参考信息（商品名、售价、渠道规范、卖点）
-    var refTextHtml = '<div class="ptcr-ref-box">' +
-      '<div class="ptcr-ref-hd"><span>生成参考信息（商品名 · 售价 · 渠道规范 · 卖点）</span></div>' +
-      '<div class="ptcr-ref-row"><b>商品</b><span>' + esc(p.title || ('商品 #' + cd.productId)) + '</span></div>' +
-      '<div class="ptcr-ref-row tnum"><b>售价</b><span><b>NT$' + fmtInt(p.sellPrice || 0) + '</b>' + (p.listPrice > p.sellPrice ? ('（原价 NT$' + fmtInt(p.listPrice) + '）') : '') + ' · 库存 ' + fmtInt(p.totalStock || 0) + '</span></div>' +
-      '<div class="ptcr-ref-row"><b>渠道规范</b><span id="ptcr_ref_ch_spec">' + esc(activeSp.label + '：比例 ' + (activeSp.aspectRatios || []).slice(0, 2).join(' / ') + ' · 正文 ≤ ' + ((activeSp.copyRules && activeSp.copyRules.primaryMaxChars) || 125) + '字 · 标题 ≤ ' + ((activeSp.copyRules && activeSp.copyRules.headlineMaxChars) || 40) + '字') + '</span></div>' +
-      '<div class="ptcr-ref-row"><b>卖点</b><span>' +
-        (sellingPoints.length
-          ? sellingPoints.slice(0, 4).map(function (pt) { return '<span class="ptcr-pt-chip">' + esc(pt) + '</span>'; }).join('')
-          : '<span class="pg-m">自动提炼商品标题与品类特征</span>') +
-      '</span></div>' +
-    '</div>';
-
-    // 2. 生成前上方：商品原始图片选择区（由人选择要用的原图）
-    var origPickerHtml = '<div class="ptcr-orig-box">' +
-      '<div class="ptcr-orig-hd">' +
-        '<span><b>选择依据的原图</b> <em class="tnum">已选 ' + selImgs.length + ' / 共 ' + origImgs.length + ' 张</em></span>' +
-        (writable && origImgs.length > 1
-          ? '<div style="display:flex;gap:4px">' +
+    // 左侧步骤 1：商品原始图片（可选，可不选）
+    var step1OrigHtml = '<div class="ptcr-step-box">' +
+      '<div class="ptcr-step-hd">' +
+        '<span class="ptcr-step-num">1</span>' +
+        '<div class="ptcr-step-title"><b>选择商品原始图片</b><span class="ptcr-step-opt">可选 · 可不选</span></div>' +
+        '<span class="ptcr-step-cnt tnum">已选 ' + selImgs.length + ' / ' + origImgs.length + '</span>' +
+      '</div>' +
+      '<div class="ptcr-step-sub">勾选想要作为参考的源头原图；也可以不选，直接凭已确认卖点信息生成。' +
+        (writable && origImgs.length > 0
+          ? '<span class="ptcr-step-quick">' +
               '<button type="button" class="ptcr-mini-act" data-act="pt-cr-img-sel-top4">选前 4 张</button>' +
-              '<button type="button" class="ptcr-mini-act" data-act="pt-cr-img-sel-clear">清空</button>' +
-            '</div>'
+              '<button type="button" class="ptcr-mini-act" data-act="pt-cr-img-sel-clear">不选原图</button>' +
+            '</span>'
           : '') +
       '</div>' +
       (origImgs.length
@@ -2335,192 +2527,280 @@
               '</div>';
             }).join('') +
           '</div>'
-        : '<div class="pg-m" style="padding:8px 0">该商品暂无同步原始图片</div>') +
+        : '<div class="pg-m" style="padding:6px 0">该商品暂无同步原始图片（可直接进行步骤 2 提炼卖点）</div>') +
     '</div>';
 
-    // 可折叠渠道详细规范
-    var specAccordionHtml = '<div class="ptcr-spec-acc' + (cd.specExpanded ? ' is-open' : '') + '">' +
-      '<button type="button" class="ptcr-spec-acc-hd" data-act="pt-cr-toggle-spec" aria-expanded="' + (cd.specExpanded ? 'true' : 'false') + '">' +
-        '<div class="ptcr-spec-acc-hl">' +
-          '<span class="ptcr-spec-acc-t">渠道详细规范</span>' +
-          '<span class="ptcr-spec-acc-ch" id="ptcr_spec_ch_lbl">' + esc(CHANNEL_LABELS[activeCh] || activeCh) + '</span>' +
-        '</div>' +
-        '<span class="ptcr-spec-acc-toggle">' + (cd.specExpanded ? '收起' : '展开详情') + ico('chevronDown', 'sm') + '</span>' +
-      '</button>' +
-      '<div class="ptcr-spec-pills" id="ptcr_spec_pills">' + renderCreativeSpecQuickPills([activeCh]) + '</div>' +
-      (cd.specExpanded
-        ? '<div class="ptcr-spec-acc-bd" id="ptcr_linked_specs">' + renderChannelSpecsHtml([activeCh], true) + '</div>'
-        : '<div class="ptcr-spec-acc-bd is-hidden" id="ptcr_linked_specs"></div>') +
+    // 左侧步骤 2 + 步骤 3：AI 提炼卖点信息 -> 编辑并确认
+    var briefStatusTag = briefConfirmed
+      ? '<span class="tag tag-ok">✓ 已确认卖点</span>'
+      : (cd.briefDirty && brief.status === 'confirmed'
+        ? '<span class="tag tag-warn">已修改 · 待重新确认</span>'
+        : (brief.status === 'draft' || String(cd.briefDraftText || '').trim()
+          ? '<span class="tag tag-warn">草稿 · 待确认</span>'
+          : '<span class="tag tag-gray">未提炼</span>'));
+
+    var step2And3BriefHtml = '<div class="ptcr-step-box ' + (briefConfirmed ? 'is-done' : 'is-focus') + '">' +
+      '<div class="ptcr-step-hd">' +
+        '<span class="ptcr-step-num">2</span>' +
+        '<div class="ptcr-step-title"><b>AI 提炼商品卖点信息</b></div>' +
+        briefStatusTag +
+      '</div>' +
+      '<div class="ptcr-step-sub">手动点击 AI，综合商品的历史信息、设计亮点、核心卖点与材料质感合成卖点信息（不自动执行）。</div>' +
+      (writable
+        ? '<div class="ptcr-br-extract-row">' +
+            '<input class="inp" id="ptcr_brief_hint" value="' + esc(cd.briefHint || '') + '" placeholder="选填关注方向，如：显瘦版型 / 保暖面料 / 冬季通勤">' +
+            '<button type="button" class="btn btn-subtle btn-sm ptcr-br-ai-btn" data-act="pt-br-ai-extract"' + (cd.briefExtracting ? ' disabled' : '') + '>' +
+              ico('sparkles', 'sm') + (cd.briefExtracting ? ' 提炼中…' : (cd.briefDraftText ? ' 重新 AI 提炼' : ' AI 提炼信息')) +
+            '</button>' +
+          '</div>'
+        : '') +
+      '<div class="ptcr-step-hd" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">' +
+        '<span class="ptcr-step-num">3</span>' +
+        '<div class="ptcr-step-title"><b>编辑并确认卖点信息</b><span class="ptcr-step-opt">确认后才可生成创意</span></div>' +
+      '</div>' +
+      '<textarea class="inp ptcr-brief-ta" id="ptcr_brief_content" rows="10" placeholder="点击上方「AI 提炼信息」生成卖点草稿，或直接在此手动输入/编辑：【历史与基础信息】、【设计亮点】、【核心卖点】、【材料与质感】…"' + (writable ? '' : ' disabled') + '>' + esc(cd.briefDraftText || '') + '</textarea>' +
+      (briefConfirmed && brief.confirmedAt
+        ? '<div class="ptcr-brief-ok-bar">' + ico('check', 'sm') + '<span>已确认（' + esc(brief.confirmedBy || '素材人员') + ' · ' + esc(fmtShortTime(brief.confirmedAt)) + '），右侧已解锁生成最终广告创意</span></div>'
+        : '<div class="ptcr-brief-warn-bar">卖点信息未确认前，右侧「生成最终广告创意」保持锁定；确认后后续生成将以此为参考核心。</div>') +
+      (writable
+        ? '<div class="ptcr-brief-acts">' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-act="pt-br-save-draft"' + (cd.briefSaving ? ' disabled' : '') + '>保存草稿</button>' +
+            '<button type="button" class="btn btn-primary btn-sm" style="flex:1" data-act="pt-br-confirm"' + (cd.briefSaving ? ' disabled' : '') + '>' +
+              ico('check', 'sm') + (cd.briefSaving ? ' 保存中…' : (briefConfirmed ? ' 已确认（再次保存）' : ' 确认卖点信息')) +
+            '</button>' +
+          '</div>'
+        : '') +
     '</div>';
 
-    // 动态选项（跟着所选图片与单图 / 轮播图 / 视频类型走）
-    var selectedImgSummary = selImgs.length
-      ? ('依据已选 ' + selImgs.length + ' 张原图：' + selImgs.map(function (x) { return x.label; }).join('、'))
-      : '请先在上方勾选至少 1 张商品原图';
+    var leftPanelHtml = step1OrigHtml + step2And3BriefHtml;
 
-    var typeSpecificFieldsHtml = '';
-    if (curType === 'carousel') {
-      typeSpecificFieldsHtml = '<div class="ptcr-type-panel">' +
-        '<div class="ptcr-type-panel-hd">轮播图设定（' + esc(selectedImgSummary) + '）</div>' +
-        '<div class="ptcr-side-row2">' +
-          '<div class="f-row"><label>轮播图数量（默认 4 张）</label><input class="inp tnum" type="number" min="2" max="10" id="ptcr_gen_car_cnt" value="' + esc(g.carouselCount || 4) + '"></div>' +
-          '<div class="f-row"><label>轮播画幅比例</label><select class="sel" id="ptcr_gen_car_ratio">' +
-            '<option value="1:1"' + ((g.carouselRatio || '1:1') === '1:1' ? ' selected' : '') + '>1:1 方形（推荐）</option>' +
-            '<option value="4:5"' + (g.carouselRatio === '4:5' ? ' selected' : '') + '>4:5 竖版</option>' +
-          '</select></div>' +
-        '</div>' +
-        '<div class="f-row"><label>每张侧重 / 轮播顺序说明（选填）</label><input class="inp" id="ptcr_gen_car_plan" value="' + esc(g.carouselSlidePlan || '') + '" placeholder="如：第1张上身主图、第2张面料细节、第3张穿搭、第4张限时价"></div>' +
-        '<div class="f-row">' +
-          '<label>轮播补充要求（跟着所选原图走，选填）</label>' +
-          '<textarea class="inp" id="ptcr_gen_inst" rows="3" placeholder="输入针对所选原图要突出的卖点、文案口吻或促销信息…">' + esc(g.instruction || '') + '</textarea>' +
-          '<div class="ptcr-quick-chips">' +
-            CREATIVE_QUICK_PROMPTS.map(function (chip) {
-              return '<button type="button" class="ptcr-quick-chip" data-act="pt-cr-add-chip" data-v="' + esc(chip) + '">+ ' + esc(chip) + '</button>';
-            }).join('') +
+    // 右侧顶部：步骤 4 生成最终广告创意（Facebook 格式）
+    var step4Html = '';
+    if (writable) {
+      var specAccHtml = '<div class="ptcr-spec-acc' + (cd.specExpanded ? ' is-open' : '') + '" style="margin-top:8px">' +
+        '<button type="button" class="ptcr-spec-acc-hd" data-act="pt-cr-toggle-spec" aria-expanded="' + (cd.specExpanded ? 'true' : 'false') + '">' +
+          '<div class="ptcr-spec-acc-hl">' +
+            '<span class="ptcr-spec-acc-t">渠道格式规范</span>' +
+            '<span class="ptcr-spec-acc-ch" id="ptcr_spec_ch_lbl">' + esc(CHANNEL_LABELS[activeCh] || activeCh) + '</span>' +
           '</div>' +
-        '</div>' +
-        '<label class="ptcr-img-opt' + (g.withImage ? ' is-on' : '') + '">' +
-          '<input type="checkbox" id="ptcr_gen_img"' + (g.withImage ? ' checked' : '') + '>' +
-          '<span class="ptcr-img-opt-txt"><b>同时 AI 生成首图参考 <em class="ptcr-rec-tag">选填</em></b><span>仅在勾选时触发 AI 生图，基于所选原图生成 1 张参考图</span></span>' +
-        '</label>' +
+          '<span class="ptcr-spec-acc-toggle">' + (cd.specExpanded ? '收起' : '展开详情') + ico('chevronDown', 'sm') + '</span>' +
+        '</button>' +
+        '<div class="ptcr-spec-pills" id="ptcr_spec_pills">' + renderCreativeSpecQuickPills([activeCh]) + '</div>' +
+        (cd.specExpanded
+          ? '<div class="ptcr-spec-acc-bd" id="ptcr_linked_specs">' + renderChannelSpecsHtml([activeCh], true) + '</div>'
+          : '<div class="ptcr-spec-acc-bd is-hidden" id="ptcr_linked_specs"></div>') +
       '</div>';
-    } else if (curType === 'short_video') {
-      typeSpecificFieldsHtml = '<div class="ptcr-type-panel">' +
-        '<div class="ptcr-type-panel-hd">视频设定与脚本文本（' + esc(selectedImgSummary) + '）</div>' +
-        '<div class="ptcr-side-row2">' +
-          '<div class="f-row"><label>视频时长（秒）</label>' +
-            '<div style="display:flex;gap:4px;align-items:center">' +
-              '<input class="inp tnum" type="number" min="5" max="90" id="ptcr_gen_vid_dur" value="' + esc(g.videoDuration || 15) + '" style="width:72px">' +
-              '<div class="ptcr-dur-pills">' +
-                VIDEO_DURATION_PRESETS.map(function (sec) {
-                  return '<button type="button" class="ptcr-dur-pill' + (Number(g.videoDuration) === sec ? ' is-on' : '') + '" data-act="pt-cr-vid-dur" data-v="' + sec + '">' + sec + 's</button>';
-                }).join('') +
-              '</div>' +
+
+      if (cd.rightTab === 'manual') {
+        step4Html = '<div class="ptcr-step4-card">' +
+          '<div class="ptcr-step4-hd">' +
+            '<div class="ptcr-step4-hl"><span class="ptcr-step-num is-right">4</span><h3>手工录入广告创意</h3></div>' +
+            '<div class="ptcr-mode-tabs is-inline">' +
+              '<button type="button" class="ptcr-mode-tab" data-act="pt-cr-right-tab" data-v="ai">' + ico('sparkles', 'sm') + ' AI 生成最终创意</button>' +
+              '<button type="button" class="ptcr-mode-tab on" data-act="pt-cr-right-tab" data-v="manual">' + ico('plus', 'sm') + ' 手工录入</button>' +
             '</div>' +
           '</div>' +
-          '<div class="f-row"><label>视频画幅比例</label><select class="sel" id="ptcr_gen_vid_ratio">' +
-            ['9:16', '4:5', '1:1', '16:9'].map(function (r) {
-              return '<option value="' + r + '"' + ((g.videoRatio || '9:16') === r ? ' selected' : '') + '>' + r + (r === '9:16' ? ' 竖屏（推荐）' : '') + '</option>';
-            }).join('') +
-          '</select></div>' +
-        '</div>' +
-        '<div class="ptcr-side-row2">' +
-          '<div class="f-row"><label>节奏风格</label><select class="sel" id="ptcr_gen_vid_pacing">' +
-            VIDEO_PACING_OPTIONS.map(function (pOpt) {
-              return '<option value="' + esc(pOpt) + '"' + ((g.videoPacing || '快节奏种草') === pOpt ? ' selected' : '') + '>' + esc(pOpt) + '</option>';
-            }).join('') +
-          '</select></div>' +
-          '<div class="f-row"><label>字幕 / 配音设定</label><select class="sel" id="ptcr_gen_vid_audio">' +
-            VIDEO_AUDIO_OPTIONS.map(function (aOpt) {
-              return '<option value="' + esc(aOpt) + '"' + ((g.videoAudio || '繁中大字字幕 + 口播旁白') === aOpt ? ' selected' : '') + '>' + esc(aOpt) + '</option>';
-            }).join('') +
-          '</select></div>' +
-        '</div>' +
-        '<div class="f-row"><label>镜头 / 场景设定（选填）</label><input class="inp" id="ptcr_gen_vid_scene" value="' + esc(g.videoSceneNote || '') + '" placeholder="如：前 3 秒近景面料特写，中段咖啡馆实穿转场，结尾定格优惠价"></div>' +
-        '<div class="f-row">' +
-          '<label>视频脚本与文案补充（文本框）</label>' +
-          '<textarea class="inp" id="ptcr_gen_inst" rows="3" placeholder="输入视频要重点讲的卖点、口播钩子、场景要求或注意事项…">' + esc(g.instruction || '') + '</textarea>' +
-          '<div class="ptcr-quick-chips">' +
-            CREATIVE_QUICK_PROMPTS.map(function (chip) {
-              return '<button type="button" class="ptcr-quick-chip" data-act="pt-cr-add-chip" data-v="' + esc(chip) + '">+ ' + esc(chip) + '</button>';
-            }).join('') +
-          '</div>' +
-        '</div>' +
-      '</div>';
-    } else {
-      typeSpecificFieldsHtml = '<div class="ptcr-type-panel">' +
-        '<div class="ptcr-type-panel-hd">单图标准设定（' + esc(selectedImgSummary) + '）</div>' +
-        '<div class="ptcr-side-row2">' +
-          '<div class="f-row"><label>单图画幅标准</label><select class="sel" id="ptcr_gen_single_ratio">' +
-            ['4:5', '1:1', '9:16', '1.91:1'].map(function (r) {
-              return '<option value="' + r + '"' + ((g.singleRatio || '4:5') === r ? ' selected' : '') + '>' + r + (r === '4:5' ? ' 信息流推荐' : '') + '</option>';
-            }).join('') +
-          '</select></div>' +
-          '<div class="f-row"><label>单图风格偏向（选填）</label><input class="inp" id="ptcr_gen_single_style" value="' + esc(g.singleStyle || '') + '" placeholder="如：干净棚拍 / 街拍生活感"></div>' +
-        '</div>' +
-        '<div class="f-row">' +
-          '<label>单图补充说明（跟着所选原图走，选填）</label>' +
-          '<textarea class="inp" id="ptcr_gen_inst" rows="3" placeholder="输入围绕所选原图想突出的核心卖点、构图或限时优惠…">' + esc(g.instruction || '') + '</textarea>' +
-          '<div class="ptcr-quick-chips">' +
-            CREATIVE_QUICK_PROMPTS.map(function (chip) {
-              return '<button type="button" class="ptcr-quick-chip" data-act="pt-cr-add-chip" data-v="' + esc(chip) + '">+ ' + esc(chip) + '</button>';
-            }).join('') +
-          '</div>' +
-        '</div>' +
-        '<label class="ptcr-img-opt' + (g.withImage ? ' is-on' : '') + '">' +
-          '<input type="checkbox" id="ptcr_gen_img"' + (g.withImage ? ' checked' : '') + '>' +
-          '<span class="ptcr-img-opt-txt"><b>同时 AI 生成单图参考图 <em class="ptcr-rec-tag">选填</em></b><span>仅在勾选时触发 AI 生图，基于所选原图生成 1 张单图参考</span></span>' +
-        '</label>' +
-      '</div>';
-    }
-
-    // Left Control Panel (Reference Info + Original Images + Single-Item Generator / Manual Entry)
-    var leftPanelHtml = '';
-    if (writable) {
-      var modeTabsHtml = '<div class="ptcr-mode-tabs">' +
-        '<button type="button" class="ptcr-mode-tab' + (cd.sideTab !== 'manual' ? ' on' : '') + '" data-act="pt-cr-side-tab" data-v="ai">' + ico('sparkles', 'sm') + ' AI 逐条生成</button>' +
-        '<button type="button" class="ptcr-mode-tab' + (cd.sideTab === 'manual' ? ' on' : '') + '" data-act="pt-cr-side-tab" data-v="manual">' + ico('plus', 'sm') + ' 手工录入</button>' +
-      '</div>';
-
-      if (cd.sideTab === 'manual') {
-        leftPanelHtml = refTextHtml + origPickerHtml + modeTabsHtml +
-          '<div class="ptcr-side-form">' +
-            '<div class="ptcr-side-hint">手工录入 1 条候选素材（自动关联上方已选原图）；确认「可用」后由人手动点击送入广告自动化流转。</div>' +
-            '<div class="f-row"><label>素材名称 *</label><input class="inp" id="ptcr_m_title" placeholder="例如：显瘦痛点单图"></div>' +
-            '<div class="ptcr-side-row2">' +
-              '<div class="f-row"><label>素材类型</label><select class="sel" id="ptcr_m_type">' +
+          '<div class="ptcr-step4-bd">' +
+            '<div class="form-grid-3">' +
+              '<div class="f-row"><label>创意名称 *</label><input class="inp" id="ptcr_m_title" placeholder="例如：4:5 单图实穿主打"></div>' +
+              '<div class="f-row"><label>广告形式</label><select class="sel" id="ptcr_m_type">' +
                 GEN_TYPE_KEYS.map(function (k) { return '<option value="' + k + '">' + CREATIVE_TYPE_LABELS[k] + '</option>'; }).join('') +
               '</select></div>' +
-              '<div class="f-row"><label>投放渠道</label><select class="sel" id="ptcr_m_ch">' +
+              '<div class="f-row"><label>渠道（默认 Facebook）</label><select class="sel" id="ptcr_m_ch">' +
                 CHANNEL_KEYS.map(function (k) { return '<option value="' + k + '"' + (k === activeCh ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + '</option>'; }).join('') +
               '</select></div>' +
             '</div>' +
-            '<div class="f-row"><label>切入角度</label><input class="inp" id="ptcr_m_angle" placeholder="痛点解决 / 场景穿搭 / 材质细节"></div>' +
-            '<div class="f-row"><label>开场钩子 (Hook)</label><input class="inp" id="ptcr_m_hook" placeholder="前 3 秒或首屏抓人卖点"></div>' +
-            '<div class="f-row"><label>候选文案 / 轮播或视频脚本</label><textarea class="inp" id="ptcr_m_copy" rows="4" placeholder="候选广告主文案或分镜/轮播脚本…"></textarea></div>' +
-            '<div class="ptcr-side-row2">' +
-              '<div class="f-row"><label>短标题</label><input class="inp" id="ptcr_m_headline" placeholder="短标题"></div>' +
+            '<div class="form-grid-3">' +
+              '<div class="f-row"><label>切入角度</label><input class="inp" id="ptcr_m_angle" placeholder="显瘦百搭 / 面料细节"></div>' +
+              '<div class="f-row"><label>短标题 (≤40字)</label><input class="inp" id="ptcr_m_headline" placeholder="短标题"></div>' +
               '<div class="f-row"><label>CTA 按钮</label><input class="inp" id="ptcr_m_cta" value="立即選購"></div>' +
             '</div>' +
-            '<div class="f-row"><label>视觉构图 / 拍摄设定</label><textarea class="inp" id="ptcr_m_vis" rows="2" placeholder="画幅比例、构图重点、视频时长或轮播顺序…"></textarea></div>' +
-            '<div class="f-row"><label>参考配图链接（选填）</label><input class="inp" id="ptcr_m_img" placeholder="留空可在保存后手动 AI 生图"></div>' +
-            '<div class="ptcr-side-actions">' +
-              '<button type="button" class="btn btn-ghost btn-sm" data-act="pt-cr-side-tab" data-v="ai">返回 AI 生成</button>' +
-              '<button type="button" class="btn btn-primary btn-sm" style="flex:1" data-act="pt-cr-create-manual">' + ico('save', 'sm') + ' 保存候选素材</button>' +
+            '<div class="f-row"><label>正文 / 视频脚本（Facebook 正文建议 ≤125 字）</label><textarea class="inp" id="ptcr_m_copy" rows="3" placeholder="输入广告正文或视频分镜脚本…"></textarea></div>' +
+            '<div class="form-grid-2">' +
+              '<div class="f-row"><label>视觉构图 / 拍摄设定</label><input class="inp" id="ptcr_m_vis" placeholder="画幅比例与构图重点…"></div>' +
+              '<div class="f-row"><label>广告图片 URL（选填）</label><input class="inp" id="ptcr_m_img" placeholder="留空可在保存后点击 AI 生图"></div>' +
             '</div>' +
-          '</div>';
+            '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-act="pt-cr-right-tab" data-v="ai">返回 AI 生成</button>' +
+              '<button type="button" class="btn btn-primary btn-sm" data-act="pt-cr-create-manual">' + ico('save', 'sm') + ' 保存创意</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      } else if (!briefConfirmed) {
+        step4Html = '<div class="ptcr-step4-card is-locked">' +
+          '<div class="ptcr-step4-hd">' +
+            '<div class="ptcr-step4-hl"><span class="ptcr-step-num is-locked">4</span><h3>生成最终广告创意（Meta / Facebook 格式）</h3><span class="tag tag-warn">待左侧确认卖点信息</span></div>' +
+            '<div class="ptcr-mode-tabs is-inline">' +
+              '<button type="button" class="ptcr-mode-tab on" data-act="pt-cr-right-tab" data-v="ai">' + ico('sparkles', 'sm') + ' AI 生成</button>' +
+              '<button type="button" class="ptcr-mode-tab" data-act="pt-cr-right-tab" data-v="manual">' + ico('plus', 'sm') + ' 手工录入</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="ptcr-step4-lock-bd">' +
+            '<div class="ptcr-lock-msg">' +
+              '<b>未确认卖点信息前，不能生成最终广告创意</b>' +
+              '<p>请先在左侧：① 勾选商品原图（也可不选）→ ② 点击「AI 提炼信息」→ ③ 编辑并点击「确认卖点信息」。确认后此处立即解锁单图、轮播图与视频生成。</p>' +
+            '</div>' +
+            '<button type="button" class="btn btn-primary btn-sm" disabled>' + ico('sparkles', 'sm') + ' 请先确认左侧卖点信息</button>' +
+          '</div>' +
+        '</div>';
       } else {
-        leftPanelHtml = refTextHtml + origPickerHtml + modeTabsHtml +
-          '<div class="ptcr-side-form">' +
-            '<div class="f-row"><label>① 投放渠道（默认 Facebook，决定比例与文案长度）</label><select class="sel" id="ptcr_gen_ch">' +
-              CHANNEL_KEYS.map(function (k) {
-                return '<option value="' + k + '"' + (activeCh === k ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + (k === 'meta_fb' ? '（默认）' : '') + '</option>';
+        // Step 4 UNLOCKED!
+        var slidesDraft = curType === 'carousel' ? syncCarouselDraftSlides(cd) : [];
+        var typeFieldsHtml = '';
+        if (curType === 'carousel') {
+          typeFieldsHtml = '<div class="ptcr-type-panel">' +
+            '<div class="ptcr-car-ctrl-row">' +
+              '<div class="f-row" style="width:120px"><label>轮播数量（默认 4 张）</label><input class="inp tnum" type="number" min="2" max="10" id="ptcr_gen_car_cnt" value="' + esc(g.carouselCount || 4) + '"></div>' +
+              '<div class="f-row" style="width:150px"><label>轮播画幅（FB 规范）</label><select class="sel" id="ptcr_gen_car_ratio">' +
+                '<option value="1:1"' + ((g.carouselRatio || '1:1') === '1:1' ? ' selected' : '') + '>1:1 方形（默认）</option>' +
+                '<option value="4:5"' + (g.carouselRatio === '4:5' ? ' selected' : '') + '>4:5 竖版</option>' +
+              '</select></div>' +
+              '<div class="f-row" style="flex:1;min-width:160px"><label>卖点逐张拆解</label>' +
+                '<button type="button" class="btn btn-subtle btn-sm" data-act="pt-cr-split-brief">从已确认卖点重新拆解到各张</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="ptcr-car-edit-hint">每张图对着下方的对应卖点生成（可直接修改每张图下方的卖点文字）：</div>' +
+            '<div class="ptcr-car-edit-grid">' +
+              slidesDraft.map(function (sl, sIdx) {
+                return '<div class="ptcr-car-edit-card">' +
+                  '<div class="ptcr-car-edit-img">' +
+                    (sl.imageUrl
+                      ? '<img src="' + esc(sl.imageUrl) + '" alt="第 ' + (sIdx + 1) + ' 张">'
+                      : '<div class="ptcr-car-noimg"><span>第 ' + (sIdx + 1) + ' 张</span><em>' + (curBasis === 'brief_only' ? '不取原图' : '未选原图') + '</em></div>') +
+                    '<span class="ptcr-car-idx tnum">第 ' + (sIdx + 1) + ' 张</span>' +
+                  '</div>' +
+                  (curBasis !== 'brief_only' && selImgs.length > 1
+                    ? '<select class="sel ptcr-car-img-sel" data-ptcr-slide-img="' + sIdx + '">' +
+                        selImgs.map(function (si) {
+                          return '<option value="' + esc(si.url) + '"' + (sl.imageUrl === si.url ? ' selected' : '') + '>' + esc(si.label + ' · ' + si.tag) + '</option>';
+                        }).join('') +
+                      '</select>'
+                    : '') +
+                  '<textarea class="inp ptcr-car-sp-ta" rows="2" data-ptcr-slide-sp="' + sIdx + '" placeholder="第 ' + (sIdx + 1) + ' 张图对应的卖点信息…">' + esc(sl.sellingPoint || '') + '</textarea>' +
+                '</div>';
               }).join('') +
-            '</select></div>' +
-            '<div class="f-row"><label>② 选择素材类型（单条独立生成）</label>' +
-              '<div class="ptcr-type-seg">' +
-                GEN_TYPE_KEYS.map(function (k) {
-                  return '<button type="button" class="ptcr-type-seg-btn' + (curType === k ? ' on' : '') + '" data-act="pt-cr-pick-type" data-v="' + k + '">' +
-                    esc(CREATIVE_TYPE_LABELS[k]) +
-                    (k === 'carousel' ? (' (' + (g.carouselCount || 4) + '张)') : (k === 'short_video' ? (' (' + (g.videoDuration || 15) + 's)') : '')) +
+            '</div>' +
+            '<div class="f-row"><label>补充要求（选填）</label><input class="inp" id="ptcr_gen_inst" value="' + esc(g.instruction || '') + '" placeholder="如：突出冬季限时特惠、台湾口吻简洁直给…"></div>' +
+            '<label class="ptcr-img-opt' + (g.withImage ? ' is-on' : '') + '">' +
+              '<input type="checkbox" id="ptcr_gen_img"' + (g.withImage ? ' checked' : '') + '>' +
+              '<span class="ptcr-img-opt-txt"><b>同时 AI 生成封面广告图（选填）</b><span>开启后同步生成 1 张轮播首图；关闭则保留各张原图与逐张卖点</span></span>' +
+            '</label>' +
+          '</div>';
+        } else if (curType === 'short_video') {
+          typeFieldsHtml = '<div class="ptcr-type-panel">' +
+            '<div class="form-grid-3">' +
+              '<div class="f-row"><label>视频时长（默认 15 秒）</label>' +
+                '<div style="display:flex;gap:4px;align-items:center">' +
+                  '<input class="inp tnum" type="number" min="5" max="90" id="ptcr_gen_vid_dur" value="' + esc(g.videoDuration || 15) + '" style="width:68px">' +
+                  '<div class="ptcr-dur-pills">' +
+                    VIDEO_DURATION_PRESETS.map(function (sec) {
+                      return '<button type="button" class="ptcr-dur-pill' + (Number(g.videoDuration) === sec ? ' is-on' : '') + '" data-act="pt-cr-vid-dur" data-v="' + sec + '">' + sec + 's</button>';
+                    }).join('') +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="f-row"><label>视频画幅（默认 9:16）</label><select class="sel" id="ptcr_gen_vid_ratio">' +
+                ['9:16', '4:5', '1:1', '16:9'].map(function (r) {
+                  return '<option value="' + r + '"' + ((g.videoRatio || '9:16') === r ? ' selected' : '') + '>' + r + (r === '9:16' ? ' 竖屏（默认）' : '') + '</option>';
+                }).join('') +
+              '</select></div>' +
+              '<div class="f-row"><label>节奏 / 字幕设定</label><select class="sel" id="ptcr_gen_vid_pacing">' +
+                VIDEO_PACING_OPTIONS.map(function (pOpt) {
+                  return '<option value="' + esc(pOpt) + '"' + ((g.videoPacing || '快节奏种草') === pOpt ? ' selected' : '') + '>' + esc(pOpt) + '</option>';
+                }).join('') +
+              '</select></div>' +
+            '</div>' +
+            '<div class="f-row">' +
+              '<label>前三秒要呈现的信息（选填，不填也可生成）</label>' +
+              '<input class="inp" id="ptcr_gen_vid_first3s" value="' + esc(g.videoFirst3s || '') + '" placeholder="选填：如「前 3 秒近景特写奶油黄麻花纹理＋大字『软糯不扎肤』」；留空则由 AI 自然编排">' +
+            '</div>' +
+            '<div class="form-grid-2">' +
+              '<div class="f-row"><label>字幕 / 旁白风格</label><select class="sel" id="ptcr_gen_vid_audio">' +
+                VIDEO_AUDIO_OPTIONS.map(function (aOpt) {
+                  return '<option value="' + esc(aOpt) + '"' + ((g.videoAudio || '繁中大字字幕 + 口播旁白') === aOpt ? ' selected' : '') + '>' + esc(aOpt) + '</option>';
+                }).join('') +
+              '</select></div>' +
+              '<div class="f-row"><label>镜头 / 场景补充（选填）</label><input class="inp" id="ptcr_gen_vid_scene" value="' + esc(g.videoSceneNote || '') + '" placeholder="如：通勤街拍转场、拉近拍面料"></div>' +
+            '</div>' +
+            '<div class="f-row"><label>视频脚本补充说明（选填）</label><textarea class="inp" id="ptcr_gen_inst" rows="2" placeholder="输入额外想突出的卖点、口吻或行动指引…">' + esc(g.instruction || '') + '</textarea></div>' +
+          '</div>';
+        } else {
+          // single image (单图)
+          typeFieldsHtml = '<div class="ptcr-type-panel">' +
+            '<div class="form-grid-2">' +
+              '<div class="f-row"><label>单图画幅（Facebook 标准，默认 4:5）</label><select class="sel" id="ptcr_gen_single_ratio">' +
+                '<option value="4:5"' + ((g.singleRatio || '4:5') === '4:5' ? ' selected' : '') + '>4:5 (1080×1350 · 默认推荐)</option>' +
+                '<option value="1:1"' + (g.singleRatio === '1:1' ? ' selected' : '') + '>1:1 (1080×1080 · 方形)</option>' +
+                '<option value="9:16"' + (g.singleRatio === '9:16' ? ' selected' : '') + '>9:16 (1080×1920 · 竖屏)</option>' +
+              '</select></div>' +
+              '<div class="f-row"><label>画面风格偏向（选填）</label><input class="inp" id="ptcr_gen_single_style" value="' + esc(g.singleStyle || '') + '" placeholder="如：干净棚拍 / 日常通勤街拍"></div>' +
+            '</div>' +
+            '<div class="f-row"><label>单图补充说明（选填）</label><textarea class="inp" id="ptcr_gen_inst" rows="2" placeholder="输入单图重点构图、促销价格或风格要求（正文控制在 125 字内、短标题 ≤ 40 字）…">' + esc(g.instruction || '') + '</textarea></div>' +
+            '<label class="ptcr-img-opt' + (g.withImage ? ' is-on' : '') + '">' +
+              '<input type="checkbox" id="ptcr_gen_img"' + (g.withImage ? ' checked' : '') + '>' +
+              '<span class="ptcr-img-opt-txt"><b>确认后同步 AI 生图（按单图标准直接出图）</b><span>按所选生成依据与 ' + esc(g.singleRatio || '4:5') + ' 标准生成广告图片；取消勾选则先生成文案与生图 Prompt</span></span>' +
+            '</label>' +
+          '</div>';
+        }
+
+        var genBtnLabel = curType === 'carousel'
+          ? ('AI 生成 ' + (g.carouselCount || 4) + ' 张轮播广告创意')
+          : (curType === 'short_video'
+            ? ('AI 生成 ' + (g.videoDuration || 15) + 's 视频广告创意')
+            : (g.withImage ? 'AI 生成单图广告创意并出图' : 'AI 生成单图广告创意'));
+
+        step4Html = '<div class="ptcr-step4-card">' +
+          '<div class="ptcr-step4-hd">' +
+            '<div class="ptcr-step4-hl">' +
+              '<span class="ptcr-step-num is-ok">4</span>' +
+              '<h3>生成最终广告创意（Facebook 格式）</h3>' +
+              '<select class="sel ptcr-ch-mini-sel" id="ptcr_gen_ch" title="投放渠道（默认 Facebook）">' +
+                CHANNEL_KEYS.map(function (k) {
+                  return '<option value="' + k + '"' + (activeCh === k ? ' selected' : '') + '>' + CHANNEL_LABELS[k] + (k === 'meta_fb' ? '（默认）' : '') + '</option>';
+                }).join('') +
+              '</select>' +
+            '</div>' +
+            '<div class="ptcr-mode-tabs is-inline">' +
+              '<button type="button" class="ptcr-mode-tab on" data-act="pt-cr-right-tab" data-v="ai">' + ico('sparkles', 'sm') + ' AI 生成</button>' +
+              '<button type="button" class="ptcr-mode-tab" data-act="pt-cr-right-tab" data-v="manual">' + ico('plus', 'sm') + ' 手工录入</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="ptcr-step4-bd">' +
+            '<div class="ptcr-basis-bar">' +
+              '<span class="ptcr-basis-lbl">生成依据：</span>' +
+              '<div class="ptcr-basis-seg">' +
+                GEN_BASIS_KEYS.map(function (bk) {
+                  var bm = GEN_BASIS_META[bk];
+                  var needImgsWarn = (bk !== 'brief_only' && selImgs.length === 0);
+                  return '<button type="button" class="ptcr-basis-btn' + (curBasis === bk ? ' on' : '') + (needImgsWarn ? ' is-need-img' : '') + '" data-act="pt-cr-pick-basis" data-v="' + bk + '" title="' + esc(bm.desc) + '">' +
+                    '<b>' + esc(bm.label) + '</b>' +
+                    '<span>' + (bk === 'brief_only' ? '无需选原图' : (selImgs.length ? ('已选 ' + selImgs.length + ' 张原图') : '需先在左侧选原图')) + '</span>' +
                   '</button>';
                 }).join('') +
               '</div>' +
             '</div>' +
-            typeSpecificFieldsHtml +
-            '<button type="button" class="btn btn-primary ptcr-gen-btn" data-act="pt-cr-ai-gen"' + (cd.generating ? ' disabled' : '') + '>' +
-              ico('sparkles', 'sm') + (cd.generating ? ' 正在生成 1 条候选素材…' : (' AI 生成 1 条「' + CREATIVE_TYPE_LABELS[curType] + '」候选素材')) +
-            '</button>' +
+            '<div class="ptcr-type-seg" style="margin:8px 0">' +
+              GEN_TYPE_KEYS.map(function (k) {
+                return '<button type="button" class="ptcr-type-seg-btn' + (curType === k ? ' on' : '') + '" data-act="pt-cr-pick-type" data-v="' + k + '">' +
+                  esc(CREATIVE_TYPE_LABELS[k]) +
+                  (k === 'image_ad' ? (' · ' + (g.singleRatio || '4:5')) : (k === 'carousel' ? (' · ' + (g.carouselCount || 4) + '张 ' + (g.carouselRatio || '1:1')) : (' · ' + (g.videoDuration || 15) + 's ' + (g.videoRatio || '9:16')))) +
+                '</button>';
+              }).join('') +
+            '</div>' +
+            typeFieldsHtml +
+            '<div class="ptcr-step4-submit-row">' +
+              '<span class="pg-m">依据：<b>' + esc(GEN_BASIS_META[curBasis].label) + '</b> · 需经二次确认后才调用 AI</span>' +
+              '<button type="button" class="btn btn-primary btn-sm" data-act="pt-cr-ai-gen"' + (cd.generating ? ' disabled' : '') + '>' +
+                ico('sparkles', 'sm') + (cd.generating ? ' 正在生成…' : (' ' + genBtnLabel)) +
+              '</button>' +
+            '</div>' +
+            specAccHtml +
           '</div>' +
-          specAccordionHtml;
+        '</div>';
       }
-    } else {
-      leftPanelHtml = refTextHtml +
-        '<div class="ptcr-side-hint">当前为只读模式，可预览候选素材效果、查看商品原图与渠道规范并复制文案。</div>' +
-        specAccordionHtml;
     }
 
-    // Right Stage Toolbar
+    // 右侧创意筛选栏
     var statusTabsHtml = '<div class="ptcr-status-tabs">' +
       '<button type="button" class="ptcr-st-tab' + (cd.statusFilter === 'all' ? ' on' : '') + '" data-act="pt-cr-filter" data-v="all">全部 <span class="cnt tnum">' + allCr.length + '</span></button>' +
       Object.keys(CREATIVE_STATUS_META).map(function (k) {
@@ -2535,7 +2815,7 @@
     var filterBarHtml = '<div class="ptcr-filter-bar">' +
       '<div class="ptcr-search-wrap">' +
         ico('search', 'sm') +
-        '<input class="ptcr-search-inp" id="ptcr_search_kw" value="' + esc(cd.kw || '') + '" placeholder="搜索编号、名称、钩子、文案或角度…">' +
+        '<input class="ptcr-search-inp" id="ptcr_search_kw" value="' + esc(cd.kw || '') + '" placeholder="搜索编号、名称、正文或轮播卖点…">' +
       '</div>' +
       '<select class="sel ptcr-type-sel" id="ptcr_type_filter" title="按素材类型筛选">' +
         '<option value="all"' + (cd.typeFilter === 'all' ? ' selected' : '') + '>全部类型</option>' +
@@ -2545,15 +2825,15 @@
       '</select>' +
       '<span class="ptcr-filter-count tnum" id="ptcr_filter_count">显示 ' + visibleCr.length + ' / ' + allCr.length + ' 条</span>' +
       (visibleCr.length > 0
-        ? '<button type="button" class="btn btn-ghost btn-xs ptcr-act-pv" data-act="pt-cr-preview-ad" data-id="' + esc(visibleCr[0].id) + '" title="按渠道版位模拟候选素材呈现效果">' + ico('eye', 'sm') + ' 版位效果预览</button>'
+        ? '<button type="button" class="btn btn-ghost btn-xs ptcr-act-pv" data-act="pt-cr-preview-ad" data-id="' + esc(visibleCr[0].id) + '" title="按 Facebook 移动端版位预览效果">' + ico('eye', 'sm') + ' 版位预览</button>'
         : '') +
       (readyCount > 0
-        ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-copy-approved" title="一键复制所有已确认可用候选素材文案">' + ico('copy', 'sm') + ' 复制可用文案 (' + readyCount + ')</button>'
+        ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-copy-approved" title="一键复制所有已确认可用文案">' + ico('copy', 'sm') + ' 复制可用文案 (' + readyCount + ')</button>'
         : '') +
     '</div>';
 
     var genBannerHtml = cd.generating
-      ? '<div class="ptcr-gen-banner">' + ico('sparkles', 'sm') + '<span>AI 正在依据所选原图与 ' + esc(activeSp.label) + ' 规范生成 1 条「' + esc(CREATIVE_TYPE_LABELS[curType]) + '」候选素材，请稍候…</span></div>'
+      ? '<div class="ptcr-gen-banner">' + ico('sparkles', 'sm') + '<span>AI 正在按 ' + esc(activeSp.label) + ' 格式（' + esc(GEN_BASIS_META[curBasis].label) + '）生成「' + esc(CREATIVE_TYPE_LABELS[curType]) + '」广告创意，请稍候…</span></div>'
       : '';
 
     var cardsHtml = renderCreativeCardsHtml(cd, writable, visibleCr, allCr);
@@ -2569,7 +2849,7 @@
             (p.grossMarginPct ? '<span class="ptcr-hd-margin tnum">毛利 ' + p.grossMarginPct + '%</span>' : '') +
           '</div>' +
           '<div class="ptcr-hd-line2">' +
-            '<span>商品候选素材库（先选原图逐条生成并修正；标为「可用」后由人手动送入广告自动化流转）</span>' +
+            '<span>流程：① 选原图（可选）→ ② AI 提炼卖点 → ③ 编辑并确认卖点 → ④ 右侧生成 Facebook 广告创意</span>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -2582,13 +2862,14 @@
       '</div>' +
     '</div>' +
     '<div class="ptcr-workspace">' +
-      '<aside class="ptcr-side">' + leftPanelHtml + '</aside>' +
+      '<aside class="ptcr-side ptcr-side-brief">' + leftPanelHtml + '</aside>' +
       '<section class="ptcr-main">' +
-        '<div class="ptcr-toolbar">' +
-          statusTabsHtml +
-          filterBarHtml +
-        '</div>' +
         '<div class="ptcr-stage">' +
+          step4Html +
+          '<div class="ptcr-toolbar is-inline">' +
+            statusTabsHtml +
+            filterBarHtml +
+          '</div>' +
           genBannerHtml +
           '<div id="ptcr_feed_zone">' + cardsHtml + '</div>' +
         '</div>' +
@@ -2596,7 +2877,7 @@
     '</div>' +
     '<div class="drawer-ft ptcr-ft">' +
       '<div class="ptcr-ft-stats tnum">' +
-        '<span>共 <b>' + allCr.length + '</b> 条候选</span>' +
+        '<span>共 <b>' + allCr.length + '</b> 条创意</span>' +
         '<span class="ptcr-meta-dot">·</span>' +
         '<span>待确认 <b>' + countByStatus.draft + '</b></span>' +
         '<span class="ptcr-meta-dot">·</span>' +
@@ -2609,7 +2890,7 @@
       '</div>' +
       '<div style="display:flex;gap:8px;align-items:center">' +
         (writable && allCr.length > 0 && window.GG_AD_AUTOMATION
-          ? '<button type="button" class="btn ' + (readyCount > 0 ? 'btn-primary' : 'btn-subtle') + ' btn-sm" data-act="pt-prod-send-adflow" data-pid="' + cd.productId + '"' + (readyCount === 0 ? ' disabled title="请先将候选素材标记为「可用」，再手动送入广告流转"' : '') + '>' +
+          ? '<button type="button" class="btn ' + (readyCount > 0 ? 'btn-primary' : 'btn-subtle') + ' btn-sm" data-act="pt-prod-send-adflow" data-pid="' + cd.productId + '"' + (readyCount === 0 ? ' disabled title="请先将创意标为「可用」，再手动送入广告流转"' : '') + '>' +
               (readyCount > 0 ? ('送入广告流转（全部可用 ' + readyCount + ' 条）→') : '请先确认可用素材') +
             '</button>'
           : '') +
@@ -2663,10 +2944,16 @@
     var cd = state.creativeDrawer;
     if (!cd || cd.generating) return;
     syncCreativeGenOptsFromDom();
-    var origImgs = getDrawerOriginalImages(cd);
+
+    if (!isBriefConfirmed(cd)) {
+      ctx.toast('请先在左侧点击「AI 提炼信息」，编辑并点击「确认卖点信息」后再生成广告创意', 'warn');
+      return;
+    }
+
     var selImgs = getDrawerSelectedSourceImages(cd);
-    if (origImgs.length > 0 && !selImgs.length) {
-      ctx.toast('请先在生成区上方勾选至少 1 张商品原始图片', 'warn');
+    var basisKey = GEN_BASIS_KEYS.indexOf(cd.genOpts.generationBasis) > -1 ? cd.genOpts.generationBasis : (selImgs.length ? 'images_and_brief' : 'brief_only');
+    if ((basisKey === 'images_only' || basisKey === 'images_and_brief') && !selImgs.length) {
+      ctx.toast('当前选择了需要源头原图的生成依据，请先在左侧勾选原图，或改选「只取已确认卖点（不取原图）」', 'warn');
       return;
     }
 
@@ -2675,53 +2962,56 @@
     var curType = GEN_TYPE_KEYS.indexOf(cd.genOpts.creativeType) > -1 ? cd.genOpts.creativeType : 'image_ad';
     var fmtOpts = buildFormatOptionsFromGenOpts(cd.genOpts);
     var instTxt = String(cd.genOpts.instruction || '').trim();
-    var withImg = !!cd.genOpts.withImage;
+    var withImg = curType !== 'short_video' && !!cd.genOpts.withImage;
     var fmtDesc = curType === 'carousel'
       ? ('轮播图 · ' + fmtOpts.carouselCount + ' 张 · ' + fmtOpts.aspectRatio)
       : (curType === 'short_video'
-        ? ('视频 · ' + fmtOpts.durationSec + ' 秒 · ' + fmtOpts.aspectRatio + ' · ' + fmtOpts.pacing + ' · ' + fmtOpts.audioStyle)
+        ? ('视频 · ' + fmtOpts.durationSec + ' 秒 · ' + fmtOpts.aspectRatio + (fmtOpts.first3sHook ? (' · 前3秒：' + fmtOpts.first3sHook.slice(0, 24)) : ''))
         : ('单图标准 · ' + fmtOpts.aspectRatio + (fmtOpts.styleNote ? (' · ' + fmtOpts.styleNote) : '')));
 
     var html = '<div class="modal-hd">' +
       '<div style="display:flex;align-items:center;gap:7px">' +
         '<span class="ptcr-cfm-ico">' + ico('sparkles', 'sm') + '</span>' +
-        '<h3>确认生成 1 条候选素材</h3>' +
+        '<h3>确认生成 1 条 ' + esc(CHANNEL_LABELS[activeCh] || activeCh) + ' 广告创意</h3>' +
       '</div>' +
       '<button type="button" class="btn btn-subtle btn-icon sm" data-act="close-top-modal">' + ico('x', 'sm') + '</button>' +
     '</div>' +
     '<div class="modal-bd"><div class="ptcr-cfm-body">' +
       '<div class="ptcr-cfm-prod">' +
-        '<img src="' + esc((selImgs[0] && selImgs[0].url) || p.productImageUrl || '../image/placeholder.png') + '" alt="">' +
+        '<img src="' + esc((basisKey !== 'brief_only' && selImgs[0] && selImgs[0].url) || p.productImageUrl || '../image/placeholder.png') + '" alt="">' +
         '<div class="ptcr-cfm-prod-info">' +
           '<div class="ptcr-cfm-prod-t">' + esc(p.title || ('商品 #' + cd.productId)) + '</div>' +
           '<div class="ptcr-cfm-prod-s tnum">#' + cd.productId + (p.sellPrice ? (' · 售价 NT$' + fmtInt(p.sellPrice)) : '') + '</div>' +
         '</div>' +
       '</div>' +
       '<div class="ptcr-cfm-grid">' +
-        '<div class="ptcr-cfm-row"><span>投放渠道</span><div class="ptcr-cfm-val"><span class="tag ' + (activeCh === 'meta_fb' ? 'tag-blue' : 'tag-gray') + '">' + esc(CHANNEL_LABELS[activeCh] || activeCh) + '</span></div></div>' +
-        '<div class="ptcr-cfm-row"><span>素材类型与设定</span><div class="ptcr-cfm-val tnum"><b>1 条独立候选</b> · ' + esc(fmtDesc) + '</div></div>' +
-        '<div class="ptcr-cfm-row"><span>依据原图（' + selImgs.length + ' 张）</span><div class="ptcr-cfm-val">' +
-          (selImgs.length
-            ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<div class="ptcr-cfm-row"><span>生成依据</span><div class="ptcr-cfm-val"><span class="tag tag-blue">' + esc(GEN_BASIS_META[basisKey].label) + '</span></div></div>' +
+        '<div class="ptcr-cfm-row"><span>格式与设定</span><div class="ptcr-cfm-val tnum"><b>' + esc(CHANNEL_LABELS[activeCh] || activeCh) + '</b> · ' + esc(fmtDesc) + '</div></div>' +
+        '<div class="ptcr-cfm-row"><span>源头原图</span><div class="ptcr-cfm-val">' +
+          (basisKey === 'brief_only'
+            ? '<span class="pg-m">本次不取原图，纯凭已确认卖点信息生成</span>'
+            : '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
                 selImgs.map(function (si) {
                   return '<span class="ptcr-src-img-chip" style="cursor:default"><img src="' + esc(si.url) + '" alt=""><span>' + esc(si.label) + '</span></span>';
                 }).join('') +
-              '</div>'
-            : '<span class="pg-m">未选择原图</span>') +
+              '</div>') +
         '</div></div>' +
-        '<div class="ptcr-cfm-row"><span>补充说明</span><div class="ptcr-cfm-val">' + (instTxt ? esc(instTxt) : '<span class="pg-m">未填写，将按所选原图与商品卖点生成</span>') + '</div></div>' +
+        (basisKey !== 'images_only'
+          ? '<div class="ptcr-cfm-row"><span>已确认卖点</span><div class="ptcr-cfm-val" style="max-height:74px;overflow:auto;white-space:pre-wrap;font-size:11.5px">' + esc(String(cd.briefDraftText || '').slice(0, 220)) + (String(cd.briefDraftText || '').length > 220 ? '…' : '') + '</div></div>'
+          : '') +
+        (instTxt ? '<div class="ptcr-cfm-row"><span>补充说明</span><div class="ptcr-cfm-val">' + esc(instTxt) + '</div></div>' : '') +
       '</div>' +
       (curType !== 'short_video'
         ? '<label class="ptcr-img-opt' + (withImg ? ' is-on' : '') + '">' +
             '<input type="checkbox" id="ptcr_cfm_img"' + (withImg ? ' checked' : '') + '>' +
-            '<span class="ptcr-img-opt-txt"><b>同时 AI 生成参考配图（选填）</b><span>开启后同步生成 1 张参考图；关闭则仅生成文案/脚本并关联所选原图</span></span>' +
+            '<span class="ptcr-img-opt-txt"><b>同步 AI 出图（按 ' + esc(fmtOpts.aspectRatio || '4:5') + ' 标准）</b><span>开启后直接生成广告图片；关闭则先生成文案与生图 Prompt</span></span>' +
           '</label>'
         : '') +
-      '<div class="ptcr-cfm-tip">生成后素材状态默认为「待确认」，需由人审阅、修正并标为「可用」后，再由人手动点击送入广告自动化流转。</div>' +
+      '<div class="ptcr-cfm-tip">生成后创意状态为「待确认」，需由人审阅标为「可用」后，再由人手动点击送入广告自动化流转。</div>' +
     '</div></div>' +
     '<div class="modal-ft">' +
       '<button type="button" class="btn btn-ghost btn-sm" data-act="close-top-modal">返回修改</button>' +
-      '<button type="button" class="btn btn-primary btn-sm" data-act="pt-cr-confirm-gen">' + ico('sparkles', 'sm') + ' 确认生成 1 条</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-act="pt-cr-confirm-gen">' + ico('sparkles', 'sm') + ' 确认生成</button>' +
     '</div>';
 
     if (ctx.openTopModal) ctx.openTopModal(html);
@@ -2731,22 +3021,30 @@
   /* ---------- 可投放文案构建 & 配图下载 ---------- */
   function buildAdReadyCopy(hit, mode) {
     if (!hit) return '';
-    var hook = String(hit.hook || '').trim();
+    var isImageLike = hit.creativeType === 'image_ad' || hit.creativeType === 'carousel';
     var copy = String(hit.primaryCopy || '').trim();
-    var body = (hook && copy && copy.indexOf(hook) < 0) ? (hook + '\n\n' + copy) : (copy || hook);
+    var first3s = (!isImageLike) ? String((hit.formatOptions && hit.formatOptions.first3sHook) || hit.hook || '').trim() : '';
+    var body = isImageLike
+      ? copy
+      : ((first3s && copy && copy.indexOf(first3s) < 0) ? ('【前 3 秒】' + first3s + '\n\n' + copy) : (copy || first3s));
     if (mode === 'body') return body;
     if (mode === 'headline') return String(hit.headline || '').trim();
     if (mode === 'ad') {
-      return [
-        body,
-        hit.headline ? ('短标题：' + hit.headline) : '',
-        hit.cta ? ('行动按钮 (CTA)：' + hit.cta) : ''
-      ].filter(Boolean).join('\n\n');
+      var parts = [body];
+      if (hit.creativeType === 'carousel') {
+        var sls = getCreativeCarouselSlides(hit);
+        if (sls.length) {
+          parts.push(sls.map(function (s, i) { return '第 ' + (i + 1) + ' 张：' + (s.sellingPoint || s.copy || ''); }).join('\n'));
+        }
+      }
+      if (hit.headline) parts.push('短标题：' + hit.headline);
+      if (hit.cta) parts.push('行动按钮 (CTA)：' + hit.cta);
+      return parts.filter(Boolean).join('\n\n');
     }
     return [
       hit.title ? ('【创意名称】' + hit.title) : '',
-      hook ? ('【开场钩子】' + hook) : '',
-      copy ? ('【候选文案正文】\n' + copy) : '',
+      first3s ? ('【前三秒设定】' + first3s) : '',
+      copy ? ('【广告正文】\n' + copy) : '',
       hit.headline ? ('【短标题】' + hit.headline) : '',
       hit.cta ? ('【CTA】' + hit.cta) : '',
       hit.visualDirection ? ('【视觉构图】' + hit.visualDirection) : ''
@@ -2794,7 +3092,7 @@
   }
 
   function renderAdPreviewMockupHtml(c, p, chKey, expandedCopy, safeZone) {
-    var imgUrl = c.imageUrl || (p && p.productImageUrl) || '../image/placeholder.png';
+    var imgUrl = c.imageUrl || (c.sourceImages && c.sourceImages[0] && c.sourceImages[0].url) || (p && p.productImageUrl) || '../image/placeholder.png';
     var isFallbackImg = !c.imageUrl;
     var adBody = buildAdReadyCopy(c, 'body') || '点击立即探索人气新品！';
     var headline = c.headline || (p && p.title) || c.title || '限时人气推荐';
@@ -2804,7 +3102,10 @@
     var foldLimit = (sp.copyRules && sp.copyRules.primaryMaxChars) || 125;
     var isLong = adBody.length > foldLimit;
     var shownCopy = (isLong && !expandedCopy) ? (adBody.slice(0, foldLimit) + '…') : adBody;
-    var imgFallbackBadge = isFallbackImg ? '<span class="ptpv-img-tag">暂用商品主图预览</span>' : '';
+    var imgFallbackBadge = isFallbackImg ? '<span class="ptpv-img-tag">暂用商品图预览</span>' : '';
+    var fo = (c.formatOptions && typeof c.formatOptions === 'object') ? c.formatOptions : {};
+    var isCarousel = c.creativeType === 'carousel';
+    var isVideo = c.creativeType === 'short_video';
 
     var safeZoneOverlay = '';
     if (safeZone) {
@@ -2918,19 +3219,57 @@
       '</div>';
     }
 
-    // Default: Facebook Feed (meta_fb)
-    return '<div class="ptpv-phone">' +
-      '<div class="ptpv-notch"><span>9:41</span><span>5G · 100%</span></div>' +
-      '<div class="ptpv-fb-hd">' +
-        '<div class="ptpv-fb-av">逛</div>' +
-        '<div class="ptpv-fb-meta"><b>逛逛运动 · 官方优选</b><span>赞助 · Sponsored · 公开</span></div>' +
-        '<span class="ptpv-dots">•••</span>' +
+    // Default: Facebook Mobile Feed (meta_fb) — 完整支持单图 / 轮播图 / 视频清晰展示
+    var fbMediaHtml = '';
+    if (isCarousel) {
+      var pvSlides = getCreativeCarouselSlides(c);
+      var carRatioCls = fo.aspectRatio === '4:5' ? 'is-4x5' : 'is-1x1';
+      fbMediaHtml = '<div class="ptpv-fb-car-wrap">' +
+        '<div class="ptpv-fb-car-track">' +
+          pvSlides.map(function (sl, sIdx) {
+            var slUrl = sl.imageUrl || imgUrl;
+            var slHeadline = sl.headline || (headline + ' · #' + (sIdx + 1));
+            var slDesc = sl.sellingPoint || sl.copy || '';
+            return '<div class="ptpv-fb-car-card">' +
+              '<div class="ptpv-media-wrap ' + carRatioCls + '">' +
+                '<img src="' + esc(slUrl) + '" alt="第 ' + (sIdx + 1) + ' 张" data-act="zoom-look" data-url="' + esc(slUrl) + '" data-key="' + esc(c.code + ' #' + (sIdx + 1)) + '" data-title="轮播第 ' + (sIdx + 1) + ' 张预览">' +
+                '<span class="ptpv-car-badge tnum">' + (sIdx + 1) + '/' + pvSlides.length + '</span>' +
+              '</div>' +
+              '<div class="ptpv-fb-car-bd">' +
+                '<div class="ptpv-fb-car-hl">' + esc(slHeadline) + '</div>' +
+                '<div class="ptpv-fb-car-sp">' + esc(slDesc) + '</div>' +
+                '<div class="ptpv-fb-car-ft">' +
+                  '<span class="ptpv-fb-domain">GUANGGUANG.TW</span>' +
+                  '<span class="ptpv-fb-cta is-sm">' + esc(cta) + '</span>' +
+                '</div>' +
+              '</div>' +
+            '</div>';
+          }).join('') +
+        '</div>' +
+        '<div class="ptpv-fb-car-tip tnum">← 左右滑动查看全部 ' + pvSlides.length + ' 张轮播卡片（卖点位于对应图下方）→</div>' +
+      '</div>';
+    } else if (isVideo) {
+      var vidRatioCls = fo.aspectRatio === '1:1' ? 'is-1x1' : (fo.aspectRatio === '16:9' ? 'is-16x10' : 'is-4x5');
+      var vFirst3s = String(fo.first3sHook || c.hook || '').trim();
+      fbMediaHtml = '<div class="ptpv-media-wrap ' + vidRatioCls + ' is-video">' +
+        '<img src="' + esc(imgUrl) + '" alt="Facebook 视频广告预览" data-act="zoom-look" data-url="' + esc(imgUrl) + '" data-key="' + esc(c.code) + '" data-title="视频封面参考图">' +
+        '<div class="ptpv-vid-scrim"></div>' +
+        '<span class="ptpv-vid-play" aria-hidden="true">▶</span>' +
+        '<span class="ptpv-vid-badge tnum">视频 · ' + (Number(fo.durationSec) || 15) + 's · ' + esc(fo.aspectRatio || '9:16') + '</span>' +
+        (vFirst3s ? '<div class="ptpv-vid-first3s"><b>前 3 秒：</b>' + esc(vFirst3s) + '</div>' : '') +
+        safeZoneOverlay +
       '</div>' +
-      '<div class="ptpv-fb-copy">' +
-        esc(shownCopy).replace(/\n/g, '<br>') +
-        (isLong ? ' <button type="button" class="ptpv-more-btn" data-act="pt-pv-toggle-copy">' + (expandedCopy ? '收起' : '查看更多') + '</button>' : '') +
-      '</div>' +
-      '<div class="ptpv-media-wrap is-1x1">' +
+      '<div class="ptpv-fb-bar">' +
+        '<div class="ptpv-fb-bar-l">' +
+          '<div class="ptpv-fb-domain">GUANGGUANG.TW</div>' +
+          '<div class="ptpv-fb-headline">' + esc(headline) + '</div>' +
+          (p && p.sellPrice ? '<div class="ptpv-fb-sub tnum">热卖现货 · NT$' + fmtInt(p.sellPrice) + '</div>' : '') +
+        '</div>' +
+        '<span class="ptpv-fb-cta">' + esc(cta) + '</span>' +
+      '</div>';
+    } else {
+      var fbRatioCls = fo.aspectRatio === '1:1' ? 'is-1x1' : (fo.aspectRatio === '9:16' ? 'is-9x16-fit' : 'is-4x5');
+      fbMediaHtml = '<div class="ptpv-media-wrap ' + fbRatioCls + '">' +
         '<img src="' + esc(imgUrl) + '" alt="Facebook 广告预览" data-act="zoom-look" data-url="' + esc(imgUrl) + '" data-key="' + esc(c.code) + '" data-title="广告配图原图预览">' +
         imgFallbackBadge +
         safeZoneOverlay +
@@ -2942,7 +3281,21 @@
           (p && p.sellPrice ? '<div class="ptpv-fb-sub tnum">热卖现货 · NT$' + fmtInt(p.sellPrice) + '</div>' : '') +
         '</div>' +
         '<span class="ptpv-fb-cta">' + esc(cta) + '</span>' +
+      '</div>';
+    }
+
+    return '<div class="ptpv-phone">' +
+      '<div class="ptpv-notch"><span>9:41</span><span>5G · 100%</span></div>' +
+      '<div class="ptpv-fb-hd">' +
+        '<div class="ptpv-fb-av">逛</div>' +
+        '<div class="ptpv-fb-meta"><b>逛逛运动 · 官方优选</b><span>赞助 · Sponsored · 公开</span></div>' +
+        '<span class="ptpv-dots">•••</span>' +
       '</div>' +
+      '<div class="ptpv-fb-copy">' +
+        esc(shownCopy).replace(/\n/g, '<br>') +
+        (isLong ? ' <button type="button" class="ptpv-more-btn" data-act="pt-pv-toggle-copy">' + (expandedCopy ? '收起' : '查看更多') + '</button>' : '') +
+      '</div>' +
+      fbMediaHtml +
       '<div class="ptpv-fb-social"><span>👍 赞</span><span>💬 评论</span><span>↗ 分享</span></div>' +
     '</div>';
   }
@@ -2978,7 +3331,7 @@
     var bodyLen = adBody.length;
     var headLen = String(c.headline || '').trim().length;
     var imgBusy = cd.imgBusyId === c.id;
-    var previewImgUrl = c.imageUrl || (p && p.productImageUrl) || '';
+    var previewImgUrl = c.imageUrl || (c.sourceImages && c.sourceImages[0] && c.sourceImages[0].url) || (p && p.productImageUrl) || '';
 
     var quickBtn = '';
     if (writable) {
@@ -2993,7 +3346,8 @@
     var html = '<div class="modal-hd ptpv-hd">' +
       '<div class="ptpv-hd-l">' +
         '<span class="ptcr-code tnum">' + esc(c.code) + '</span>' +
-        '<h3>候选素材版位预览 · ' + esc(c.title) + '</h3>' +
+        '<h3>广告版位预览 · ' + esc(c.title) + '</h3>' +
+        '<span class="ptcr-meta-chip">' + esc(formatCreativeSpecTag(c)) + '</span>' +
       '</div>' +
       '<div class="ptpv-hd-r">' +
         '<div class="ptpv-pager tnum">' +
@@ -3016,7 +3370,7 @@
       '<div class="ptpv-ctrl-r">' +
         '<label class="ptpv-sz-chk"><input type="checkbox" id="ptpv_safezone"' + (pv.safeZone ? ' checked' : '') + '><span>安全区参考线</span></label>' +
         (previewImgUrl
-          ? '<button type="button" class="btn btn-ghost btn-xs" data-act="zoom-look" data-url="' + esc(previewImgUrl) + '" data-key="' + esc(c.code) + '" data-title="候选配图原图预览">' + ico('eye', 'sm') + ' 查看原图</button>'
+          ? '<button type="button" class="btn btn-ghost btn-xs" data-act="zoom-look" data-url="' + esc(previewImgUrl) + '" data-key="' + esc(c.code) + '" data-title="广告配图原图预览">' + ico('eye', 'sm') + ' 查看原图</button>'
           : '') +
       '</div>' +
     '</div>' +
@@ -3031,8 +3385,8 @@
           '<div class="ptpv-checks">' +
             '<div class="ptpv-chk-item ' + (bodyLen <= primaryMax ? 'is-ok' : 'is-warn') + '">' +
               '<b>' + (bodyLen <= primaryMax ? '✓' : '!') + '</b>' +
-              '<div><span>候选正文 <strong class="tnum">' + bodyLen + ' / ' + primaryMax + ' 字</strong></span><em>' +
-                (bodyLen <= primaryMax ? '首屏完整展示，不易触发折叠' : '超过首屏折叠线，建议确保前 ' + primaryMax + ' 字包含核心钩子与价格') +
+              '<div><span>广告正文 <strong class="tnum">' + bodyLen + ' / ' + primaryMax + ' 字</strong></span><em>' +
+                (bodyLen <= primaryMax ? '首屏完整展示，不易触发折叠' : '超过首屏折叠线，建议确保前 ' + primaryMax + ' 字包含核心卖点与价格') +
               '</em></div>' +
             '</div>' +
             '<div class="ptpv-chk-item ' + (headLen > 0 && headLen <= headlineMax ? 'is-ok' : 'is-warn') + '">' +
@@ -3043,27 +3397,27 @@
             '</div>' +
             '<div class="ptpv-chk-item ' + (c.imageUrl ? 'is-ok' : 'is-warn') + '">' +
               '<b>' + (c.imageUrl ? '✓' : '!') + '</b>' +
-              '<div><span>参考配图 <strong>' + (c.imageUrl ? '已生成参考配图' : '暂借用商品主图') + '</strong></span><em>' +
-                (c.imageUrl ? ('推荐画幅：' + esc((sp.aspectRatios || []).slice(0, 2).join(' / '))) : '可选操作：可按渠道画幅生成 AI 参考配图') +
+              '<div><span>广告图片 <strong>' + (c.imageUrl ? '已生成 AI 广告图' : '暂借用商品图预览') + '</strong></span><em>' +
+                (c.imageUrl ? ('当前画幅：' + esc((c.formatOptions && c.formatOptions.aspectRatio) || '4:5')) : '可选操作：可按 Facebook 规范点击 AI 生图') +
               '</em></div>' +
             '</div>' +
           '</div>' +
         '</div>' +
         '<div class="ptpv-sec">' +
-          '<div class="ptpv-sec-hd">复制与导出候选素材</div>' +
+          '<div class="ptpv-sec-hd">复制与导出广告素材</div>' +
           '<div class="ptpv-copy-grid">' +
-            '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-pv-copy-part" data-id="' + esc(c.id) + '" data-v="body">' + ico('copy', 'sm') + ' 复制候选正文</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-pv-copy-part" data-id="' + esc(c.id) + '" data-v="body">' + ico('copy', 'sm') + ' 复制广告正文</button>' +
             '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-pv-copy-part" data-id="' + esc(c.id) + '" data-v="headline">' + ico('copy', 'sm') + ' 复制短标题</button>' +
             '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-pv-copy-part" data-id="' + esc(c.id) + '" data-v="ad">' + ico('copy', 'sm') + ' 复制完整文案</button>' +
             (c.imageUrl
-              ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-download-img" data-id="' + esc(c.id) + '">' + ico('download', 'sm') + ' 下载参考配图</button>'
-              : (writable
-                  ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中…' : ' AI 生成参考图') + '</button>'
+              ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-download-img" data-id="' + esc(c.id) + '">' + ico('download', 'sm') + ' 下载广告图</button>'
+              : (writable && c.creativeType !== 'short_video'
+                  ? '<button type="button" class="btn btn-ghost btn-xs" data-act="pt-cr-gen-img" data-id="' + esc(c.id) + '"' + (imgBusy ? ' disabled' : '') + '>' + ico('sparkles', 'sm') + (imgBusy ? ' 生图中…' : ' AI 生图') + '</button>'
                   : '')) +
           '</div>' +
         '</div>' +
         '<div class="ptpv-sec">' +
-          '<div class="ptpv-sec-hd">候选素材状态</div>' +
+          '<div class="ptpv-sec-hd">广告素材状态</div>' +
           '<div class="ptpv-status-row">' +
             quickBtn +
             (writable
@@ -3083,14 +3437,165 @@
     else ctx.openModal(html, { wide: true });
   }
 
+  /* ---------- 步骤 2 & 3：AI 提炼卖点信息 & 人工编辑确认（绝不自动触发） ---------- */
+  function executeAiExtractBrief() {
+    var cd = state.creativeDrawer;
+    if (!cd || cd.briefExtracting) return;
+    syncCreativeGenOptsFromDom();
+    var selImgs = getDrawerSelectedSourceImages(cd);
+    var hint = String(cd.briefHint || '').trim();
+
+    if (!ctx.hasApi()) {
+      var p = cd.product || { id: cd.productId, title: '测试商品 #' + cd.productId, sellPrice: 680 };
+      var lines = [
+        '【历史与基础信息】',
+        (p.title || ('商品 #' + cd.productId)) + '；售价 NT$' + fmtInt(p.sellPrice || 680) + (p.catText ? ('；类目：' + p.catText) : ''),
+        '',
+        '【设计亮点】',
+        '剪裁贴合日常穿搭与通勤需求，上身比例自然修身，易与衣橱基础款叠穿。',
+        '',
+        '【核心卖点】',
+        '- 实穿百搭不挑人，单穿内搭皆可轻松驾驭',
+        '- 细节走线与版型经得起近景检视，上身质感在线',
+        '- 限时特惠价 NT$' + fmtInt(p.sellPrice || 680) + '，现货快速出货',
+        (hint ? ('- 重点方向：' + hint) : '- 满足日常通勤、约会与休闲多场景穿搭需求'),
+        '',
+        '【材料与质感】',
+        '选用亲肤舒适面料，兼顾手感与日常耐穿度，适合台湾日常气候实穿。'
+      ].join('\n');
+      cd.sellingBrief = {
+        exists: true,
+        productId: cd.productId,
+        status: 'draft',
+        content: lines,
+        sourceImages: selImgs,
+        aiMode: 'rule',
+        confirmedBy: '',
+        confirmedAt: '',
+        updatedAt: nowStr()
+      };
+      cd.briefDraftText = lines;
+      cd.briefDirty = false;
+      syncCarouselDraftSlides(cd, { forceRefillPoints: true });
+      renderCreativeDrawer({ skipSync: true });
+      ctx.toast('已提炼商品卖点信息草稿，请编辑后点击「确认卖点信息」');
+      return;
+    }
+
+    cd.briefExtracting = true;
+    renderCreativeDrawer({ skipSync: true });
+    ctx.api.aiExtractProductSellingBrief(cd.productId, {
+      sourceImages: selImgs,
+      hint: hint
+    }).then(function (res) {
+      if (!state.creativeDrawer || state.creativeDrawer.productId !== cd.productId) return;
+      var cur = state.creativeDrawer;
+      cur.briefExtracting = false;
+      if (res.sellingBrief) {
+        cur.sellingBrief = res.sellingBrief;
+        cur.briefDraftText = res.sellingBrief.content || '';
+        cur.briefDirty = false;
+      }
+      syncCarouselDraftSlides(cur, { forceRefillPoints: true });
+      renderCreativeDrawer({ skipSync: true });
+      ctx.toast((res.mode === 'live' ? 'AI 已提炼卖点信息草稿' : '已提炼商品卖点草稿') + (res.notice ? (' · ' + res.notice) : '，请审核编辑后点击「确认卖点信息」'));
+    }).catch(function (err) {
+      if (state.creativeDrawer) {
+        state.creativeDrawer.briefExtracting = false;
+        renderCreativeDrawer({ skipSync: true });
+      }
+      ctx.toast('AI 提炼卖点信息失败：' + ((err && err.message) || '未知错误'));
+    });
+  }
+
+  function saveSellingBrief(wantConfirm) {
+    var cd = state.creativeDrawer;
+    if (!cd || cd.briefSaving) return;
+    syncCreativeGenOptsFromDom();
+    var content = String(cd.briefDraftText || '').trim();
+    if (wantConfirm && content.length < 6) {
+      ctx.toast('请先点击「AI 提炼信息」或填写至少 6 个字的卖点信息，再点击确认', 'warn');
+      return;
+    }
+    var selImgs = getDrawerSelectedSourceImages(cd);
+
+    if (!ctx.hasApi()) {
+      var ts = nowStr();
+      cd.sellingBrief = Object.assign({}, cd.sellingBrief || { productId: cd.productId }, {
+        exists: true,
+        status: wantConfirm ? 'confirmed' : 'draft',
+        content: content,
+        sourceImages: selImgs,
+        confirmedBy: wantConfirm ? '素材人员' : '',
+        confirmedAt: wantConfirm ? ts : '',
+        updatedAt: ts
+      });
+      cd.briefDraftText = content;
+      cd.briefDirty = false;
+      if (selImgs.length && cd.genOpts.generationBasis === 'brief_only') {
+        cd.genOpts.generationBasis = 'images_and_brief';
+      } else if (!selImgs.length) {
+        cd.genOpts.generationBasis = 'brief_only';
+      }
+      syncCarouselDraftSlides(cd, { forceRefillPoints: !!wantConfirm });
+      renderCreativeDrawer({ skipSync: true });
+      ctx.toast(wantConfirm ? '卖点信息已确认，右侧已解锁生成 Facebook 广告创意' : '已保存卖点草稿');
+      return;
+    }
+
+    cd.briefSaving = true;
+    renderCreativeDrawer({ skipSync: true });
+    ctx.api.saveProductSellingBrief(cd.productId, {
+      content: content,
+      confirm: !!wantConfirm,
+      sourceImages: selImgs
+    }).then(function (res) {
+      if (!state.creativeDrawer || state.creativeDrawer.productId !== cd.productId) return;
+      var cur = state.creativeDrawer;
+      cur.briefSaving = false;
+      if (res.sellingBrief) {
+        cur.sellingBrief = res.sellingBrief;
+        cur.briefDraftText = res.sellingBrief.content || content;
+        cur.briefDirty = false;
+      }
+      if (selImgs.length && cur.genOpts.generationBasis === 'brief_only') {
+        cur.genOpts.generationBasis = 'images_and_brief';
+      } else if (!selImgs.length) {
+        cur.genOpts.generationBasis = 'brief_only';
+      }
+      syncCarouselDraftSlides(cur, { forceRefillPoints: !!wantConfirm });
+      renderCreativeDrawer({ skipSync: true });
+      ctx.toast(res.notice || (wantConfirm ? '卖点信息已确认，右侧已解锁生成广告创意' : '已保存卖点草稿'));
+    }).catch(function (err) {
+      if (state.creativeDrawer) {
+        state.creativeDrawer.briefSaving = false;
+        renderCreativeDrawer({ skipSync: true });
+      }
+      ctx.toast('保存卖点信息失败：' + ((err && err.message) || '未知错误'));
+    });
+  }
+
   function executeAiGenerateCreatives() {
     var cd = state.creativeDrawer;
     if (!cd || cd.generating) return;
+    if (!isBriefConfirmed(cd)) {
+      ctx.toast('卖点信息尚未确认，请先在左侧点击「确认卖点信息」后再生成广告创意', 'warn');
+      return;
+    }
     cd.genOpts.instruction = String(cd.genOpts.instruction || '').trim();
     var activeCh = resolveDrawerChannel(cd);
     var curType = GEN_TYPE_KEYS.indexOf(cd.genOpts.creativeType) > -1 ? cd.genOpts.creativeType : 'image_ad';
-    var selImgs = getDrawerSelectedSourceImages(cd);
+    var allSelImgs = getDrawerSelectedSourceImages(cd);
+    var basisKey = GEN_BASIS_KEYS.indexOf(cd.genOpts.generationBasis) > -1
+      ? cd.genOpts.generationBasis
+      : (allSelImgs.length ? 'images_and_brief' : 'brief_only');
+    if ((basisKey === 'images_only' || basisKey === 'images_and_brief') && !allSelImgs.length) {
+      ctx.toast('当前生成依据需要源头原图，请先在左侧勾选原图，或改选「只取已确认卖点（不取原图）」', 'warn');
+      return;
+    }
+    var selImgs = basisKey === 'brief_only' ? [] : allSelImgs;
     var fmtOpts = buildFormatOptionsFromGenOpts(cd.genOpts);
+    var carSlides = curType === 'carousel' ? syncCarouselDraftSlides(cd) : [];
     var withImg = curType !== 'short_video' && !!cd.genOpts.withImage;
 
     if (!ctx.hasApi()) {
@@ -3099,37 +3604,57 @@
       var arr = state.offlineCreatives[cd.productId] || [];
       var specs = getSpecsMap();
       var sp = specs[activeCh] || DEFAULT_CHANNEL_SPECS[activeCh] || DEFAULT_CHANNEL_SPECS.meta_fb;
-      var imgDesc = selImgs.length ? ('依据 ' + selImgs.map(function (x) { return x.label; }).join('、')) : '依据商品主图';
+      var briefPts = parseBriefLinesClient(cd.briefDraftText || '');
+      var primaryMax = (sp.copyRules && sp.copyRules.primaryMaxChars) || 125;
+      var headMax = (sp.copyRules && sp.copyRules.headlineMaxChars) || 40;
+      var imgDesc = basisKey === 'brief_only'
+        ? '仅依据已确认卖点（不取原图）'
+        : (basisKey === 'images_only'
+          ? ('仅依据原图：' + selImgs.map(function (x) { return x.label; }).join('、'))
+          : ('依据原图 ' + selImgs.map(function (x) { return x.label; }).join('、') + ' + 已确认卖点'));
       var titleTxt = '';
       var angleTxt = '';
       var hookTxt = '';
       var copyTxt = '';
       var visTxt = '';
+      var savedSlides = [];
       if (curType === 'carousel') {
         var carCnt = Number(fmtOpts.carouselCount) || 4;
-        titleTxt = '轮播 ' + carCnt + ' 张 · ' + String(p.title || '').slice(0, 12);
+        titleTxt = carCnt + ' 张轮播 · ' + String(p.title || '').slice(0, 12);
         angleTxt = '轮播多视角卖点拆解';
-        hookTxt = '向右滑动看 ' + carCnt + ' 张实拍细节！这件「' + String(p.title || '').slice(0, 10) + '」为什么回头率这么高';
-        var slides = [];
-        for (var sIdx = 1; sIdx <= carCnt; sIdx++) {
-          var sImg = selImgs[(sIdx - 1) % Math.max(1, selImgs.length)];
-          slides.push('【第 ' + sIdx + ' 张】' + (sImg ? ('参考' + sImg.label + '：') : '') + (sIdx === 1 ? '上身主视觉抓注意力' : (sIdx === carCnt ? ('限时价 NT$' + fmtInt(p.sellPrice || 680) + ' 现货速发') : '细节质感与版型实拍亮点')));
-        }
-        copyTxt = slides.join('\n') + (cd.genOpts.instruction ? ('\n补充：' + cd.genOpts.instruction) : '');
-        visTxt = '【' + sp.label + ' · 轮播 ' + carCnt + ' 张 · ' + (fmtOpts.aspectRatio || '1:1') + '】' + imgDesc + (fmtOpts.slidePlan ? ('；顺序：' + fmtOpts.slidePlan) : '');
+        hookTxt = ''; // 图片类不显示单独开场钩子
+        savedSlides = carSlides.map(function (sl, sIdx) {
+          var point = String(sl.sellingPoint || '').trim() || briefPts[sIdx] || ('卖点亮点 #' + (sIdx + 1));
+          return {
+            index: sIdx + 1,
+            imageUrl: basisKey === 'brief_only' ? '' : (sl.imageUrl || (selImgs[sIdx % Math.max(1, selImgs.length)] || {}).url || ''),
+            sourceImageLabel: basisKey === 'brief_only' ? '' : (sl.sourceImageLabel || ''),
+            sellingPoint: point,
+            headline: (String(p.title || '').slice(0, 10) + ' · 卖点 ' + (sIdx + 1)).slice(0, headMax),
+            copy: point
+          };
+        });
+        copyTxt = (String(p.title || '').slice(0, 16) + ' ' + carCnt + ' 组实穿卖点逐张拆解，现享 NT$' + fmtInt(p.sellPrice || 680) + ' 现货速发，右滑查看每张图下方核心亮点！').slice(0, primaryMax);
+        visTxt = '【' + sp.label + ' · 轮播 ' + carCnt + ' 张 · ' + (fmtOpts.aspectRatio || '1:1') + '】' + imgDesc;
       } else if (curType === 'short_video') {
         var durSec = Number(fmtOpts.durationSec) || 15;
-        titleTxt = durSec + 's 短视频 · ' + String(p.title || '').slice(0, 12);
-        angleTxt = '场景穿搭 / 实拍测评';
-        hookTxt = '前 2 秒直接看上身效果！这件「' + String(p.title || '').slice(0, 10) + '」实穿度拉满';
-        copyTxt = '【0-3秒】开场钩子 + ' + (selImgs[0] ? selImgs[0].label : '商品主图') + '近景切入\n【4-' + Math.max(6, durSec - 4) + '秒】展示材质细节、日常穿搭场景与核心卖点' + (cd.genOpts.instruction ? ('（' + cd.genOpts.instruction + '）') : '') + '\n【最后 3 秒】口播：限时 NT$' + fmtInt(p.sellPrice || 680) + ' 现货直发，点击立即选购！';
-        visTxt = '【' + sp.label + ' · 视频 ' + durSec + 's · ' + (fmtOpts.aspectRatio || '9:16') + '】节奏：' + (fmtOpts.pacing || '快节奏种草') + '；字幕/配音：' + (fmtOpts.audioStyle || '繁中大字字幕 + 口播旁白') + (fmtOpts.sceneNote ? ('；镜头：' + fmtOpts.sceneNote) : '') + '（' + imgDesc + '）';
+        var first3s = String(fmtOpts.first3sHook || '').trim();
+        titleTxt = durSec + 's 视频 · ' + String(p.title || '').slice(0, 12);
+        angleTxt = '场景穿搭 / 卖点演示';
+        hookTxt = first3s;
+        copyTxt = '【0-3秒】' + (first3s || ('商品近景特写切入，清晰展示「' + String(p.title || '').slice(0, 10) + '」核心卖点')) +
+          '\n【4-' + Math.max(6, durSec - 4) + '秒】展示材质细节、上身效果与已确认卖点' + (cd.genOpts.instruction ? ('（' + cd.genOpts.instruction + '）') : '') +
+          '\n【最后 3 秒】限时 NT$' + fmtInt(p.sellPrice || 680) + ' 现货直发，点击立即选购！';
+        visTxt = '【' + sp.label + ' · 视频 ' + durSec + 's · ' + (fmtOpts.aspectRatio || '9:16') + '】节奏：' + (fmtOpts.pacing || '快节奏种草') + '；字幕/配音：' + (fmtOpts.audioStyle || '繁中大字字幕 + 口播旁白') + '（' + imgDesc + '）';
       } else {
         titleTxt = '单图转化 · ' + String(p.title || '').slice(0, 12);
-        angleTxt = '痛点解决 / 显瘦百搭';
-        hookTxt = '还在烦恼出门怎么搭？这件「' + String(p.title || '').slice(0, 10) + '」一穿直接显比例！';
-        copyTxt = '专为日常实穿剪裁打造，显瘦修饰身形又不挑人。' + (cd.genOpts.instruction ? (cd.genOpts.instruction + '，') : '') + '现在限时特惠 NT$' + fmtInt(p.sellPrice || 680) + '，现货快速出货，点击下方立即挑选尺寸！';
-        visTxt = '【' + sp.label + ' · 单图 ' + (fmtOpts.aspectRatio || '4:5') + '】' + imgDesc + (fmtOpts.styleNote ? ('；风格：' + fmtOpts.styleNote) : '；干净棚拍/生活感主视觉，商品主体突出');
+        angleTxt = '核心卖点 / 高清实拍';
+        hookTxt = ''; // 图片类不显示单独开场钩子
+        copyTxt = ((basisKey !== 'images_only' && briefPts[0]) ? (briefPts.slice(0, 2).join('，') + '。') : '剪裁立体显比例，日常百搭好驾驭。') +
+          (cd.genOpts.instruction ? (cd.genOpts.instruction + '。') : '') +
+          '限时特惠 NT$' + fmtInt(p.sellPrice || 680) + '，现货快速出货，点击下方立即选购！';
+        copyTxt = copyTxt.slice(0, primaryMax);
+        visTxt = '【' + sp.label + ' · 单图 ' + (fmtOpts.aspectRatio || '4:5') + '】' + imgDesc + (fmtOpts.styleNote ? ('；风格：' + fmtOpts.styleNote) : '；干净主视觉，商品主体突出');
       }
       arr.unshift({
         id: 'ptc_' + Date.now().toString(36),
@@ -3140,13 +3665,17 @@
         angle: angleTxt,
         hook: hookTxt,
         primaryCopy: copyTxt,
-        headline: (String(p.title || '').slice(0, 14) + ' · NT$' + fmtInt(p.sellPrice || 680) + ' 限时特惠').slice(0, (sp.copyRules && sp.copyRules.headlineMaxChars) || 35),
+        headline: (String(p.title || '').slice(0, 14) + ' · NT$' + fmtInt(p.sellPrice || 680) + ' 限时特惠').slice(0, headMax),
         cta: (sp.ctaOptions && sp.ctaOptions[0]) || '立即選購',
         visualDirection: visTxt,
         imagePrompt: 'Clean commercial fashion ad photo for ' + (p.title || 'product') + ', ' + sp.label + ' ' + (fmtOpts.aspectRatio || '4:5'),
-        imageUrl: withImg ? ((selImgs[0] && selImgs[0].url) || p.productImageUrl || '') : '',
+        imageUrl: withImg ? ((selImgs[0] && selImgs[0].url) || (basisKey !== 'brief_only' ? (p.productImageUrl || '') : '')) : '',
         sourceImages: selImgs,
         formatOptions: fmtOpts,
+        generationBasis: basisKey,
+        generationBasisLabel: (GEN_BASIS_META[basisKey] && GEN_BASIS_META[basisKey].label) || basisKey,
+        briefSnapshot: basisKey === 'images_only' ? '' : String(cd.briefDraftText || ''),
+        carouselSlides: savedSlides,
         targetChannel: activeCh,
         channelSpecSnapshot: getChannelSpecSummary([activeCh]),
         status: 'draft',
@@ -3166,7 +3695,7 @@
       saveOfflineState();
       renderCreativeDrawer({ scrollMainTop: true, skipSync: true });
       ctx.render();
-      ctx.toast('已按 ' + (CHANNEL_LABELS[activeCh] || activeCh) + ' 规范生成 1 条「' + (CREATIVE_TYPE_LABELS[curType] || curType) + '」候选素材');
+      ctx.toast('已按 ' + (CHANNEL_LABELS[activeCh] || activeCh) + ' 格式生成 1 条「' + (CREATIVE_TYPE_LABELS[curType] || curType) + '」广告创意');
       return;
     }
 
@@ -3176,9 +3705,11 @@
       channel: activeCh,
       channels: [activeCh],
       creativeType: curType,
+      generationBasis: basisKey,
       count: 1,
       sourceImages: selImgs,
       formatOptions: fmtOpts,
+      carouselSlides: carSlides,
       instruction: cd.genOpts.instruction,
       withImage: withImg,
       testItemId: cd.testItemId
@@ -3192,15 +3723,15 @@
       if (res.summary) state.summary = res.summary;
       renderCreativeDrawer({ scrollMainTop: true, skipSync: true });
       fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
-      var imgTip = res.imageGeneratedCount ? ('（含参考配图）') : '';
-      var lbl = res.mode === 'live' ? 'AI 已生成 ' : '已按渠道规范生成 ';
-      ctx.toast(lbl + ((res.created && res.created.length) || 1) + ' 条候选素材' + imgTip + (res.notice ? ' · ' + res.notice : ''));
+      var imgTip = res.imageGeneratedCount ? ('（含 AI 广告图）') : '';
+      var lbl = res.mode === 'live' ? 'AI 已生成 ' : '已按 Facebook 规范生成 ';
+      ctx.toast(lbl + ((res.created && res.created.length) || 1) + ' 条广告创意' + imgTip + (res.notice ? ' · ' + res.notice : ''));
     }).catch(function (err) {
       if (state.creativeDrawer) {
         state.creativeDrawer.generating = false;
         renderCreativeDrawer({ skipSync: true });
       }
-      ctx.toast('AI 生成候选素材失败：' + ((err && err.message) || '未知错误'));
+      ctx.toast('生成广告创意失败：' + ((err && err.message) || '未知错误'));
     });
   }
 
@@ -3601,9 +4132,18 @@
         });
         return true;
       }
-      /* ---------- 创意库抽屉 & 二次确认 & 广告预览事件 ---------- */
+      /* ---------- 创意库抽屉 & 卖点提炼确认 & 广告预览事件 ---------- */
       case 'pt-open-creatives':
         openCreativeDrawer(pid, id || '');
+        return true;
+      case 'pt-br-ai-extract':
+        executeAiExtractBrief();
+        return true;
+      case 'pt-br-save-draft':
+        saveSellingBrief(false);
+        return true;
+      case 'pt-br-confirm':
+        saveSellingBrief(true);
         return true;
       case 'pt-cr-toggle-orig-img': {
         var cdImg = state.creativeDrawer;
@@ -3613,6 +4153,13 @@
           if (!cdImg.genOpts.selectedImageUrls) cdImg.genOpts.selectedImageUrls = {};
           if (cdImg.genOpts.selectedImageUrls[imgUrl]) delete cdImg.genOpts.selectedImageUrls[imgUrl];
           else cdImg.genOpts.selectedImageUrls[imgUrl] = true;
+          var nowSel = getDrawerSelectedSourceImages(cdImg);
+          if (nowSel.length > 0 && cdImg.genOpts.generationBasis === 'brief_only') {
+            cdImg.genOpts.generationBasis = 'images_and_brief';
+          } else if (nowSel.length === 0) {
+            cdImg.genOpts.generationBasis = 'brief_only';
+          }
+          syncCarouselDraftSlides(cdImg);
           renderCreativeDrawer({ skipSync: true });
         }
         return true;
@@ -3625,6 +4172,10 @@
           var nextMap = {};
           allOrig.slice(0, 4).forEach(function (img) { nextMap[img.url] = true; });
           cdT4.genOpts.selectedImageUrls = nextMap;
+          if (allOrig.length > 0 && cdT4.genOpts.generationBasis === 'brief_only') {
+            cdT4.genOpts.generationBasis = 'images_and_brief';
+          }
+          syncCarouselDraftSlides(cdT4);
           renderCreativeDrawer({ skipSync: true });
         }
         return true;
@@ -3634,7 +4185,29 @@
         if (cdClr) {
           syncCreativeGenOptsFromDom();
           cdClr.genOpts.selectedImageUrls = {};
+          cdClr.genOpts.generationBasis = 'brief_only';
+          syncCarouselDraftSlides(cdClr);
           renderCreativeDrawer({ skipSync: true });
+        }
+        return true;
+      }
+      case 'pt-cr-pick-basis': {
+        var cdBs = state.creativeDrawer;
+        if (cdBs && v && GEN_BASIS_KEYS.indexOf(v) > -1) {
+          syncCreativeGenOptsFromDom();
+          cdBs.genOpts.generationBasis = v;
+          syncCarouselDraftSlides(cdBs);
+          renderCreativeDrawer({ skipSync: true });
+        }
+        return true;
+      }
+      case 'pt-cr-split-brief': {
+        var cdSp = state.creativeDrawer;
+        if (cdSp) {
+          syncCreativeGenOptsFromDom();
+          syncCarouselDraftSlides(cdSp, { forceRefillPoints: true });
+          renderCreativeDrawer({ skipSync: true });
+          ctx.toast('已将已确认卖点重新拆解到各张轮播图下方');
         }
         return true;
       }
@@ -3643,6 +4216,7 @@
         if (cdTp && v && GEN_TYPE_KEYS.indexOf(v) > -1) {
           syncCreativeGenOptsFromDom();
           cdTp.genOpts.creativeType = v;
+          if (v === 'carousel') syncCarouselDraftSlides(cdTp);
           renderCreativeDrawer({ skipSync: true });
         }
         return true;
@@ -3760,17 +4334,18 @@
         downloadCreativeImage(hitDl);
         return true;
       }
+      case 'pt-cr-right-tab':
       case 'pt-cr-side-tab':
         if (state.creativeDrawer) {
-          if (state.creativeDrawer.sideTab !== 'manual') syncCreativeGenOptsFromDom();
-          state.creativeDrawer.sideTab = v === 'manual' ? 'manual' : 'ai';
+          if (state.creativeDrawer.rightTab !== 'manual') syncCreativeGenOptsFromDom();
+          state.creativeDrawer.rightTab = v === 'manual' ? 'manual' : 'ai';
           renderCreativeDrawer({ skipSync: true });
         }
         return true;
       case 'pt-cr-toggle-manual':
         if (state.creativeDrawer) {
-          if (state.creativeDrawer.sideTab !== 'manual') syncCreativeGenOptsFromDom();
-          state.creativeDrawer.sideTab = state.creativeDrawer.sideTab === 'manual' ? 'ai' : 'manual';
+          if (state.creativeDrawer.rightTab !== 'manual') syncCreativeGenOptsFromDom();
+          state.creativeDrawer.rightTab = state.creativeDrawer.rightTab === 'manual' ? 'ai' : 'manual';
           renderCreativeDrawer({ skipSync: true });
         }
         return true;
@@ -3807,13 +4382,13 @@
         var ready = (cdA.creatives || []).filter(function (c) {
           return normalizeCreativeStatus(c.status) === 'approved';
         });
-        if (!ready.length) { ctx.toast('暂无已确认「可用」的候选素材'); return true; }
+        if (!ready.length) { ctx.toast('暂无已确认「可用」的广告素材'); return true; }
         var batchText = ready.map(function (hit) {
           var stLbl = (CREATIVE_STATUS_META[normalizeCreativeStatus(hit.status)] || {}).label || '可用';
           var chLbl = CHANNEL_LABELS[hit.targetChannel] || hit.targetChannel || 'Facebook';
           return '=== ' + hit.code + ' · ' + (hit.title || '') + ' [' + stLbl + ' / ' + chLbl + '] ===\n' + buildAdReadyCopy(hit, 'ad');
         }).join('\n\n');
-        ctx.copyText(batchText, ready.length + ' 条可用候选素材文案');
+        ctx.copyText(batchText, ready.length + ' 条可用广告素材文案');
         return true;
       }
       case 'pt-cr-create-manual': {
@@ -3823,17 +4398,22 @@
         if (!title) { ctx.toast('请输入创意名称'); return true; }
         var chSel = (document.getElementById('ptcr_m_ch') || {}).value || 'meta_fb';
         var manType = (document.getElementById('ptcr_m_type') || {}).value || 'image_ad';
+        var manIsImgLike = manType === 'image_ad' || manType === 'carousel';
         var manSelImgs = getDrawerSelectedSourceImages(cd);
+        var manBasis = manSelImgs.length
+          ? (isBriefConfirmed(cd) ? 'images_and_brief' : 'images_only')
+          : 'brief_only';
         var manFmtOpts = manType === 'carousel'
           ? { carouselCount: Number(cd.genOpts.carouselCount) || 4, aspectRatio: cd.genOpts.carouselRatio || '1:1' }
           : (manType === 'short_video'
-            ? { durationSec: Number(cd.genOpts.videoDuration) || 15, aspectRatio: cd.genOpts.videoRatio || '9:16', pacing: cd.genOpts.videoPacing || '快节奏种草', audioStyle: cd.genOpts.videoAudio || '繁中大字字幕 + 口播旁白' }
+            ? { durationSec: Number(cd.genOpts.videoDuration) || 15, aspectRatio: cd.genOpts.videoRatio || '9:16', first3sHook: String(cd.genOpts.videoFirst3s || '').trim(), pacing: cd.genOpts.videoPacing || '快节奏种草', audioStyle: cd.genOpts.videoAudio || '繁中大字字幕 + 口播旁白' }
             : { aspectRatio: cd.genOpts.singleRatio || '4:5' });
+        var manSlides = manType === 'carousel' ? syncCarouselDraftSlides(cd) : [];
         var body = {
           title: title,
           creativeType: manType,
           angle: ((document.getElementById('ptcr_m_angle') || {}).value || '').trim(),
-          hook: ((document.getElementById('ptcr_m_hook') || {}).value || '').trim(),
+          hook: manIsImgLike ? '' : ((document.getElementById('ptcr_m_hook') || {}).value || '').trim(),
           headline: ((document.getElementById('ptcr_m_headline') || {}).value || '').trim(),
           cta: ((document.getElementById('ptcr_m_cta') || {}).value || '立即選購').trim(),
           primaryCopy: ((document.getElementById('ptcr_m_copy') || {}).value || '').trim(),
@@ -3841,6 +4421,9 @@
           imageUrl: ((document.getElementById('ptcr_m_img') || {}).value || '').trim(),
           sourceImages: manSelImgs,
           formatOptions: manFmtOpts,
+          generationBasis: manBasis,
+          briefSnapshot: String(cd.briefDraftText || '').trim(),
+          carouselSlides: manSlides,
           targetChannel: chSel,
           channelSpecSnapshot: getChannelSpecSummary([chSel]),
           testItemId: cd.testItemId || '',
@@ -3861,7 +4444,7 @@
           }));
           state.offlineCreatives[cd.productId] = list;
           cd.creatives = list.slice();
-          cd.sideTab = 'ai';
+          cd.rightTab = 'ai';
           cd.statusFilter = 'all';
           cd.typeFilter = 'all';
           cd.kw = '';
@@ -3872,7 +4455,7 @@
         ctx.api.createProductCreative(cd.productId, body).then(function (res) {
           if (!state.creativeDrawer) return;
           state.creativeDrawer.creatives = res.creatives || state.creativeDrawer.creatives;
-          state.creativeDrawer.sideTab = 'ai';
+          state.creativeDrawer.rightTab = 'ai';
           state.creativeDrawer.statusFilter = 'all';
           state.creativeDrawer.typeFilter = 'all';
           state.creativeDrawer.kw = '';
@@ -3910,6 +4493,7 @@
         var origCr = (cdE.creatives || []).find(function (c) { return c.id === id; }) || {};
         var editCh = (document.getElementById('ptcr_e_ch') || {}).value || 'meta_fb';
         var editType = (document.getElementById('ptcr_e_type') || {}).value || origCr.creativeType || 'image_ad';
+        var editIsImgLike = editType === 'image_ad' || editType === 'carousel';
         var nextFmtOpts = Object.assign({}, (origCr.formatOptions && typeof origCr.formatOptions === 'object') ? origCr.formatOptions : {});
         var eRatioEl = document.getElementById('ptcr_e_ratio');
         if (eRatioEl && eRatioEl.value) nextFmtOpts.aspectRatio = eRatioEl.value;
@@ -3920,13 +4504,36 @@
         var eVidPacingEl = document.getElementById('ptcr_e_vid_pacing');
         if (eVidPacingEl) nextFmtOpts.pacing = eVidPacingEl.value.trim();
 
+        var eHookVal = editIsImgLike ? '' : (((document.getElementById('ptcr_e_hook') || {}).value || '').trim());
+        if (editType === 'short_video') {
+          nextFmtOpts.first3sHook = eHookVal;
+        }
+
+        var nextCarSlides;
+        if (editType === 'carousel') {
+          var baseSlides = getCreativeCarouselSlides(origCr);
+          var slideEls = document.querySelectorAll('[data-ptcr-e-slide]');
+          if (slideEls && slideEls.length) {
+            nextCarSlides = baseSlides.map(function (sl, sIdx) {
+              var foundEl = null;
+              for (var k = 0; k < slideEls.length; k++) {
+                if (Number(slideEls[k].getAttribute('data-ptcr-e-slide')) === sIdx) { foundEl = slideEls[k]; break; }
+              }
+              var spTxt = foundEl ? foundEl.value.trim() : (sl.sellingPoint || '');
+              return Object.assign({}, sl, { index: sIdx + 1, sellingPoint: spTxt, copy: spTxt });
+            });
+          } else {
+            nextCarSlides = baseSlides;
+          }
+        }
+
         var patchCr = {
           title: ((document.getElementById('ptcr_e_title') || {}).value || '').trim(),
           creativeType: editType,
           angle: ((document.getElementById('ptcr_e_angle') || {}).value || '').trim(),
           targetChannel: editCh,
           channelSpecSnapshot: getChannelSpecSummary([editCh]),
-          hook: ((document.getElementById('ptcr_e_hook') || {}).value || '').trim(),
+          hook: eHookVal,
           headline: ((document.getElementById('ptcr_e_headline') || {}).value || '').trim(),
           cta: ((document.getElementById('ptcr_e_cta') || {}).value || '').trim(),
           primaryCopy: ((document.getElementById('ptcr_e_copy') || {}).value || '').trim(),
@@ -3935,6 +4542,7 @@
           imagePrompt: ((document.getElementById('ptcr_e_prompt') || {}).value || '').trim(),
           formatOptions: nextFmtOpts
         };
+        if (nextCarSlides !== undefined) patchCr.carouselSlides = nextCarSlides;
         if (!patchCr.title) { ctx.toast('创意名称不能为空'); return true; }
         if (!ctx.hasApi()) {
           var arrE = state.offlineCreatives[cdE.productId] || [];
@@ -3959,7 +4567,7 @@
         var cdC = state.creativeDrawer;
         var hit = cdC && (cdC.creatives || []).find(function (c) { return c.id === id; });
         if (hit && ctx.copyText) {
-          ctx.copyText(buildAdReadyCopy(hit, 'ad'), hit.code + ' 候选素材文案');
+          ctx.copyText(buildAdReadyCopy(hit, 'ad'), hit.code + ' 广告素材文案');
         }
         return true;
       }
@@ -3983,7 +4591,7 @@
             }
             renderCreativeDrawer();
             if (state.adPreview && document.getElementById('adm-top-modal')) renderAdPreviewModal();
-            ctx.toast('已按渠道规范生成 AI 参考配图');
+            ctx.toast('已按 Facebook 标准生成 AI 广告图片');
           }).catch(function (err) {
             if (state.creativeDrawer) {
               state.creativeDrawer.imgBusyId = '';
@@ -3995,9 +4603,9 @@
         };
         if (targetCr && targetCr.imageUrl) {
           openTopConfirm({
-            title: '确认重新生成参考配图？',
-            message: '将为「' + targetCr.code + ' ' + (targetCr.title || '') + '」按渠道规范重新生成 AI 参考配图。',
-            detail: '重新生成会覆盖当前已有配图，并消耗一次 AI 生图模型调用。',
+            title: '确认重新生成广告图片？',
+            message: '将为「' + targetCr.code + ' ' + (targetCr.title || '') + '」按当前画幅标准重新生成 AI 广告图片。',
+            detail: '重新生成会覆盖当前已有图片，并消耗一次 AI 生图模型调用。',
             confirmText: '确认重新生成',
             danger: false,
             onConfirm: doGenImg
@@ -4012,9 +4620,9 @@
         if (!cdD) return true;
         var delHit = (cdD.creatives || []).find(function (c) { return c.id === id; });
         openTopConfirm({
-          title: '确认删除此条候选素材？',
+          title: '确认删除此条广告创意？',
           message: '即将删除「' + ((delHit && (delHit.code + ' ' + delHit.title)) || '所选素材') + '」。',
-          detail: '删除后不可恢复，但不会影响该商品的其余候选素材与投放渠道设置。',
+          detail: '删除后不可恢复，但不会影响该商品的其余创意与已确认卖点信息。',
           confirmText: '确认删除',
           danger: true,
           onConfirm: function () {
@@ -4023,7 +4631,7 @@
               state.offlineCreatives[cdD.productId] = (state.offlineCreatives[cdD.productId] || []).filter(function (c) { return c.id !== id; });
               cdD.creatives = state.offlineCreatives[cdD.productId].slice();
               recalcOfflineSummary(); saveOfflineState();
-              renderCreativeDrawer(); ctx.render(); ctx.toast('已删除候选素材');
+              renderCreativeDrawer(); ctx.render(); ctx.toast('已删除广告创意');
               return;
             }
             ctx.api.deleteProductCreative(id).then(function (res) {
@@ -4032,7 +4640,7 @@
               if (res.summary) state.summary = res.summary;
               renderCreativeDrawer();
               fetchSets({ silentRender: true }).then(function () { if (ctx.isProductTestNav()) ctx.render(); });
-              ctx.toast('已删除候选素材');
+              ctx.toast('已删除广告创意');
             }).catch(function (err) { ctx.toast('删除失败：' + ((err && err.message) || '')); });
           }
         });
@@ -4078,6 +4686,22 @@
       refreshCreativeSpecPanelDom();
       return true;
     }
+    if (t.id === 'ptcr_brief_content' && state.creativeDrawer) {
+      var cdBc = state.creativeDrawer;
+      cdBc.briefDraftText = t.value;
+      var wasConf = !!(cdBc.sellingBrief && cdBc.sellingBrief.status === 'confirmed');
+      var dirtyNow = wasConf && t.value.trim() !== String(cdBc.sellingBrief.content || '').trim();
+      if (cdBc.briefDirty !== dirtyNow) {
+        cdBc.briefDirty = dirtyNow;
+        renderCreativeDrawer({ skipSync: true });
+      }
+      return true;
+    }
+    if (t.hasAttribute('data-ptcr-slide-img') && state.creativeDrawer) {
+      syncCreativeGenOptsFromDom();
+      renderCreativeDrawer({ skipSync: true });
+      return true;
+    }
     if (
       (t.id === 'ptcr_gen_car_cnt' || t.id === 'ptcr_gen_car_ratio' ||
        t.id === 'ptcr_gen_single_ratio' || t.id === 'ptcr_gen_vid_dur' ||
@@ -4085,7 +4709,14 @@
        t.id === 'ptcr_gen_vid_audio') && state.creativeDrawer
     ) {
       syncCreativeGenOptsFromDom();
-      if (t.id === 'ptcr_gen_car_cnt' || t.id === 'ptcr_gen_vid_dur') {
+      if (t.id === 'ptcr_gen_car_cnt') {
+        syncCarouselDraftSlides(state.creativeDrawer);
+      }
+      if (
+        t.id === 'ptcr_gen_car_cnt' || t.id === 'ptcr_gen_car_ratio' ||
+        t.id === 'ptcr_gen_single_ratio' || t.id === 'ptcr_gen_vid_dur' ||
+        t.id === 'ptcr_gen_vid_ratio'
+      ) {
         renderCreativeDrawer({ skipSync: true });
       }
       return true;
@@ -4093,6 +4724,7 @@
     if (t.id === 'ptcr_gen_img' && state.creativeDrawer) {
       state.creativeDrawer.genOpts.withImage = !!t.checked;
       if (t.parentElement) t.parentElement.classList.toggle('is-on', !!t.checked);
+      renderCreativeDrawer({ skipSync: true });
       return true;
     }
     if (t.id === 'ptcr_cfm_img' && state.creativeDrawer) {
@@ -4227,6 +4859,25 @@
 
   function handleInput(t) {
     if (!t) return false;
+    if (t.id === 'ptcr_brief_content' && state.creativeDrawer) {
+      var cdB = state.creativeDrawer;
+      cdB.briefDraftText = t.value;
+      if (cdB.sellingBrief && cdB.sellingBrief.status === 'confirmed') {
+        cdB.briefDirty = t.value.trim() !== String(cdB.sellingBrief.content || '').trim();
+      }
+      return true;
+    }
+    if (t.id === 'ptcr_brief_hint' && state.creativeDrawer) {
+      state.creativeDrawer.briefHint = t.value;
+      return true;
+    }
+    if (t.hasAttribute('data-ptcr-slide-sp') && state.creativeDrawer && state.creativeDrawer.genOpts && Array.isArray(state.creativeDrawer.genOpts.carouselSlides)) {
+      var slIdx = Number(t.getAttribute('data-ptcr-slide-sp'));
+      if (state.creativeDrawer.genOpts.carouselSlides[slIdx]) {
+        state.creativeDrawer.genOpts.carouselSlides[slIdx].sellingPoint = t.value;
+      }
+      return true;
+    }
     if (t.id === 'ptcr_search_kw' && state.creativeDrawer) {
       state.creativeDrawer.kw = t.value;
       refreshCreativeFeedOnly();
@@ -4242,6 +4893,10 @@
     }
     if (t.id === 'ptcr_gen_car_plan' && state.creativeDrawer && state.creativeDrawer.genOpts) {
       state.creativeDrawer.genOpts.carouselSlidePlan = t.value;
+      return true;
+    }
+    if (t.id === 'ptcr_gen_vid_first3s' && state.creativeDrawer && state.creativeDrawer.genOpts) {
+      state.creativeDrawer.genOpts.videoFirst3s = t.value;
       return true;
     }
     if (t.id === 'ptcr_gen_vid_scene' && state.creativeDrawer && state.creativeDrawer.genOpts) {

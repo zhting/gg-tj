@@ -512,6 +512,12 @@
     bulkDeleteProductTestItems: function (ids) {
       return req('POST', '/api/product-tests/items/bulk-delete', { ids: ids || [] });
     },
+    aiExtractProductSellingBrief: function (pid, payload) {
+      return req('POST', '/api/product-tests/products/' + encodeURIComponent(pid) + '/selling-brief/ai-extract', payload || {});
+    },
+    saveProductSellingBrief: function (pid, payload) {
+      return req('PUT', '/api/product-tests/products/' + encodeURIComponent(pid) + '/selling-brief', payload || {});
+    },
     listProductCreatives: function (pid, query) {
       return req('GET', '/api/product-tests/products/' + encodeURIComponent(pid) + '/creatives', undefined, query);
     },
@@ -541,6 +547,9 @@
     },
     setAdMaterialBotReady: function (materialId, payload) {
       return req('POST', '/api/ad-automation/materials/' + encodeURIComponent(materialId) + '/bot-ready', payload || {});
+    },
+    setAdMaterialStatus: function (materialId, payload) {
+      return req('POST', '/api/ad-automation/materials/' + encodeURIComponent(materialId) + '/status', payload || {});
     },
     batchApplyAdMaterialPreset: function (payload) {
       return req('POST', '/api/ad-automation/materials/batch-preset', payload || {});
